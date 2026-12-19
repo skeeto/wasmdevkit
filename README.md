@@ -1,11 +1,12 @@
 # wasmdevkit
 
-A portable C and C++ toolchain for WebAssembly, hosted on x64 Windows. It
-builds freestanding `wasm32` and `wasm64` modules and WASI preview 1
-programs, all from one LLVM, and targets Wasm 3.0 by default. Unpack it
-anywhere and put its `bin/` on `PATH`. It also works as an overlay: unpack
-it over [w64devkit][] and both toolchains work side by side, because every
-command in `bin/` has a Wasm-specific name.
+A portable C and C++ toolchain for WebAssembly for x64 Windows. It builds
+freestanding `wasm32` and `wasm64` modules and WASI preview 1 (`wasip1`)
+programs from one LLVM toolchain, and targets Wasm 3.0 by default. The
+included `wasm-run.exe` is a full Wasm 3.0 interpreter can run your WASI
+programs. Unpack anywhere and put its `bin/` on `PATH`. It also works as
+an overlay: unpack it over [w64devkit][] and both toolchains work side by
+side, because every command in `bin/` has a Wasm-specific name.
 
 ## Targets
 
@@ -44,10 +45,9 @@ and command line options override them:
 * WASI: `setjmp`/`longjmp` work, implemented with Wasm exceptions. C++
   exceptions are on, and `-fno-exceptions` links a libc++ built without
   them, so its programs contain no exception instructions at all.
-* Freestanding: no libc, no startup files, and no entry point
-  (`--no-entry`). Export functions with
-  `__attribute__((export_name("name")))`. C++ has exceptions, RTTI,
-  thread-safe statics and static destructors turned off.
+* Freestanding: no libc, no startup files, no entry point (`--no-entry`).
+  Export functions with `[[clang::export_name("name")]]`. C++ has
+  exceptions, RTTI, thread-safe statics and static destructors turned off.
 
 Every library is also built as LTO bitcode, used automatically with
 `-flto`. `import std;` works after precompiling the standard library
@@ -105,7 +105,8 @@ the libc++ built without exceptions. The Binaryen queue adds the
 `wasm-binaryen` multicall program, and the wabt queue makes wabt build
 against msvcrt.dll.
 
-[w64devkit]: https://github.com/skeeto/w64devkit
+
 [Swashm]: https://github.com/skeeto/swashm
 [Wasmtime]: https://wasmtime.dev/
+[w64devkit]: https://github.com/skeeto/w64devkit
 [wasi]: https://github.com/skeeto/swashm/blob/v0.3.0/doc/wasi.md
