@@ -49,6 +49,16 @@ and command line options override them:
   Export functions with `[[clang::export_name("name")]]`. C++ has
   exceptions, RTTI, thread-safe statics and static destructors turned off.
 
+A WASI program is a command by default: `_start` runs `main`, then the
+program exits. For a reactor, a module whose host calls its exports, link
+with `-mexec-model=reactor`. It needs no `main`. It exports `_initialize`
+in place of `_start`, and the host must call `_initialize` once, before
+any other export, to run constructors and set up libc:
+
+    wasm-cc -O2 -mexec-model=reactor -o lib.wasm lib.c
+
+`wasm-run` runs only commands.
+
 Every library is also built as LTO bitcode, used automatically with
 `-flto`. `import std;` works after precompiling the standard library
 module:
