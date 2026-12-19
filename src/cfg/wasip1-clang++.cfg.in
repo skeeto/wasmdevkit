@@ -1,0 +1,5 @@
+# C++ exceptions on by default. With -fno-exceptions, clang selects the
+# libc++ built without exception handling.
+@wasm32-unknown-wasip1.cfg
+-fwasm-exceptions
+-Wl,-mllvm,-wasm-enable-eh

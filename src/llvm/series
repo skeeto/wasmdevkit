@@ -1,0 +1,6 @@
+llvm-pr-168449.patch
+llvm-pr-186054.patch
+llvm-undo-part-of-194317.patch
+llvm-toolchain-pr-209282-and-pr-222747.patch
+llvm-sysroot-pr-209282-and-pr-222747.patch
+wasm-noeh-unwind.patch

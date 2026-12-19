@@ -1,0 +1,174 @@
+--- a/src/tools/CMakeLists.txt
++++ b/src/tools/CMakeLists.txt
+@@ -12,6 +12,7 @@
+   binaryen_add_executable(wasm-fuzz-lattices wasm-fuzz-lattices.cpp)
+   binaryen_add_executable(wasm-embed wasm-embed.cpp)
+   add_subdirectory(wasm-reduce)
++  add_subdirectory(multicall)
+ endif()
+ 
+ add_subdirectory(wasm-split)
+--- a/src/tools/multicall/CMakeLists.txt
++++ b/src/tools/multicall/CMakeLists.txt
+@@ -0,0 +1,6 @@
++# Every tool in one executable, which saves a copy of libbinaryen per tool.
++# Each tool's main is renamed, which loses main's implicit return 0.
++binaryen_add_executable(wasm-binaryen
++  "wasm-binaryen.cpp;as.cpp;ctor-eval.cpp;dis.cpp;merge.cpp;metadce.cpp;opt.cpp;reduce.cpp;split.cpp;../wasm-split/split-options.cpp;../wasm-split/instrumenter.cpp")
++target_include_directories(wasm-binaryen PRIVATE ../wasm-split)
++target_compile_options(wasm-binaryen PRIVATE -Werror=return-type)
+--- a/src/tools/multicall/as.cpp
++++ b/src/tools/multicall/as.cpp
+@@ -0,0 +1,2 @@
++#define main wasm_as_main
++#include "../wasm-as.cpp"
+--- a/src/tools/multicall/ctor-eval.cpp
++++ b/src/tools/multicall/ctor-eval.cpp
+@@ -0,0 +1,2 @@
++#define main wasm_ctor_eval_main
++#include "../wasm-ctor-eval.cpp"
+--- a/src/tools/multicall/dis.cpp
++++ b/src/tools/multicall/dis.cpp
+@@ -0,0 +1,2 @@
++#define main wasm_dis_main
++#include "../wasm-dis.cpp"
+--- a/src/tools/multicall/merge.cpp
++++ b/src/tools/multicall/merge.cpp
+@@ -0,0 +1,2 @@
++#define main wasm_merge_main
++#include "../wasm-merge.cpp"
+--- a/src/tools/multicall/metadce.cpp
++++ b/src/tools/multicall/metadce.cpp
+@@ -0,0 +1,2 @@
++#define main wasm_metadce_main
++#include "../wasm-metadce.cpp"
+--- a/src/tools/multicall/opt.cpp
++++ b/src/tools/multicall/opt.cpp
+@@ -0,0 +1,2 @@
++#define main wasm_opt_main
++#include "../wasm-opt.cpp"
+--- a/src/tools/multicall/reduce.cpp
++++ b/src/tools/multicall/reduce.cpp
+@@ -0,0 +1,2 @@
++#define main wasm_reduce_main
++#include "../wasm-reduce/wasm-reduce.cpp"
+--- a/src/tools/multicall/split.cpp
++++ b/src/tools/multicall/split.cpp
+@@ -0,0 +1,2 @@
++#define main wasm_split_main
++#include "../wasm-split/wasm-split.cpp"
+--- a/src/tools/multicall/wasm-binaryen.cpp
++++ b/src/tools/multicall/wasm-binaryen.cpp
+@@ -0,0 +1,96 @@
++// Multicall front end for the Binaryen tools, so that they share one copy
++// of the library:
++//
++//   wasm-binaryen TOOL [ARGS...]
++//
++// A copy or link of this program named after a tool also runs that tool.
++// The tool sees an argv[0] beside this executable, which is where tools
++// like wasm-reduce look for their siblings.
++
++#include <cstring>
++#include <iostream>
++#include <string>
++#include <vector>
++
++#ifdef _WIN32
++#include <windows.h>
++#endif
++
++#define TOOLS(X)                                                               \
++  X("wasm-as", wasm_as_main)                                                   \
++  X("wasm-ctor-eval", wasm_ctor_eval_main)                                     \
++  X("wasm-dis", wasm_dis_main)                                                 \
++  X("wasm-merge", wasm_merge_main)                                             \
++  X("wasm-metadce", wasm_metadce_main)                                         \
++  X("wasm-opt", wasm_opt_main)                                                 \
++  X("wasm-reduce", wasm_reduce_main)                                           \
++  X("wasm-split", wasm_split_main)
++
++#define DECLARE(name, fn) int fn(int, const char*[]);
++TOOLS(DECLARE)
++
++namespace {
++
++struct Tool {
++  const char* name;
++  int (*main)(int, const char*[]);
++};
++
++#define ENTRY(name, fn) {name, fn},
++const Tool tools[] = {TOOLS(ENTRY)};
++
++const Tool* find(std::string name) {
++  auto sep = name.find_last_of("/\\");
++  if (sep != std::string::npos) {
++    name = name.substr(sep + 1);
++  }
++  if (name.size() > 4) {
++    auto ext = name.substr(name.size() - 4);
++    for (auto& c : ext) {
++      c = (char)tolower((unsigned char)c);
++    }
++    if (ext == ".exe") {
++      name.resize(name.size() - 4);
++    }
++  }
++  for (auto& tool : tools) {
++    if (name == tool.name) {
++      return &tool;
++    }
++  }
++  return nullptr;
++}
++
++std::string selfDir(const char* argv0) {
++  std::string path = argv0;
++#ifdef _WIN32
++  char buf[MAX_PATH];
++  DWORD len = GetModuleFileNameA(nullptr, buf, sizeof(buf));
++  if (len > 0 && len < sizeof(buf)) {
++    path.assign(buf, len);
++  }
++#endif
++  auto sep = path.find_last_of("/\\");
++  return sep == std::string::npos ? "" : path.substr(0, sep + 1);
++}
++
++} // anonymous namespace
++
++int main(int argc, const char* argv[]) {
++  if (auto* tool = find(argv[0])) {
++    return tool->main(argc, argv);
++  }
++  const Tool* tool = argc > 1 ? find(argv[1]) : nullptr;
++  if (!tool) {
++    std::cerr << "usage: wasm-binaryen TOOL [ARGS...]\ntools:";
++    for (auto& t : tools) {
++      std::cerr << ' ' << t.name;
++    }
++    std::cerr << '\n';
++    return 1;
++  }
++  std::string argv0 = selfDir(argv[0]) + tool->name;
++  std::vector<const char*> args(argv + 1, argv + argc + 1);
++  args[0] = argv0.c_str();
++  return tool->main(argc - 1, args.data());
++}
+--- a/src/tools/wasm-reduce/wasm-reduce.cpp
++++ b/src/tools/wasm-reduce/wasm-reduce.cpp
+@@ -1905,4 +1905,5 @@
+                  force,
+                  options);
+   }
++  return 0;
+ }
+--- a/src/tools/wasm-split/wasm-split.cpp
++++ b/src/tools/wasm-split/wasm-split.cpp
+@@ -627,4 +627,5 @@
+       printReadableProfile(options);
+       break;
+   }
++  return 0;
+ }

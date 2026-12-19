@@ -1,0 +1,9 @@
+# Freestanding @ARCH@: no libc, no startup files, and no entry point. Only
+# compiler-rt builtins are linked. Bulk memory turns memcpy and memset into
+# instructions.
+@wasmdevkit-common.cfg
+-nostdlibinc
+-nostartfiles
+-nodefaultlibs
+-Wl,--no-entry
+$<CFGDIR>/../lib/clang/@LLVM_MAJOR@/lib/@ARCH@-unknown-unknown/libclang_rt.builtins.a

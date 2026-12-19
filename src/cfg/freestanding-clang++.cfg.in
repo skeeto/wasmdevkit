@@ -1,0 +1,7 @@
+# Freestanding C++ has no runtime library, so turn off the language
+# features that need one.
+@@ARCH@.cfg
+-fno-exceptions
+-fno-rtti
+-fno-threadsafe-statics
+-fno-c++-static-destructors

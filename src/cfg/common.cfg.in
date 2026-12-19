@@ -1,0 +1,5 @@
+# Wasm 3.0 baseline shared by every wasmdevkit target
+-mcpu=lime1
+-mbulk-memory
+-mtail-call
+-msimd128

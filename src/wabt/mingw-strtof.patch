@@ -1,0 +1,17 @@
+--- a/src/literal.cc
++++ b/src/literal.cc
+@@ -44,7 +44,13 @@
+ 
+ // Always use the C locale for parsing floats since the Wat grammar requires
+ // `.` for the radix.
+-#if defined(_WIN32)
++#if defined(__MINGW32__)
++// msvcrt.dll lacks _strtof_l. The mingw-w64 parsers round correctly, and
++// the tools never change the locale from "C".
++#define strtof_l(s, e, l) __mingw_strtof(s, e)
++#define strtod_l(s, e, l) __mingw_strtod(s, e)
++[[maybe_unused]] static int c_locale;
++#elif defined(_WIN32)
+ #define strtof_l _strtof_l
+ #define strtod_l _strtod_l
+ static _locale_t c_locale = _create_locale(LC_ALL, "C");

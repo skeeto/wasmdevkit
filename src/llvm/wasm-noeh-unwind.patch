@@ -1,0 +1,42 @@
+wasm: -fno-exceptions selects noeh libraries; eh links -lunwind
+
+GetCXXExceptionsDir() looked only for -fwasm-exceptions, so a
+-fwasm-exceptions supplied by a configuration file could not be
+turned off. Honor a later -fno-exceptions/-fno-cxx-exceptions, and
+add -lunwind when linking C++ against the "eh" libraries, since
+libc++abi needs libunwind there.
+
+--- a/clang/lib/Driver/ToolChains/WebAssembly.cpp
++++ b/clang/lib/Driver/ToolChains/WebAssembly.cpp
+@@ -38,9 +38,18 @@
+ /// exceptions may lie. This is used both for `#include` paths as well as lib
+ /// paths.
+ static std::string GetCXXExceptionsDir(const ArgList &DriverArgs) {
+-  if (DriverArgs.getLastArg(options::OPT_fwasm_exceptions))
+-    return "eh";
+-  return "noeh";
++  if (!DriverArgs.getLastArg(options::OPT_fwasm_exceptions))
++    return "noeh";
++  // -fno-exceptions disables C++ exceptions even when -fwasm-exceptions
++  // selects the exception model (e.g. from a configuration file), so use
++  // the libraries built without exception-handling instructions.
++  const Arg *A = DriverArgs.getLastArg(
++      options::OPT_fexceptions, options::OPT_fno_exceptions,
++      options::OPT_fcxx_exceptions, options::OPT_fno_cxx_exceptions);
++  if (A && (A->getOption().matches(options::OPT_fno_exceptions) ||
++            A->getOption().matches(options::OPT_fno_cxx_exceptions)))
++    return "noeh";
++  return "eh";
+ }
+ 
+ std::string wasm::Linker::getLinkerPath(const ArgList &Args) const {
+@@ -577,6 +586,9 @@
+     if (Args.hasArg(options::OPT_fexperimental_library))
+       CmdArgs.push_back("-lc++experimental");
+     CmdArgs.push_back("-lc++abi");
++    // C++ exceptions need the unwinder, which only the "eh" libraries have.
++    if (GetCXXExceptionsDir(Args) == "eh")
++      CmdArgs.push_back("-lunwind");
+     break;
+   case ToolChain::CST_Libstdcxx:
+     CmdArgs.push_back("-lstdc++");

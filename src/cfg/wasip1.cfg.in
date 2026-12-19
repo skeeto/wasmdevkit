@@ -1,0 +1,12 @@
+# WASI preview 1 with wasi-libc. setjmp/longjmp use Wasm exception
+# handling, enabled here for both compiling and LTO linking. Exceptions use
+# the standard exnref encoding, including in code generated at LTO link
+# time. (Only here: clang 23 rejects these options when neither exceptions
+# nor setjmp are enabled, as in freestanding builds.)
+@wasmdevkit-common.cfg
+--sysroot=<CFGDIR>/../share/wasi-sysroot
+-mllvm -wasm-enable-sjlj
+-mllvm -wasm-use-legacy-eh=false
+-Wl,-mllvm,-wasm-enable-sjlj
+-Wl,-mllvm,-wasm-use-legacy-eh=false
+$-lsetjmp

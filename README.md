@@ -1,0 +1,111 @@
+# wasmdevkit
+
+A portable C and C++ toolchain for WebAssembly, hosted on x64 Windows. It
+builds freestanding `wasm32` and `wasm64` modules and WASI preview 1
+programs, all from one LLVM, and targets Wasm 3.0 by default. Unpack it
+anywhere and put its `bin/` on `PATH`. It also works as an overlay: unpack
+it over [w64devkit][] and both toolchains work side by side, because every
+command in `bin/` has a Wasm-specific name.
+
+## Targets
+
+| Prefix          | Target                     | Libraries                      |
+|-----------------|----------------------------|--------------------------------|
+| `wasm32-`       | freestanding wasm32        | compiler-rt builtins           |
+| `wasm64-`       | freestanding wasm64        | compiler-rt builtins           |
+| `wasm32-wasip1-`| WASI preview 1 (`wasm-`)   | wasi-libc, libc++, libc++abi   |
+
+Each prefix has `cc`, `c++`, `cpp`, `clang`, `clang++`, `ld`, `ar`,
+`ranlib`, `nm`, `objdump`, `objcopy`, `strip`, `size`, `readelf`,
+`addr2line`, `c++filt` and `clang-scan-deps`, so `./configure
+--host=wasm32-wasip1` works. `wasm-cc` and `wasm-c++` are short names for
+`wasm32-wasip1-cc` and `wasm32-wasip1-c++`. The linker is `wasm-ld`.
+
+The real compiler is one multicall program, `wasm-llvm.exe`, and the
+commands above are small launchers for it. The language server is
+`wasm-clangd`. Binaryen (`wasm-opt`, `wasm-merge`, `wasm-metadce`,
+`wasm-ctor-eval`, `wasm-split`, `wasm-reduce`, `wasm-as`, `wasm-dis`),
+likewise launchers for one multicall `wasm-binaryen.exe`, and
+wabt (`wat2wasm`, `wasm2wat`, `wasm2c`, `wasm-objdump`, `wasm-interp`,
+`wasm-validate`, `wasm-strip`, ...) are included. clang runs the included
+`wasm-opt` on optimized links. The wasm2c runtime is in
+`share/wabt/wasm2c/`.
+
+## Defaults
+
+Configuration files beside the compiler (`bin/*.cfg`) set these defaults,
+and command line options override them:
+
+* Wasm 3.0 features: `-mcpu=lime1` plus bulk memory, tail calls and
+  128-bit SIMD. Relaxed SIMD is opt-in (`-mrelaxed-simd`) because its
+  results can differ between hosts.
+* Exceptions use the standard exnref encoding, never the legacy one, both
+  when compiling and when linking with LTO.
+* WASI: `setjmp`/`longjmp` work, implemented with Wasm exceptions. C++
+  exceptions are on, and `-fno-exceptions` links a libc++ built without
+  them, so its programs contain no exception instructions at all.
+* Freestanding: no libc, no startup files, and no entry point
+  (`--no-entry`). Export functions with
+  `__attribute__((export_name("name")))`. C++ has exceptions, RTTI,
+  thread-safe statics and static destructors turned off.
+
+Every library is also built as LTO bitcode, used automatically with
+`-flto`. `import std;` works after precompiling the standard library
+module:
+
+    wasm32-wasip1-c++ -std=c++23 --precompile -o std.pcm \
+        -Wno-reserved-module-identifier -D_WASI_EMULATED_SIGNAL \
+        <wasmdevkit>/share/wasi-sysroot/share/libc++/v1/std.cppm
+    wasm32-wasip1-c++ -std=c++23 -fmodule-file=std=std.pcm main.cpp std.pcm
+
+CMake toolchain files are in `share/cmake/`:
+
+    cmake -DCMAKE_TOOLCHAIN_FILE=<wasmdevkit>/share/cmake/wasm32-wasip1.cmake
+
+With `wasm32-wasip1.cmake`, `ctest` and `try_run` run programs under
+`wasm-run -d .`, which mounts the working directory.
+
+## Running programs
+
+`wasm-run`, or `wasm32-wasip1-run`, runs WASI preview 1 programs. It's
+the WASI host from [Swashm][], an interpreter for all of Wasm 3.0,
+exceptions included:
+
+    wasm-cc -O2 -o hello.wasm hello.c
+    wasm-run hello.wasm
+
+Programs run in a sandbox: they see no files except through directories
+mounted with `-d HOST[::GUEST]`, or `-r` for read-only, and no
+environment variables unless passed with `-e NAME[=VALUE]` or `-E`. The
+working directory is `/`, so mount one at `.` (`-d .`) or `/` for
+relative paths to work. `-f N` limits the run to N units of fuel. Its
+own failures exit with status 125. See Swashm's [doc/wasi.md][wasi] for
+everything else.
+
+Freestanding modules have no `_start`, so `wasm-run` can't run them.
+[Wasmtime][] can call their exports with `--invoke`. It needs `-W
+exceptions=y` for C++ exceptions or `setjmp`, and `-W memory64=y` for
+wasm64.
+
+## Build
+
+Build with Docker, which writes a self-extracting archive:
+
+    docker build -t wasmdevkit .
+    docker run --rm wasmdevkit >wasmdevkit.exe
+
+The `test` target builds the same toolchain for Linux and runs the test
+suite in `tests/`, WASI programs under both `wasm-run` and Wasmtime:
+
+    docker build --target test .
+
+Patches are quilt queues in `src/`. The LLVM queue includes wasi-sdk's
+patches for LLVM 23 and one of our own that makes `-fno-exceptions` select
+the libc++ built without exceptions. The Binaryen queue adds the
+`wasm-binaryen` multicall program, and the wabt queue makes wabt build
+against msvcrt.dll.
+
+[w64devkit]: https://github.com/skeeto/w64devkit
+[Swashm]: https://github.com/skeeto/swashm
+[Wasmtime]: https://wasmtime.dev/
+[wasi]: https://github.com/skeeto/swashm/blob/v0.3.0/doc/wasi.md

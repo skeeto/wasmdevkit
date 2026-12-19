@@ -1,0 +1,77 @@
+# Windows command launchers, compiled from alias.c. Each NAME.exe runs
+#
+#   TARGET.exe COMMAND ARGS...
+#
+# The multicall targets, wasm-llvm and wasm-binaryen, pick their tool from
+# COMMAND, and clang also takes its target and driver mode from it. (On
+# Windows, LLVM replaces argv[0] with the real executable name, so the
+# command name must be passed as an argument.) wasm-run takes no COMMAND.
+#
+# NAME                         TARGET         COMMAND
+wasm-cc                        wasm-llvm      wasm32-wasip1-clang
+wasm-c++                       wasm-llvm      wasm32-wasip1-clang++
+wasm-ld                        wasm-llvm      wasm-ld
+wasm-run                       wasm32-wasip1-run
+
+wasm-as                        wasm-binaryen  wasm-as
+wasm-ctor-eval                 wasm-binaryen  wasm-ctor-eval
+wasm-dis                       wasm-binaryen  wasm-dis
+wasm-merge                     wasm-binaryen  wasm-merge
+wasm-metadce                   wasm-binaryen  wasm-metadce
+wasm-opt                       wasm-binaryen  wasm-opt
+wasm-reduce                    wasm-binaryen  wasm-reduce
+wasm-split                     wasm-binaryen  wasm-split
+
+wasm32-cc                      wasm-llvm      wasm32-clang
+wasm32-c++                     wasm-llvm      wasm32-clang++
+wasm32-clang                   wasm-llvm      wasm32-clang
+wasm32-clang++                 wasm-llvm      wasm32-clang++
+wasm32-cpp                     wasm-llvm      wasm32-clang-cpp
+wasm32-clang-scan-deps         wasm-llvm      clang-scan-deps
+wasm32-ld                      wasm-llvm      wasm-ld
+wasm32-ar                      wasm-llvm      wasm32-ar
+wasm32-ranlib                  wasm-llvm      wasm32-ranlib
+wasm32-nm                      wasm-llvm      wasm32-nm
+wasm32-objdump                 wasm-llvm      wasm32-objdump
+wasm32-objcopy                 wasm-llvm      wasm32-objcopy
+wasm32-strip                   wasm-llvm      wasm32-strip
+wasm32-size                    wasm-llvm      wasm32-size
+wasm32-readelf                 wasm-llvm      wasm32-readelf
+wasm32-addr2line               wasm-llvm      wasm32-addr2line
+wasm32-c++filt                 wasm-llvm      wasm32-c++filt
+
+wasm64-cc                      wasm-llvm      wasm64-clang
+wasm64-c++                     wasm-llvm      wasm64-clang++
+wasm64-clang                   wasm-llvm      wasm64-clang
+wasm64-clang++                 wasm-llvm      wasm64-clang++
+wasm64-cpp                     wasm-llvm      wasm64-clang-cpp
+wasm64-clang-scan-deps         wasm-llvm      clang-scan-deps
+wasm64-ld                      wasm-llvm      wasm-ld
+wasm64-ar                      wasm-llvm      wasm64-ar
+wasm64-ranlib                  wasm-llvm      wasm64-ranlib
+wasm64-nm                      wasm-llvm      wasm64-nm
+wasm64-objdump                 wasm-llvm      wasm64-objdump
+wasm64-objcopy                 wasm-llvm      wasm64-objcopy
+wasm64-strip                   wasm-llvm      wasm64-strip
+wasm64-size                    wasm-llvm      wasm64-size
+wasm64-readelf                 wasm-llvm      wasm64-readelf
+wasm64-addr2line               wasm-llvm      wasm64-addr2line
+wasm64-c++filt                 wasm-llvm      wasm64-c++filt
+
+wasm32-wasip1-cc               wasm-llvm      wasm32-wasip1-clang
+wasm32-wasip1-c++              wasm-llvm      wasm32-wasip1-clang++
+wasm32-wasip1-clang            wasm-llvm      wasm32-wasip1-clang
+wasm32-wasip1-clang++          wasm-llvm      wasm32-wasip1-clang++
+wasm32-wasip1-cpp              wasm-llvm      wasm32-wasip1-clang-cpp
+wasm32-wasip1-clang-scan-deps  wasm-llvm      clang-scan-deps
+wasm32-wasip1-ld               wasm-llvm      wasm-ld
+wasm32-wasip1-ar               wasm-llvm      wasm32-wasip1-ar
+wasm32-wasip1-ranlib           wasm-llvm      wasm32-wasip1-ranlib
+wasm32-wasip1-nm               wasm-llvm      wasm32-wasip1-nm
+wasm32-wasip1-objdump          wasm-llvm      wasm32-wasip1-objdump
+wasm32-wasip1-objcopy          wasm-llvm      wasm32-wasip1-objcopy
+wasm32-wasip1-strip            wasm-llvm      wasm32-wasip1-strip
+wasm32-wasip1-size             wasm-llvm      wasm32-wasip1-size
+wasm32-wasip1-readelf          wasm-llvm      wasm32-wasip1-readelf
+wasm32-wasip1-addr2line        wasm-llvm      wasm32-wasip1-addr2line
+wasm32-wasip1-c++filt          wasm-llvm      wasm32-wasip1-c++filt

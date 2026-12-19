@@ -1,0 +1,19 @@
+Keep relaxed SIMD out of the SIMD string functions
+
+SIMD=ON adds -mrelaxed-simd for every libc object, which lets the backend
+emit relaxed instructions anywhere in libc, and requires relaxed SIMD
+support from the engine. strspn_simd.c already falls back to the
+deterministic i8x16.swizzle without it, and wasmdevkit keeps relaxed SIMD
+opt-in.
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -154,7 +154,7 @@
+ endif()
+ 
+ if(SIMD)
+-  add_compile_options(-msimd128 -mrelaxed-simd -mbulk-memory
++  add_compile_options(-msimd128 -mbulk-memory
+     -D__wasilibc_simd_string)
+ endif()
+ 

@@ -1,0 +1,189 @@
+#!/bin/sh
+# Build the test corpus for every target and library variant, run it, and
+# inspect the binaries. WASI commands run under both wasm-run (Swashm) and
+# Wasmtime; exported functions run under Wasmtime. Prints each check, then exits non-zero
+# if any failed. Expects the wasmdevkit commands on PATH.
+set -u
+src=$(cd "$(dirname "$0")" && pwd)
+bin=$(dirname "$(command -v wasm32-wasip1-cc)")
+sysroot=$bin/../share/wasi-sysroot
+work=$(mktemp -d)
+cd "$work"
+failed=0
+run="wasmtime run -W exceptions=y"
+
+fail() {
+    echo "FAIL: $*"
+    failed=$((failed + 1))
+}
+
+# build OUTPUT COMMAND...
+build() {
+    out=$1
+    shift
+    if "$@" -o "$out"; then
+        echo "ok: $* -o $out"
+    else
+        fail "$* -o $out"
+    fi
+}
+
+# expect WANT COMMAND...: standard output must equal WANT
+expect() {
+    want=$1
+    shift
+    if got=$("$@"); then
+        if [ "$got" = "$want" ]; then
+            echo "ok: $* => $got"
+        else
+            fail "$*: got '$got', want '$want'"
+        fi
+    else
+        fail "$*: exit status $?"
+    fi
+}
+
+# wasi WANT FILE.wasm [ARG]...: run a WASI command under both runtimes
+wasi() {
+    want=$1
+    shift
+    expect "$want" wasm-run "$@"
+    expect "$want" $run "$@"
+}
+
+# status WANT COMMAND...: the exit status must equal WANT
+status() {
+    want=$1
+    shift
+    "$@" >/dev/null 2>&1
+    got=$?
+    if [ $got -eq "$want" ]; then
+        echo "ok: $* exits $got"
+    else
+        fail "$*: exit status $got, want $want"
+    fi
+}
+
+# present PATTERN COMMAND... / absent PATTERN COMMAND...: grep -E the
+# command's standard output and standard error
+present() {
+    pattern=$1
+    shift
+    if "$@" 2>&1 | grep -E -q -- "$pattern"; then
+        echo "ok: $* has '$pattern'"
+    else
+        fail "$*: no '$pattern'"
+    fi
+}
+absent() {
+    pattern=$1
+    shift
+    if "$@" 2>&1 | grep -E -q -- "$pattern"; then
+        fail "$*: has '$pattern'"
+    else
+        echo "ok: $* lacks '$pattern'"
+    fi
+}
+
+# Driver: configuration files, libraries, and startup files
+present 'Configuration file: .*/wasm32-unknown-wasip1\.cfg' \
+    wasm32-wasip1-cc -### -c "$src/hello.c"
+present 'Configuration file: .*/wasm32-unknown-wasip1-clang\+\+\.cfg' \
+    wasm32-wasip1-c++ -### -c "$src/exceptions.cpp"
+present 'Configuration file: .*/wasm32\.cfg' \
+    wasm32-cc -### -c "$src/freestanding.c"
+present 'Configuration file: .*/wasm64-clang\+\+\.cfg' \
+    wasm64-c++ -### -c "$src/freestanding.cpp"
+present '"-lunwind"' wasm32-wasip1-c++ -### "$src/exceptions.cpp"
+present 'wasm32-wasip1/eh"' wasm32-wasip1-c++ -### "$src/exceptions.cpp"
+present 'wasm32-wasip1/noeh"' \
+    wasm32-wasip1-c++ -fno-exceptions -### "$src/noexcept.cpp"
+absent '"-lunwind"' wasm32-wasip1-c++ -fno-exceptions -### "$src/noexcept.cpp"
+absent 'crt1|"-lc"' wasm32-cc -### "$src/freestanding.c"
+
+# Freestanding modules
+for arch in wasm32 wasm64; do
+    flags=
+    if [ $arch = wasm64 ]; then
+        flags="-W memory64=y"
+    fi
+    build fs-$arch.wasm $arch-cc -O2 "$src/freestanding.c"
+    expect 1 $run $flags --invoke mulhi fs-$arch.wasm 4294967296 4294967296
+    expect 142857143 $run $flags --invoke quot fs-$arch.wasm 1000000007 7
+    expect -128 $run $flags --invoke copy fs-$arch.wasm 3
+    absent 'Type: IMPORT' llvm-readobj --sections fs-$arch.wasm
+    build fscxx-$arch.wasm $arch-c++ -O2 "$src/freestanding.cpp"
+    expect 32 $run $flags --invoke area fscxx-$arch.wasm 4
+done
+
+# WASI programs, unoptimized, optimized, and with LTO
+for opt in -O0 -O2 "-O2 -flto"; do
+    v=$(echo "$opt" | tr -d ' -')
+    build hello-$v.wasm wasm32-wasip1-cc $opt "$src/hello.c"
+    wasi "hello, wasi" hello-$v.wasm
+    build reactor-$v.wasm \
+        wasm32-wasip1-cc $opt -mexec-model=reactor "$src/reactor.c"
+    expect 42 $run --invoke check reactor-$v.wasm 40
+    build setjmp-$v.wasm wasm32-wasip1-cc $opt "$src/setjmp.c"
+    wasi "longjmp 3" setjmp-$v.wasm
+    build eh-$v.wasm wasm32-wasip1-c++ $opt "$src/exceptions.cpp"
+    wasi "caught depth 5" eh-$v.wasm
+    build noeh-$v.wasm \
+        wasm32-wasip1-c++ $opt -fno-exceptions "$src/noexcept.cpp"
+    wasi 012 noeh-$v.wasm
+
+    # Exceptions and setjmp use exnref, never the legacy instructions
+    for f in setjmp eh; do
+        present '\btry_table\b' llvm-objdump -d $f-$v.wasm
+        absent '\b(try|delegate|rethrow)\b' llvm-objdump -d $f-$v.wasm
+    done
+    absent '\b(try_table|throw|throw_ref)\b' llvm-objdump -d noeh-$v.wasm
+    absent 'Type: TAG' llvm-readobj --sections noeh-$v.wasm
+done
+
+# import std
+build std.pcm wasm32-wasip1-c++ -std=c++23 -O2 \
+    -Wno-reserved-module-identifier -D_WASI_EMULATED_SIGNAL --precompile \
+    "$sysroot/share/libc++/v1/std.cppm"
+build importstd.wasm wasm32-wasip1-c++ -std=c++23 -O2 \
+    -fmodule-file=std=std.pcm "$src/importstd.cpp" std.pcm
+wasi "import std 23" importstd.wasm
+
+# wasm-cc is wasm32-wasip1-cc by another name
+build wasmcc.wasm wasm-cc -O2 "$src/hello.c"
+wasi "hello, wasi" wasmcc.wasm
+
+# wasm-run: files only through mounts, and the program's exit status
+build cat.wasm wasm-cc -O2 "$src/cat.c"
+echo mounted >input.txt
+expect mounted wasm-run -r . cat.wasm input.txt
+status 1 wasm-run cat.wasm input.txt
+status 2 wasm-run cat.wasm
+status 125 wasm-run nonexistent.wasm
+
+# CMake toolchain file, with LTO through INTERPROCEDURAL_OPTIMIZATION
+if cmake -G Ninja -S "$src/cmake" -B cmake \
+        -DCMAKE_TOOLCHAIN_FILE="$bin/../share/cmake/wasm32-wasip1.cmake" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON >cmake.log 2>&1 \
+   && cmake --build cmake >>cmake.log 2>&1; then
+    echo "ok: cmake build"
+else
+    cat cmake.log
+    fail "cmake build"
+fi
+present '-flto' cat cmake/build.ninja
+if (cd cmake && ctest --output-on-failure) >ctest.log 2>&1; then
+    echo "ok: ctest under CMAKE_CROSSCOMPILING_EMULATOR"
+else
+    cat ctest.log
+    fail "ctest"
+fi
+wasi "hello, wasi" cmake/hello
+wasi "caught depth 5" cmake/exceptions
+
+if [ $failed -ne 0 ]; then
+    echo "$failed checks failed"
+    exit 1
+fi
+echo "all checks passed"
