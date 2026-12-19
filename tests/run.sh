@@ -64,6 +64,17 @@ status() {
     fi
 }
 
+# smaller A B: file A must be no larger than file B
+smaller() {
+    a=$(wc -c <"$1")
+    b=$(wc -c <"$2")
+    if [ "$a" -le "$b" ]; then
+        echo "ok: $1 ($a) <= $2 ($b)"
+    else
+        fail "$1 ($a) > $2 ($b)"
+    fi
+}
+
 # present PATTERN COMMAND... / absent PATTERN COMMAND...: grep -E the
 # command's standard output and standard error
 present() {
@@ -100,6 +111,15 @@ present 'wasm32-wasip1/noeh"' \
     wasm32-wasip1-c++ -fno-exceptions -### "$src/noexcept.cpp"
 absent '"-lunwind"' wasm32-wasip1-c++ -fno-exceptions -### "$src/noexcept.cpp"
 absent 'crt1|"-lc"' wasm32-cc -### "$src/freestanding.c"
+
+# LTO level from -O, with -Os and -Oz at 1; -Wl,--lto-O comes later and wins
+for o in 0:0 1:1 2:2 3:3 s:1 z:1 g:1 fast:3; do
+    present "\"--lto-O${o#*:}\"" wasm32-wasip1-cc -O${o%:*} -flto -### "$src/hello.c"
+done
+present '"--lto-O1".*"--lto-O3"' \
+    wasm32-wasip1-cc -Os -flto -Wl,--lto-O3 -### "$src/hello.c"
+absent 'lto-O' wasm32-wasip1-cc -O2 -### "$src/hello.c"
+absent 'lto-O' wasm32-wasip1-cc -flto -### "$src/hello.c"
 
 # Freestanding modules
 for arch in wasm32 wasm64; do
@@ -140,6 +160,13 @@ for opt in -O0 -O2 "-O2 -flto"; do
     absent '\b(try_table|throw|throw_ref)\b' llvm-objdump -d noeh-$v.wasm
     absent 'Type: TAG' llvm-readobj --sections noeh-$v.wasm
 done
+
+# -Os -flto is no larger than -Os
+build iostream-Os.wasm wasm32-wasip1-c++ -Os "$src/iostream.cpp"
+build iostream-Oslto.wasm wasm32-wasip1-c++ -Os -flto "$src/iostream.cpp"
+smaller iostream-Oslto.wasm iostream-Os.wasm
+wasi "hello world
+caught" iostream-Oslto.wasm
 
 # import std
 build std.pcm wasm32-wasip1-c++ -std=c++23 -O2 \

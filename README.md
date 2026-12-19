@@ -60,7 +60,10 @@ any other export, to run constructors and set up libc:
 `wasm-run` runs only commands.
 
 Every library is also built as LTO bitcode, used automatically with
-`-flto`. `import std;` works after precompiling the standard library
+`-flto`, so LTO optimizes the C and C++ runtimes along with the program.
+The link takes its LTO level from `-O`, and `-Os` and `-Oz` use level 1,
+because at the usual level 2 the runtimes would be inlined for speed;
+`-Wl,--lto-O<n>` overrides it. `import std;` works after precompiling the standard library
 module:
 
     wasm32-wasip1-c++ -std=c++23 --precompile -o std.pcm \
@@ -111,7 +114,8 @@ suite in `tests/`, WASI programs under both `wasm-run` and Wasmtime:
 
 Patches are quilt queues in `src/`. The LLVM queue includes wasi-sdk's
 patches for LLVM 23 and one of our own that makes `-fno-exceptions` select
-the libc++ built without exceptions. The Binaryen queue adds the
+the libc++ built without exceptions, and another that picks the LTO
+optimization level from `-O`. The Binaryen queue adds the
 `wasm-binaryen` multicall program, and the wabt queue makes wabt build
 against msvcrt.dll.
 

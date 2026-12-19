@@ -1,0 +1,47 @@
+wasm: pick the LTO optimization level from -O, with -Os/-Oz at 1
+
+The WebAssembly linker job passed no LTO optimization level, so wasm-ld
+used its default of 2 whatever -O said. Forward -O as addLTOOptions
+does on other targets, but map -Os and -Oz to 1 rather than 2: the
+sysroot's libraries are LTO bitcode built at -O2 without size
+attributes, so level 2 inlines them for speed and an -Os -flto program
+comes out larger than one built without LTO. -Wl,--lto-O still
+overrides.
+
+--- a/clang/lib/Driver/ToolChains/WebAssembly.cpp
++++ b/clang/lib/Driver/ToolChains/WebAssembly.cpp
+@@ -190,6 +190,34 @@
+   if (Args.hasArg(options::OPT_shared))
+     CmdArgs.push_back(Args.MakeArgString("-shared"));
+ 
++  // Pick the LTO optimization level from -O, as tools::addLTOOptions does
++  // for other targets, except that -Os and -Oz pick level 1. The runtime
++  // libraries are LTO bitcode built for speed, so at the default level 2
++  // they're inlined for speed even when optimizing for size. This comes
++  // before the linker inputs so that -Wl,--lto-O still overrides it.
++  if (ToolChain.isUsingLTO(Args)) {
++    if (Arg *A = Args.getLastArg(options::OPT_O_Group)) {
++      StringRef OOpt;
++      if (A->getOption().matches(options::OPT_O4) ||
++          A->getOption().matches(options::OPT_Ofast)) {
++        OOpt = "3";
++      } else if (A->getOption().matches(options::OPT_O0)) {
++        OOpt = "0";
++      } else if (A->getOption().matches(options::OPT_O)) {
++        OOpt = A->getValue();
++        unsigned Level;
++        if (OOpt == "g" || OOpt == "s" || OOpt == "z" || OOpt.empty())
++          OOpt = "1";
++        else if (OOpt.getAsInteger(10, Level))
++          OOpt = {};
++        else if (Level > 3)
++          OOpt = "3";
++      }
++      if (!OOpt.empty())
++        CmdArgs.push_back(Args.MakeArgString("--lto-O" + OOpt));
++    }
++  }
++
+   AddLinkerInputs(ToolChain, Inputs, Args, CmdArgs, JA);
+ 
+   if (WantsCooperativeMultithreading(ToolChain.getTriple(), Args))
