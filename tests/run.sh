@@ -76,7 +76,8 @@ smaller() {
 }
 
 # present PATTERN COMMAND... / absent PATTERN COMMAND...: grep -E the
-# command's standard output and standard error
+# command's standard output and standard error. For absent, the command must
+# also succeed.
 present() {
     pattern=$1
     shift
@@ -89,7 +90,9 @@ present() {
 absent() {
     pattern=$1
     shift
-    if "$@" 2>&1 | grep -E -q -- "$pattern"; then
+    if ! "$@" >absent.log 2>&1; then
+        fail "$*: exit status not 0"
+    elif grep -E -q -- "$pattern" absent.log; then
         fail "$*: has '$pattern'"
     else
         echo "ok: $* lacks '$pattern'"
@@ -121,6 +124,22 @@ present '"--lto-O1".*"--lto-O3"' \
 absent 'lto-O' wasm32-wasip1-cc -O2 -### "$src/hello.c"
 absent 'lto-O' wasm32-wasip1-cc -flto -### "$src/hello.c"
 
+# wasm-opt: clang runs it after an optimized link, at a level that it has,
+# but not with -g, -Og or -r, unless told to with --wasm-opt
+for o in -O1:1 -O2:2 -O3:3 -O03:3 -O4:3 -O5:3 -Ofast:3 -Os:s -Oz:z \
+         "-Og -O2:2" "-Og --wasm-opt:1" "-O2 -g0:2" "-O2 -g -g0:2" \
+         "-O2 -g -ggdb0:2" "-O2 -g -s:2" "-O2 -g -Wl,-s:2" \
+         "-O2 -g -Wl,--strip-debug:2"; do
+    present "wasm-opt\".* \"-O${o##*:}\" \"--strip-dwarf\"" \
+        wasm32-wasip1-cc ${o%:*} -### "$src/hello.c"
+done
+present 'wasm-opt".* "-O2" "-g"' \
+    wasm32-wasip1-cc -O2 -g --wasm-opt -### "$src/hello.c"
+for o in "" -O0 -g -Og "-O2 -g" "-Os -ggdb" "-O2 -g0 -g1" "-O2 -gdwarf-5" \
+         "-Og -g" "-O2 -r" "-O2 --no-wasm-opt"; do
+    absent 'wasm-opt"' wasm32-wasip1-cc $o -### "$src/hello.c"
+done
+
 # Freestanding modules
 for arch in wasm32 wasm64; do
     flags=
@@ -134,6 +153,8 @@ for arch in wasm32 wasm64; do
     absent 'Type: IMPORT' llvm-readobj --sections fs-$arch.wasm
     build fscxx-$arch.wasm $arch-c++ -O2 "$src/freestanding.cpp"
     expect 32 $run $flags --invoke area fscxx-$arch.wasm 4
+    build fsdbg-$arch.wasm $arch-cc -O2 -g "$src/freestanding.c"
+    present 'freestanding\.c:8' llvm-objdump -d -l fsdbg-$arch.wasm
 done
 
 # WASI programs, unoptimized, optimized, and with LTO
@@ -167,6 +188,49 @@ build iostream-Oslto.wasm wasm32-wasip1-c++ -Os -flto "$src/iostream.cpp"
 smaller iostream-Oslto.wasm iostream-Os.wasm
 wasi "hello world
 caught" iostream-Oslto.wasm
+
+# Optimized links work at every level, and when stripped, which must leave
+# wasm-opt the module's features
+for opt in -Og "-Og --wasm-opt" -O4 -O5 -Ofast "-O2 -g -s"; do
+    v=$(echo "$opt" | tr -d ' -')
+    build eh-$v.wasm wasm32-wasip1-c++ $opt "$src/exceptions.cpp"
+    wasi "caught depth 5" eh-$v.wasm
+done
+
+# So does an object made by a partial link
+build partial.o wasm32-wasip1-cc -O2 -r -nostdlib "$src/hello.c"
+build partial.wasm wasm32-wasip1-cc -O2 partial.o
+wasi "hello, wasi" partial.wasm
+
+# Debug info survives optimized links, and it fits the code: the backtrace
+# of a trap has the right line
+for opt in -O0 -Og -O2 -Os "-O2 -flto" "-O2 -gdwarf-5" "-O2 --wasm-opt"; do
+    v=$(echo "$opt" | tr -d ' -')
+    build trap-$v.wasm wasm32-wasip1-cc -g $opt "$src/trap.c"
+    present 'trap\.c:7:' env WASMTIME_BACKTRACE_DETAILS=1 $run trap-$v.wasm
+done
+absent 'reorder-locals' \
+    env BINARYEN_PASS_DEBUG=1 wasm-opt -O2 -g -o opt.wasm trap-O2.wasm
+
+# A variable's location ends where another variable takes its local
+build locals.wasm wasm32-wasip1-cc -O2 -g "$src/locals.c"
+llvm-dwarfdump --name=i --name=old locals.wasm >locals.txt
+expect '("i") ok
+("old") ok' awk '
+    / 0x0 / { lo = substr($1, 2, 10); hi = substr($2, 1, 10); local = $5 }
+    /DW_AT_name/ {
+        print $2, local==last && lo<end ? "overlaps" : "ok"
+        last = local
+        end = hi
+    }' locals.txt
+
+# Without -g, a link drops the debug info of its inputs, DWARF 5 included
+for v in 4 5; do
+    build hello-dwarf$v.o wasm32-wasip1-cc -O2 -gdwarf-$v -c "$src/hello.c"
+    build hello-dwarf$v.wasm wasm32-wasip1-cc -O2 hello-dwarf$v.o
+    wasi "hello, wasi" hello-dwarf$v.wasm
+    absent 'debug_' llvm-readobj --sections hello-dwarf$v.wasm
+done
 
 # import std
 build std.pcm wasm32-wasip1-c++ -std=c++23 -O2 \
@@ -208,6 +272,16 @@ else
 fi
 wasi "hello, wasi" cmake/hello
 wasi "caught depth 5" cmake/exceptions
+if cmake -G Ninja -S "$src/cmake" -B cmakedbg \
+        -DCMAKE_TOOLCHAIN_FILE="$bin/../share/cmake/wasm32-wasip1.cmake" \
+        -DCMAKE_BUILD_TYPE=RelWithDebInfo >cmake.log 2>&1 \
+   && cmake --build cmakedbg >>cmake.log 2>&1; then
+    echo "ok: cmake build, RelWithDebInfo"
+else
+    cat cmake.log
+    fail "cmake build, RelWithDebInfo"
+fi
+present 'hello\.c:5' llvm-objdump -d -l cmakedbg/hello
 
 if [ $failed -ne 0 ]; then
     echo "$failed checks failed"

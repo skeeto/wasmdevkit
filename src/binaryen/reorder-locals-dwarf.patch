@@ -1,0 +1,20 @@
+Don't reorder locals when preserving DWARF
+
+With -g, wasm-opt leaves out the passes that would make DWARF wrong, but
+this one doesn't say that it does. It renumbers locals, which variable
+locations refer to by index, so debuggers would show the values of other
+variables. Drop this once Binaryen updates the locations instead, as its
+PR 9199 would.
+
+--- a/src/passes/ReorderLocals.cpp
++++ b/src/passes/ReorderLocals.cpp
+@@ -35,6 +35,9 @@
+   // Sorting and removing unused locals cannot affect validation.
+   bool requiresNonNullableLocalFixups() override { return false; }
+ 
++  // Variable locations in DWARF refer to locals by index.
++  bool invalidatesDWARF() override { return true; }
++
+   std::unique_ptr<Pass> create() override {
+     return std::make_unique<ReorderLocals>();
+   }

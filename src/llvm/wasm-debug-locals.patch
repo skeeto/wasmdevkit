@@ -1,0 +1,142 @@
+wasm: only give a variable the locations that it has
+
+In optimized code, debuggers showed wrong values for variables in Wasm
+locals. What LLVM does for registers was missing for locals:
+
+- A location ends when something else is stored in the register. Do so for
+  a local, too, by the hook with which LiveDebugValues already does it
+  between blocks.
+- A parameter in a register isn't said to be there before the instruction
+  that puts it there. Neither is one in a local now.
+
+Also, when an operand stack slot is popped, end every variable in it, not
+only the last one. This only changes debug info, not code.
+
+--- a/llvm/lib/CodeGen/AsmPrinter/DbgEntityHistoryCalculator.cpp
++++ b/llvm/lib/CodeGen/AsmPrinter/DbgEntityHistoryCalculator.cpp
+@@ -15,6 +15,7 @@
+ #include "llvm/CodeGen/MachineFunction.h"
+ #include "llvm/CodeGen/MachineInstr.h"
+ #include "llvm/CodeGen/MachineOperand.h"
++#include "llvm/CodeGen/TargetInstrInfo.h"
+ #include "llvm/CodeGen/TargetLowering.h"
+ #include "llvm/CodeGen/TargetRegisterInfo.h"
+ #include "llvm/CodeGen/TargetSubtargetInfo.h"
+@@ -464,6 +465,32 @@
+   clobberRegisterUses(RegVars, I, HistMap, LiveEntries, ClobberingInstr);
+ }
+ 
++// Terminate the location range for variables described by the target index
++// (such as a Wasm local) that @ClobberingInstr sets.
++static void clobberTargetIndexUses(int Index, int64_t Offset,
++                                   DbgValueHistoryMap &HistMap,
++                                   DbgValueEntriesMap &LiveEntries,
++                                   const MachineInstr &ClobberingInstr) {
++  for (auto &[Var, Entries] : LiveEntries) {
++    SmallVector<EntryIndex, 4> IndicesToErase;
++    for (EntryIndex I : Entries) {
++      const MachineInstr *DV = HistMap.getEntry(Var, I).getInstr();
++      if (any_of(DV->debug_operands(), [&](const MachineOperand &MO) {
++            return MO.isTargetIndex() && MO.getIndex() == Index &&
++                   MO.getOffset() == Offset;
++          }))
++        IndicesToErase.push_back(I);
++    }
++    if (IndicesToErase.empty())
++      continue;
++    EntryIndex ClobberIndex = HistMap.startClobber(Var, ClobberingInstr);
++    for (EntryIndex I : IndicesToErase) {
++      HistMap.getEntry(Var, I).endEntry(ClobberIndex);
++      Entries.erase(I);
++    }
++  }
++}
++
+ void llvm::calculateDbgEntityHistory(const MachineFunction *MF,
+                                      const TargetRegisterInfo *TRI,
+                                      DbgValueHistoryMap &DbgValues,
+@@ -471,6 +498,7 @@
+   const TargetLowering *TLI = MF->getSubtarget().getTargetLowering();
+   Register SP = TLI->getStackPointerRegisterToSaveRestore();
+   Register FrameReg = TRI->getFrameRegister(*MF);
++  const TargetInstrInfo *TII = MF->getSubtarget().getInstrInfo();
+   RegDescribedVarsMap RegVars;
+   DbgValueEntriesMap LiveEntries;
+   for (const auto &MBB : *MF) {
+@@ -500,6 +528,12 @@
+       if (MI.isMetaInstruction())
+         continue;
+ 
++      int TargetIndex;
++      int64_t TargetOffset;
++      if (TII->isExplicitTargetIndexDef(MI, TargetIndex, TargetOffset))
++        clobberTargetIndexUses(TargetIndex, TargetOffset, DbgValues,
++                               LiveEntries, MI);
++
+       // Other instructions may clobber registers which describe some variables.
+       for (const MachineOperand &MO : MI.operands()) {
+         if (MO.isReg() && MO.isDef() && MO.getReg()) {
+--- a/llvm/lib/CodeGen/AsmPrinter/DebugHandlerBase.cpp
++++ b/llvm/lib/CodeGen/AsmPrinter/DebugHandlerBase.cpp
+@@ -300,7 +300,9 @@
+ 
+     auto IsDescribedByReg = [](const MachineInstr *MI) {
+       return any_of(MI->debug_operands(),
+-                    [](auto &MO) { return MO.isReg() && MO.getReg(); });
++                    [](auto &MO) {
++                      return (MO.isReg() && MO.getReg()) || MO.isTargetIndex();
++                    });
+     };
+ 
+     // The first mention of a function argument gets the CurrentFnBegin label,
+--- a/llvm/lib/Target/WebAssembly/WebAssemblyDebugFixup.cpp
++++ b/llvm/lib/Target/WebAssembly/WebAssemblyDebugFixup.cpp
+@@ -84,7 +84,7 @@
+ 
+   struct StackElem {
+     unsigned Reg;
+-    MachineInstr *DebugValue;
++    SmallVector<MachineInstr *, 1> DebugValues;
+   };
+   std::vector<StackElem> Stack;
+   for (MachineBasicBlock &MBB : MF) {
+@@ -110,7 +110,7 @@
+               // Save the DBG_VALUE instruction that defined this stackified
+               // variable since later we need it to construct another one on
+               // pop.
+-              Elem.DebugValue = &MI;
++              Elem.DebugValues.push_back(&MI);
+               break;
+             }
+           }
+@@ -128,22 +128,23 @@
+                    "WebAssemblyDebugFixup: Pop: Register not matched!");
+             // We should not put a DBG_VALUE after a terminator; debug ranges
+             // are terminated at the end of a BB anyway.
+-            if (Prev.DebugValue && !MI.isTerminator()) {
++            for (MachineInstr *DV : Prev.DebugValues) {
++              if (MI.isTerminator())
++                break;
+               // This stackified reg is a variable that started life at
+-              // Prev.DebugValue, so now that we're popping it we must insert
++              // DV, so now that we're popping it we must insert
+               // a $noreg DBG_VALUE for the variable to end it, right after
+               // the current instruction.
+-              BuildMI(*Prev.DebugValue->getParent(), std::next(MII),
+-                      Prev.DebugValue->getDebugLoc(),
++              BuildMI(*DV->getParent(), std::next(MII), DV->getDebugLoc(),
+                       TII->get(WebAssembly::DBG_VALUE), false, Register(),
+-                      Prev.DebugValue->getOperand(2).getMetadata(),
+-                      Prev.DebugValue->getOperand(3).getMetadata());
++                      DV->getOperand(2).getMetadata(),
++                      DV->getOperand(3).getMetadata());
+             }
+           }
+         }
+         for (MachineOperand &MO : MI.defs()) {
+           if (MO.isReg() && MFI.isVRegStackified(MO.getReg())) {
+-            Stack.push_back({MO.getReg(), nullptr});
++            Stack.push_back({MO.getReg(), {}});
+           }
+         }
+       }

@@ -242,12 +242,35 @@ RUN find eh/c++ noeh/c++ -type f | cut -d/ -f2- | sort -u | while read f; do \
     done \
  && mkdir -p $SYSROOT/include/c++/v1
 
+# Binaryen sources with the patch queue applied, shared by the native and
+# the Windows builds.
+FROM dl-binaryen AS src-binaryen
+WORKDIR /dl/binaryen
+COPY src/binaryen/ $PREFIX/src/binaryen/
+RUN QUILT_PATCHES=$PREFIX/src/binaryen quilt push -a \
+ && rm -rf .pc
+
+# Native Binaryen for the tests: like the kit's, their optimized links go
+# through wasm-opt.
+FROM base AS native-binaryen
+COPY --from=src-binaryen /dl/binaryen /dl/binaryen
+WORKDIR /x-binaryen
+RUN --network=none cmake -G Ninja -S /dl/binaryen -B . \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_MIMALLOC=OFF \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DBUILD_TESTS=OFF \
+        -DENABLE_WERROR=OFF \
+        -DINSTALL_LIBS=OFF \
+ && ninja wasm-binaryen
+
 # Linux mirror of the Windows kit: the same configuration files beside the
 # native clang, plus the command names the Windows launchers provide. On
 # Linux clang reads its target from argv[0], so wasm-cc, whose name has no
 # target, must be a script.
 FROM sysroot AS test
 COPY --from=dl-wasmtime /dl/wasmtime/wasmtime /usr/local/bin/
+COPY --from=native-binaryen /x-binaryen/bin/wasm-binaryen /native/bin/
 COPY --from=dl-swashm /dl/swashm /dl/swashm
 RUN --network=none cmake -G Ninja -S /dl/swashm -B /x-swashm \
         -DCMAKE_BUILD_TYPE=Release \
@@ -268,7 +291,8 @@ RUN sh $PREFIX/src/cfg/generate.sh . $(clang -dumpversion | cut -d. -f1) \
     done \
  && printf '#!/bin/sh\nexec wasm32-wasip1-clang "$@"\n' >wasm-cc \
  && printf '#!/bin/sh\nexec wasm32-wasip1-clang++ "$@"\n' >wasm-c++ \
- && chmod +x wasm-cc wasm-c++
+ && chmod +x wasm-cc wasm-c++ \
+ && ln -s wasm-binaryen wasm-opt
 COPY share/cmake/ /native/share/cmake/
 COPY tests/ /tests/
 RUN --network=none sh /tests/run.sh
@@ -323,14 +347,10 @@ RUN --network=none cmake -G Ninja -S /dl/llvm/llvm -B . \
 # Binaryen, as one multicall wasm-binaryen.exe behind launchers, like
 # wasm-llvm.exe. Statically linked tools would each carry their own 16 MB
 # copy of the library, and a shared libbinaryen.dll would need the GCC
-# runtime DLLs. clang runs wasm-opt after an optimized link when it finds
-# it beside itself.
+# runtime DLLs. clang runs wasm-opt, when it finds it beside itself, after
+# an optimized link without -g or -Og.
 FROM cross AS build-binaryen
-COPY --from=dl-binaryen /dl/binaryen /dl/binaryen
-COPY src/binaryen/ $PREFIX/src/binaryen/
-RUN cd /dl/binaryen \
- && QUILT_PATCHES=$PREFIX/src/binaryen quilt push -a \
- && rm -rf .pc
+COPY --from=src-binaryen /dl/binaryen /dl/binaryen
 WORKDIR /x-binaryen
 RUN --network=none cmake -G Ninja -S /dl/binaryen -B . \
         -DCMAKE_BUILD_TYPE=Release \

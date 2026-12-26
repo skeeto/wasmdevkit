@@ -1,0 +1,92 @@
+wasm: keep debug info in optimized links, and give wasm-opt levels it has
+
+After an optimized link clang runs wasm-opt, which ruins debug info
+unless given -g, and even then loses many variables and inlined calls. So
+don't run it by default when debug info was asked for and the link doesn't
+strip it, nor with -Og. An explicit --wasm-opt still runs it, with -g for
+debug info. Without -g, it's now told to strip debug info, which can still
+come from the inputs. It used to leave that behind, useless, and it failed
+on DWARF 5.
+
+The level was also passed as given, with -Ofast as -O4. But wasm-opt has
+no -Og, nor levels past 4, and it fails on exceptions at -O4, so those
+links failed. Give it -O1 for -Og, and -O3 for levels past 3, which is
+what they mean to the compiler.
+
+Don't run it by default with -r either, as it breaks relocatable objects.
+
+--- a/clang/include/clang/Options/Options.td
++++ b/clang/include/clang/Options/Options.td
+@@ -9925,5 +9925,5 @@
+   MarshallingInfoFlag<LangOpts<"NoWasmOpt">>;
+ def wasm_opt : Flag<["--"], "wasm-opt">,
+   Group<m_Group>,
+-  HelpText<"Enable the wasm-opt optimizer (default)">,
++  HelpText<"Enable the wasm-opt optimizer (default, except with -g, -Og or -r)">,
+   MarshallingInfoNegativeFlag<LangOpts<"NoWasmOpt">>;
+--- a/clang/lib/Driver/ToolChains/WebAssembly.cpp
++++ b/clang/lib/Driver/ToolChains/WebAssembly.cpp
+@@ -246,6 +246,29 @@
+   // components at this time. Retain the historical default otherwise, though,
+   // of running `wasm-opt` by default.
+   bool WasmOptDefault = !TargetBuildsComponents(ToolChain.getTriple());
++
++  // wasm-opt ruins debug info unless given -g, and even then loses many
++  // variables and inlined calls. So when debug info was asked for, and isn't
++  // stripped by the link, only run it on request (--wasm-opt). The same goes
++  // for -Og, and for -r, as it breaks relocatable objects.
++  auto LinkHas = [&](StringRef Short, StringRef Long) {
++    return llvm::any_of(CmdArgs, [&](StringRef A) {
++      return A == Short || (A.starts_with("-") && A.ltrim('-') == Long);
++    });
++  };
++  Arg *DebugArg = Args.getLastArg(options::OPT_g_Group);
++  bool KeepDebugInfo = DebugArg &&
++                       !DebugArg->getOption().matches(options::OPT_g0) &&
++                       !DebugArg->getOption().matches(options::OPT_ggdb0) &&
++                       !LinkHas("-s", "strip-all") &&
++                       !LinkHas("-S", "strip-debug");
++  Arg *OptArg = Args.getLastArg(options::OPT_O_Group);
++  bool OptimizeForDebug = OptArg &&
++                          OptArg->getOption().matches(options::OPT_O) &&
++                          StringRef(OptArg->getValue()) == "g";
++  if (KeepDebugInfo || OptimizeForDebug || LinkHas("-r", "relocatable"))
++    WasmOptDefault = false;
++
+   bool RunWasmOpt = Args.hasFlag(options::OPT_wasm_opt,
+                                  options::OPT_no_wasm_opt, WasmOptDefault);
+ 
+@@ -269,20 +292,31 @@
+ 
+   if (Arg *A = Args.getLastArg(options::OPT_O_Group)) {
+     if (!WasmOptPath.empty()) {
++      // Levels past 3 mean 3, as they do for the compiler: wasm-opt fails on
++      // exceptions at -O4, and has no higher ones. It has no -Og either.
+       StringRef OOpt = "s";
+       if (A->getOption().matches(options::OPT_O4) ||
+           A->getOption().matches(options::OPT_Ofast))
+-        OOpt = "4";
++        OOpt = "3";
+       else if (A->getOption().matches(options::OPT_O0))
+         OOpt = "0";
+-      else if (A->getOption().matches(options::OPT_O))
++      else if (A->getOption().matches(options::OPT_O)) {
+         OOpt = A->getValue();
++        unsigned Level;
++        if (OOpt == "g")
++          OOpt = "1";
++        else if (!OOpt.getAsInteger(10, Level))
++          OOpt = Args.MakeArgString(llvm::Twine(std::min(Level, 3u)));
++      }
+ 
+       if (OOpt != "0") {
+         const char *WasmOpt = Args.MakeArgString(WasmOptPath);
+         ArgStringList OptArgs;
+         OptArgs.push_back(Output.getFilename());
+         OptArgs.push_back(Args.MakeArgString(llvm::Twine("-O") + OOpt));
++        // Debug info not asked for may still come with the inputs, and
++        // wasm-opt fails on DWARF 5
++        OptArgs.push_back(KeepDebugInfo ? "-g" : "--strip-dwarf");
+         OptArgs.push_back("-o");
+         OptArgs.push_back(Output.getFilename());
+         C.addCommand(std::make_unique<Command>(

@@ -1,5 +1,6 @@
-# Built by run.sh through share/cmake/wasm32-wasip1.cmake, with LTO. The
-# tests run under CMAKE_CROSSCOMPILING_EMULATOR.
+# Built by run.sh through share/cmake/wasm32-wasip1.cmake, once with LTO,
+# whose tests run under CMAKE_CROSSCOMPILING_EMULATOR, and once with debug
+# info.
 cmake_minimum_required(VERSION 3.20)
 project(wasmdevkit-test C CXX)
 enable_testing()

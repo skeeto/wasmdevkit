@@ -5,3 +5,5 @@ llvm-toolchain-pr-209282-and-pr-222747.patch
 llvm-sysroot-pr-209282-and-pr-222747.patch
 wasm-noeh-unwind.patch
 wasm-lto-opt-level.patch
+wasm-opt-debug-info.patch
+wasm-debug-locals.patch

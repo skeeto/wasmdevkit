@@ -29,8 +29,8 @@ commands above are small launchers for it. The language server is
 likewise launchers for one multicall `wasm-binaryen.exe`, and
 wabt (`wat2wasm`, `wasm2wat`, `wasm2c`, `wasm-objdump`, `wasm-interp`,
 `wasm-validate`, `wasm-strip`, ...) are included. clang runs the included
-`wasm-opt` on optimized links. The wasm2c runtime is in
-`share/wabt/wasm2c/`.
+`wasm-opt` on optimized links, except with `-g` or `-Og`. The wasm2c
+runtime is in `share/wabt/wasm2c/`.
 
 ## Defaults
 
@@ -63,8 +63,16 @@ Every library is also built as LTO bitcode, used automatically with
 `-flto`, so LTO optimizes the C and C++ runtimes along with the program.
 The link takes its LTO level from `-O`, and `-Os` and `-Oz` use level 1,
 because at the usual level 2 the runtimes would be inlined for speed;
-`-Wl,--lto-O<n>` overrides it. `import std;` works after precompiling the standard library
-module:
+`-Wl,--lto-O<n>` overrides it.
+
+`wasm-opt` would ruin debug info, so clang doesn't run it with `-g` or
+`-Og`. That leaves an `-O2 -g` module larger than an `-O2` one even after
+stripping, so for a release, leave out `-g` or link with `-s`. Pass `-g`
+when linking, too, as CMake and autoconf do, because a link with `-O2`
+alone drops the debug info. `--no-wasm-opt` never runs it, and
+`--wasm-opt` always does, at the cost of missing and wrong debug info.
+
+`import std;` works after precompiling the standard library module:
 
     wasm32-wasip1-c++ -std=c++23 --precompile -o std.pcm \
         -Wno-reserved-module-identifier -D_WASI_EMULATED_SIGNAL \
@@ -113,11 +121,13 @@ suite in `tests/`, WASI programs under both `wasm-run` and Wasmtime:
     docker build --target test .
 
 Patches are quilt queues in `src/`. The LLVM queue includes wasi-sdk's
-patches for LLVM 23 and one of our own that makes `-fno-exceptions` select
-the libc++ built without exceptions, and another that picks the LTO
-optimization level from `-O`. The Binaryen queue adds the
-`wasm-binaryen` multicall program, and the wabt queue makes wabt build
-against msvcrt.dll.
+patches for LLVM 23 and four of our own: `-fno-exceptions` selects the
+libc++ built without exceptions, the LTO optimization level comes from
+`-O`, debug info survives optimized links, and it no longer places
+variables in locals that hold something else. The Binaryen queue adds the
+`wasm-binaryen` multicall program, and keeps `wasm-opt -g` from
+renumbering the locals that debug info refers to. The wabt queue makes
+wabt build against msvcrt.dll.
 
 
 [Swashm]: https://github.com/skeeto/swashm
