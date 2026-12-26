@@ -1,0 +1,345 @@
+From fcd5203b462c14abea771f6171410e8ba28958f0 Mon Sep 17 00:00:00 2001
+From: scratch <scratch@example.invalid>
+Date: Sat, 26 Dec 2026 14:24:52 -0500
+Subject: [PATCH] Make every wait of the guest's its Stdio's, sleeps too
+
+A program that embeds the WASI host could stop the guest as it waited for
+input, but a sleep was the platform layer's: to stop one meant to set the
+layer's own flag and event, which every guest in the process shares. Nor
+did a sleep that was stopped end when it was to: resumed, it began again,
+so a debugger that looked at a program asleep for ten seconds had it
+sleep for ten more.
+
+Now poll_oneoff asks the Stdio for its sleeps as well, as stream -1, and
+in turns for a wait that's only for a handle of the system's. When E_INTR
+stops one, Ctrl-C's too, the host keeps the time that it began, and the
+call that swashm_resume makes again counts from there.
+
+A write may take a part of what it's given. A program whose console is
+full can then make the guest wait for room, and stop it there.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ doc/wasi.md        |  14 +++---
+ wasi/dap.cpp       |  10 ++--
+ wasi/main_test.cpp | 116 ++++++++++++++++++++++++++++++++++++---------
+ wasi/wasi.cpp      |  35 +++++++++-----
+ 4 files changed, 129 insertions(+), 46 deletions(-)
+
+diff --git a/doc/wasi.md b/doc/wasi.md
+index fa9b008..054df57 100644
+--- a/doc/wasi.md
++++ b/doc/wasi.md
+@@ -471,14 +471,12 @@ functions (see [embedding.md](embedding.md)), and besides:
+ program, so they keep no track of the memory they take.
+ 
+ The guest's standard streams are the process's, or the program's own if
+-`newwasi` is given a `Stdio`: one function that reads, waits and writes.
+-To the guest each is a terminal then. The function can end a wait with
+-`E_INTR`, which stops the exec where a debugger can show the guest at its
+-call. Then `swashm_resume` makes the call again, and `swashm_abandon` ends
+-it. A sleep is the layer's own wait, and ends in the same way if another
+-thread sets `interrupted` and wakes it as Ctrl-C does: on Windows with
+-`interruptevent`, elsewhere with a signal. The program clears the flag
+-and resets the event before it resumes the guest.
++`newwasi` is given a `Stdio`: one function that reads, writes and waits.
++To the guest each is a terminal then. All its waits are the function's,
++sleeps included, and it can end any with `E_INTR`, which stops the exec
++where a debugger can show the guest at its call. Then `swashm_resume` makes
++the call again, and `swashm_abandon` ends it. A sleep that is resumed ends
++when it was to, however long the guest was stopped.
+ 
+ `wasi/listing.cpp` makes the listing that `--dap` shows, with the offset,
+ line and function of each instruction. It takes any module loaded with
+diff --git a/wasi/dap.cpp b/wasi/dap.cpp
+index 94356ed..c08fe13 100644
+--- a/wasi/dap.cpp
++++ b/wasi/dap.cpp
+@@ -2839,12 +2839,16 @@ static iz splittail(u8 *p, iz len)
+ }
+ 
+ // The guest's I/O on stream 0 (stdin), 1 (stdout) or 2 (stderr), its
+-// Stdio's. Nothing waits: stdin is all there, or empty.
+-static Count dapio(void *ctx, i32 stream, Iov *v, i32 n, i64)
++// Stdio's. Only a sleep waits: stdin is all there, or empty.
++static Count dapio(void *ctx, i32 stream, Iov *v, i32 n, i64 timeout)
+ {
+     Dap  *d = (Dap *)ctx;
+     Count c = {};
+-    if (!stream) {
++    if (stream < 0) {
++        c.err = os_poll(d->os, d->scratch, 0, 0, timeout);
++        c.err = c.err ? c.err : (i32)E_AGAIN;
++        return c;
++    } else if (!stream) {
+         for (i32 i = 0; i < n; i++) {
+             iz left = d->stdinbytes.len - d->stdinpos;
+             iz take = v[i].len<left ? v[i].len : left;
+diff --git a/wasi/main_test.cpp b/wasi/main_test.cpp
+index 0507f4e..9baacd7 100644
+--- a/wasi/main_test.cpp
++++ b/wasi/main_test.cpp
+@@ -1991,8 +1991,8 @@ struct Term {
+     Str  in;                        // typed, not yet read. Empty: the end
+     u64  typedat;                   // when on os->clock
+     i32  stops;                     // how many waits to stop
+-    i32  waits;                     // how many there were for stdin,
+-    i64  timeout;                   //   and the last one's
++    i32  waits;                     // how many there were for stdin, or
++    i64  timeout;                   //   to sleep, and the last one's
+     u8   out[3][64];
+     iz   len[3];
+ };
+@@ -2002,7 +2002,7 @@ static Count termio(void *ctx, i32 stream, Iov *v, i32 n, i64 timeout)
+     Term *term = (Term *)ctx;
+     Os   *os   = term->os;
+     Count c    = {};
+-    if (stream) {
++    if (stream > 0) {
+         for (i32 i = 0; i < n; i++) {
+             iz *len = term->len + stream;
+             assert(v[i].len <= countof(term->out[stream])-*len);
+@@ -2012,7 +2012,9 @@ static Count termio(void *ctx, i32 stream, Iov *v, i32 n, i64 timeout)
+         }
+         return c;
+     }
+-    u64 left = term->typedat>os->clock ? term->typedat-os->clock : 0;
++    u64 left = stream<0                ? (u64)-1
++             : term->typedat>os->clock ? term->typedat-os->clock : 0;
++    assert(!stream || (!n && timeout>=0));
+     term->waits++;
+     term->timeout = timeout;
+     if (term->stops) {
+@@ -2100,6 +2102,50 @@ static i32 polled(Fixture *t, u32 n)
+     return r;
+ }
+ 
++// Sleeps for 50 ms and exits with poll_oneoff's errno plus its events.
++static u8 napwasm[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x10, 0x03, 0x60,
++    0x04, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x00, 0x60,
++    0x00, 0x00, 0x02, 0x49, 0x02, 0x16, 0x77, 0x61, 0x73, 0x69, 0x5f, 0x73,
++    0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76,
++    0x69, 0x65, 0x77, 0x31, 0x0b, 0x70, 0x6f, 0x6c, 0x6c, 0x5f, 0x6f, 0x6e,
++    0x65, 0x6f, 0x66, 0x66, 0x00, 0x00, 0x16, 0x77, 0x61, 0x73, 0x69, 0x5f,
++    0x73, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65,
++    0x76, 0x69, 0x65, 0x77, 0x31, 0x09, 0x70, 0x72, 0x6f, 0x63, 0x5f, 0x65,
++    0x78, 0x69, 0x74, 0x00, 0x01, 0x03, 0x02, 0x01, 0x02, 0x05, 0x03, 0x01,
++    0x00, 0x01, 0x07, 0x13, 0x02, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79,
++    0x02, 0x00, 0x06, 0x5f, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x02, 0x0a,
++    0x18, 0x01, 0x16, 0x00, 0x41, 0x00, 0x41, 0x30, 0x41, 0x01, 0x41, 0xd0,
++    0x00, 0x10, 0x00, 0x41, 0xd0, 0x00, 0x2d, 0x00, 0x00, 0x6a, 0x10, 0x01,
++    0x0b, 0x0b, 0x10, 0x02, 0x00, 0x41, 0x10, 0x0b, 0x01, 0x01, 0x00, 0x41,
++    0x18, 0x0b, 0x04, 0x80, 0xf0, 0xfa, 0x02,
++};
++
++// Set a program up to run with the terminal, and start it: its status.
++static i64 startprogram(Program *p, Term *term, Options *o, Fixture *t,
++                        Str wasm)
++{
++    pooluse    = 0;
++    o->fuel    = 1 << 20;
++    o->region  = (iz)8 << 20;
++    o->path    = "a.wasm";
++    Arena a    = t->w->perm;
++    Buf  *err  = newbuf(&a, t->os, 256);
++    *p   = {};
++    p->w = newwasi(t->os, a, o, t->w->scratch, err, {termio, term});
++    expect(setup(p, o, wasm, 0, err), -1);
++    return start(p, o, err);
++}
++
++// Go on from where it was stopped: its status, as start gives it.
++static i64 resumeprogram(Program *p)
++{
++    swashm_Result r = swashm_resume(p->exec);
++    return r.status==SWASHM_INTERRUPTED && r.resumable
++         ? (i64)STATUS_INTERRUPT
++         : p->w->exited ? (i64)p->w->exitcode : -1;
++}
++
+ // A program that includes this one has the guest's streams.
+ static void teststdio(Fixture *t)
+ {
+@@ -2191,10 +2237,28 @@ static void teststdio(Fixture *t)
+     then = typein(&term, "x", 99);
+     expect(polled(t, 3), 4);
+     expect(since(os, then), 90);
+-    os->readyat = 0;
++
++    // A sleep is its wait too, which input doesn't end, and so are turns
++    // of one for a file alone
++    subscribe(t, 0, EVT_CLOCK, 7);
++    then = typein(&term, "x", 5);
++    expect(polled(t, 1), 1);
++    expect(since(os, then), 7);
++    expect(term.waits, 1);
++    then = typein(&term, "x", 5);
++    os->readyat = then + 35*MS;
++    subscribe(t, 0, EVT_FD_READ, fd);
++    expect(polled(t, 1), 1);
++    expect(since(os, then), 35);
++    expect(term.waits, 4);
+ 
+     // Waits that are stopped
+-    term.stops = 2;
++    term.stops  = 4;
++    os->readyat = (u64)-1;
++    expect(polled(t, 1), -E_INTR);
++    os->readyat = 0;
++    subscribe(t, 0, EVT_CLOCK, 7);
++    expect(polled(t, 1), -E_INTR);
+     expect(reads(t, 0, 64, ""), -E_INTR);
+     subscribe(t, 0, EVT_FD_READ, 0);
+     expect(polled(t, 1), -E_INTR);
+@@ -2203,19 +2267,10 @@ static void teststdio(Fixture *t)
+     // There a program can be looked at. Resumed, it makes its call again
+     for (i32 stops = 0; stops < 3; stops++) {
+         typein(&term, "input", 5);
+-        term.stops = stops;
+-        o.fuel     = 1 << 20;
+-        o.region   = (iz)8 << 20;
+-        o.path     = "echo.wasm";
+-        pooluse    = 0;
+-        Arena   a   = t->w->perm;
+-        Buf    *err = newbuf(&a, os, 256);
+-        Wasi   *w   = newwasi(os, a, &o, t->w->scratch, err,
+-                              {termio, &term});
++        term.stops  = stops;
+         Program p   = {};
+-        p.w = w;
+-        expect(setup(&p, &o, {dap_echo, countof(dap_echo)}, 0, err), -1);
+-        i64 status = start(&p, &o, err);
++        Str     mod = {dap_echo, countof(dap_echo)};
++        i64  status = startprogram(&p, &term, &o, t, mod);
+         for (i32 i = 0; i < stops; i++) {
+             swashm_DebugFrame f[4];
+             expect(status, STATUS_INTERRUPT);
+@@ -2223,16 +2278,31 @@ static void teststdio(Fixture *t)
+             expect(f[0].frame.funcidx, -1);     // fd_read, for _start
+             expect(f[1].frame.funcidx, 4);
+             expect(term.len[1], 0);
+-            swashm_Result r = swashm_resume(p.exec);
+-            status = r.status==SWASHM_INTERRUPTED && r.resumable
+-                   ? (i64)STATUS_INTERRUPT
+-                   : w->exited ? (i64)w->exitcode : -1;
++            status = resumeprogram(&p);
+         }
+         expect(status, 3);
+         expect(term.waits, stops+1);
+         expect(typedout(&term, 1)==Str("caf\xc3\xa9 \xff\ninput"), 1);
+         expect(typedout(&term, 2)==Str(" \xff\n"), 1);
+-        closewasi(w);
++        closewasi(p.w);
++    }
++
++    // A sleep of 50 ms, stopped for 20 each time, ends when it was to, or
++    // at once if that has passed
++    for (i32 stops = 0; stops < 4; stops++) {
++        then = typein(&term, "", 0);
++        term.stops  = stops;
++        Program p   = {};
++        Str     mod = {napwasm, countof(napwasm)};
++        i64  status = startprogram(&p, &term, &o, t, mod);
++        for (i32 i = 0; i < stops; i++) {
++            expect(status, STATUS_INTERRUPT);
++            advance(os, 20*MS);
++            status = resumeprogram(&p);
++        }
++        expect(status, 1);
++        expect(since(os, then), stops<3 ? 50 : 60);
++        closewasi(p.w);
+     }
+ }
+ 
+diff --git a/wasi/wasi.cpp b/wasi/wasi.cpp
+index bf7df27..6fb1dd7 100644
+--- a/wasi/wasi.cpp
++++ b/wasi/wasi.cpp
+@@ -645,14 +645,17 @@ struct Wasi;
+ 
+ // The guest's standard streams where they aren't the host's: --dap's, or
+ // those of a program that includes this file. Each looks like a terminal.
+-// io is called on the guest's thread, within its call, and gives how many
+-// bytes it moved, or an errno:
+-//   0     Into v, what stdin has, or 0 bytes at its end. While it has
+-//         nothing, wait up to timeout ns, or forever if that's -1, and
+-//         then give E_AGAIN. With no v (n is 0), only wait.
+-//   1, 2  All of v, to stdout or stderr. The timeout means nothing.
++// io is called on the guest's thread, within its call, for every wait that
++// the guest may be in, and gives how many bytes it moved, or an errno. It
++// waits up to timeout ns, or forever if that's -1, then gives E_AGAIN:
++//   0     Into v, what stdin has, or 0 bytes at its end. It waits while
++//         there is nothing. With no v (n is 0), it only waits.
++//   1, 2  Of v, as much as there is room for, to stdout or stderr. It waits
++//         while there is none.
++//   -1    Nothing: the guest sleeps, so it only waits.
+ // E_INTR, before any effect, stops the exec as Ctrl-C does during a wait,
+-// and a resume runs the guest's call again.
++// and a resume runs the guest's call again. A sleep then still ends when it
++// was to.
+ struct Stdio {
+     Count (*io)(void *ctx, i32 stream, Iov *v, i32 n, i64 timeout);
+     void   *ctx;
+@@ -706,6 +709,8 @@ struct Wasi {
+     u32            exitcode;
+     b32            exited;
+     Stdio          stdio;           // the guest's streams, if io is set
++    i64            pollbeg;         // when the poll_oneoff that E_INTR
++                                    //   stopped began, monotonic, or 0
+ };
+ 
+ static Fd *getfd(Wasi *w, u32 fd)
+@@ -2189,6 +2194,9 @@ static i32 polloneoff(Wasi *w, Mem m, Arena a, u64 *args)
+     i64   until = -1;               // the first deadline
+     b32   ready = 0;                // an event is ready already
+     b32   input = 0;                // some wait for a Stdio's stdin
++    b32   again = w->pollbeg && w->call && w->call->resumed;
++    i64   beg   = again ? w->pollbeg : now;     // relative times are from
++    w->pollbeg  = 0;
+ 
+     for (u32 i = 0; i < n; i++) {
+         u8  *p = m.base + in + 48*(u64)i;
+@@ -2206,7 +2214,7 @@ static i32 polloneoff(Wasi *w, Mem m, Arena a, u64 *args)
+                 (id!=CLK_REALTIME && id!=CLK_MONOTONIC)) {
+                 s->err = E_INVAL;
+             } else if (!(flags & SUBCLOCK_ABSTIME)) {
+-                dl = addsat(now, t);
++                dl = addsat(beg, t);
+             } else if (id == CLK_MONOTONIC) {
+                 dl = t>(u64)-1>>1 ? (i64)((u64)-1>>1) : (i64)t;
+             } else {
+@@ -2257,13 +2265,15 @@ static i32 polloneoff(Wasi *w, Mem m, Arena a, u64 *args)
+             u64 d   = (u64)until - (u64)now;    // no overflow, unlike i64
+             timeout = d>(u64)-1>>1 ? (i64)((u64)-1>>1) : (i64)d;
+         }
+-        if (input) {
++        if (w->stdio.io && (input || timeout)) {
+             // This wait doesn't end for the system's events, nor the
+             // system's for stdin, so with both they take turns
+-            e = w->stdio.io(w->stdio.ctx, 0, 0, 0, npoll ? 0 : timeout).err;
++            e = w->stdio.io(w->stdio.ctx, input ? 0 : -1, 0, 0,
++                            npoll ? 0 : timeout).err;
+             if (e == E_INTR) {
++                w->pollbeg = beg;
+                 return e;
+-            } else if (e != E_AGAIN) {      // ready, if only to fail
++            } else if (input && e!=E_AGAIN) {   // ready, if only to fail
+                 for (u32 i = 0; i < n; i++) {
+                     subs[i].now |= subs[i].input;
+                 }
+@@ -2273,9 +2283,10 @@ static i32 polloneoff(Wasi *w, Mem m, Arena a, u64 *args)
+                 timeout = POLLSTEP;
+             }
+         }
+-        if (npoll || (timeout && !input)) {
++        if (npoll || (timeout && !w->stdio.io)) {
+             e = os_poll(w->os, a, polls, npoll, timeout);
+             if (e) {
++                w->pollbeg = e==E_INTR ? beg : 0;
+                 return e;           // E_INTR stops the exec
+             }
+         }
+-- 
+2.55.0.windows.4
+

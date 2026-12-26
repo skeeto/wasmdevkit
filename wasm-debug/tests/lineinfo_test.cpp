@@ -7,24 +7,12 @@
 #  pragma clang diagnostic push
 #  pragma clang diagnostic ignored "-Wc23-extensions"
 #endif
-static u8 li_lines[] = {
-    #embed "../../tests/plugins/lines.wasm"
-};
-static u8 li_lines64[] = {
-    #embed "../../tests/plugins/lines64.wasm"
-};
-static u8 li_lineso[] = {
-    #embed "../../tests/plugins/lineso.wasm"
-};
-static u8 li_lineso64[] = {
-    #embed "../../tests/plugins/lineso64.wasm"
-};
-static u8 li_linesc[] = {
-    #embed "../../tests/plugins/lines.c"
-};
-static u8 li_linesh[] = {
-    #embed "../../tests/plugins/lines.h"
-};
+static Str li_lines    = testfile(TESTS "/prospero", "lines.wasm");
+static Str li_lines64  = testfile(TESTS "/prospero", "lines64.wasm");
+static Str li_lineso   = testfile(TESTS "/prospero", "lineso.wasm");
+static Str li_lineso64 = testfile(TESTS "/prospero", "lineso64.wasm");
+static Str li_linesc   = testfile(TESTS "/prospero", "lines.c");
+static Str li_linesh   = testfile(TESTS "/prospero", "lines.h");
 #ifdef __clang__
 #  pragma clang diagnostic pop
 #endif
@@ -33,8 +21,8 @@ static u8 li_linesh[] = {
 // name begins another's.
 static i64 liline(Arena scratch, b32 header, Str name)
 {
-    Str src  = header ? Str{li_linesh, countof(li_linesh)}
-             : Str{li_linesc, countof(li_linesc)};
+    Str src  = header ? li_linesh
+             : li_linesc;
     iz  at   = find(src, concat(&scratch, "//@", name));
     i64 line = 1;
     for (iz i = 0; i < at; i++) {
@@ -191,10 +179,10 @@ static LineInfo liread(Arena *a, LineInput *in)
 static void test_linemodules(Test *t)
 {
     struct { Str name; Str wasm; b32 opt; } mods[] = {
-        {"lines",    {li_lines,    countof(li_lines)},    0},
-        {"lines64",  {li_lines64,  countof(li_lines64)},  0},
-        {"lineso",   {li_lineso,   countof(li_lineso)},   1},
-        {"lineso64", {li_lineso64, countof(li_lineso64)}, 1},
+        {"lines",    li_lines,    0},
+        {"lines64",  li_lines64,  0},
+        {"lineso",   li_lineso,   1},
+        {"lineso64", li_lineso64, 1},
     };
     struct { Str name; b32 header; b32 opt; } marks[] = {
         {"down", 0, 0}, {"die", 0, 0}, {"long", 0, 0}, {"call", 0, 1}, {"trap", 1, 0},
@@ -252,8 +240,8 @@ static void test_linemodules(Test *t)
 static void test_linedamage(Test *t)
 {
     Str mods[] = {
-        {li_lines,   countof(li_lines)},   {li_lines64,  countof(li_lines64)},
-        {li_lineso,  countof(li_lineso)},  {li_lineso64, countof(li_lineso64)},
+        li_lines,   li_lines64,
+        li_lineso,  li_lineso64,
     };
     i64 bad  = 0;
     i64 none = 0;
@@ -563,169 +551,6 @@ static void test_linework(Test *t)
     expect(t, "work.why", c.err, large);
 }
 
-// A source map of segments written "AT:SOURCE:LINE:COLUMN" from 0, or
-// "AT", AT in hex from the start of the file.
-static Str limap(Arena *a, Str head, Str segments)
-{
-    static Str const digits =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    Buf b(a, 256);
-    print(&b, "{\"version\":3,");
-    print(&b, head);
-    print(&b, ",\"names\":[],\"mappings\":\"");
-    i64 last[4] = {};
-    for (iz i = 0; i < segments.len; i++) {
-        for (i32 k = 0; k<4 && i<segments.len && segments[i]!=' '; k++) {
-            i64 n = linum(segments, &i, k ? 10 : 16);
-            i64 d = n - last[k];
-            u64 v = (u64)(d<0 ? -d : d)<<1 | (d < 0);
-            do {
-                putbyte(&b, digits.cdata[(v & 31) | (v>>5 ? 32 : 0)]);
-            } while (v >>= 5);
-            last[k] = n;
-            i += i<segments.len && segments[i]==':';
-        }
-        putbyte(&b, ',');
-    }
-    b.len -= b.len && b.data[b.len-1]==',';
-    print(&b, "\"}");
-    return finish(&b);
-}
-
-static void test_linemaps(Test *t)
-{
-    static Str const srcs    = "\"sources\":[\"a.ts\",\"b.ts\"]";
-    static Str const damaged = "its source map is damaged";
-    static Str const nolines = "its source map has no lines of its code";
-    static struct { Str name; Str segments; Str want; } cases[] = {
-        // A statement begins where the line changes, and at each function
-        {"lines",    "1010:0:4:0 1014:0:4:6 1018:0:5:0 1020:0:5:0",
-         "10:5s 14:5 18:6s 20:6"},
-        {"funcs",    "1010:0:4:0 1044:0:4:0", "10:5s 44:5s"},
-        {"files",    "1010:0:4:0 1014:1:4:0", "10:5s 14:5/1s"},
-        {"none",     "1010:0:4:0 1014 1018:0:4:0", "10:5s 14:0/-1 18:5s"},
-        {"nofile",   "1010:2:4:0 1014:0:4:0", "10:0/-1 14:5s"},
-        {"order",    "1018:0:5:0 1010:0:4:0", "10:5s 18:6s"},
-        {"outside",  "10:0:1:0 fff:0:2:0 1010:0:4:0 1100:0:8:0", "10:5s"},
-        {"alone",    "10:0:1:0", nolines},
-        {"empty",    "", nolines},
-    };
-    LineFunc funcs[] = {{0x1001, 0x1040}, {0x1040, 0x1100}};
-    for (iz i = 0; i < countof(cases); i++) {
-        Arena     a  = t->perm;
-        LineInput in = {};
-        in.code    = 0x1000;
-        in.codelen = 0x100;
-        in.funcs   = {funcs, 2, 2};
-        in.map     = limap(&a, srcs, cases[i].segments);
-        in.mapdir  = "/m";
-        LineInfo li = liread(&a, &in);
-        expect(t, concat(&a, "map.", cases[i].name),
-               li.err.len ? li.err : lirows(&a, &li, &in), cases[i].want);
-    }
-
-    Arena     a  = t->perm;
-    LineInput in = {};
-    in.code    = 0x1000;
-    in.codelen = 0x100;
-    in.funcs   = {funcs, 2, 2};
-    in.mapdir  = "/m/build";
-
-    // A map ends no function: one without a row, or before its first,
-    // isn't the one before's
-    in.map = limap(&a, srcs, "1010:0:4:0");
-    LineInfo two = liread(&a, &in);
-    LineRow *row = linerowat(&two, 0x103f);
-    expect(t, "map.at", istr(&a, row ? row->line : -1), "5");
-    expect(t, "map.at.next", istr(&a, !linerowat(&two, 0x1040)), "1");
-
-    // A source that is null keeps its place, one below the first is none,
-    // and a segment may have a fifth field, a name's
-    static struct { Str name; Str map; Str want; } raw[] = {
-        {"null",  "\"sources\":[null,\"a.ts\"],\"mappings\":\"ghIAIA,ICAA\"", "10:5/-1s 14:5s"},
-        {"below", "\"sources\":[\"a.ts\"],\"mappings\":\"ghIDAA,ICDA,IACA\"",
-         "10:0/-1 14:0/-1 18:1s"},
-        {"names", "\"sources\":[\"a.ts\"],\"names\":[\"f\"],\"mappings\":\"ghIAIAA,IACAA\"",
-         "10:5s 14:6s"},
-    };
-    for (iz i = 0; i < countof(raw); i++) {
-        in.map = concat(&a, concat(&a, "{\"version\":3,", raw[i].map), "}");
-        LineInfo li = liread(&a, &in);
-        expect(t, concat(&a, "map.", raw[i].name),
-               li.err.len ? li.err : lirows(&a, &li, &in), raw[i].want);
-    }
-
-    static struct { Str head; Str want; } heads[] = {
-        {"\"sources\":[\"../a.ts\"]", "/m/a.ts"},
-        {"\"sourceRoot\":\"src\",\"sources\":[\"a.ts\"]", "/m/build/src/a.ts"},
-        {"\"sourceRoot\":\"./x.wasm\",\"sources\":[\"~lib/a.ts\"]", "~lib/a.ts?"},
-        {"\"sources\":[\"C:\\\\u\\\\.moon\\\\lib\\\\core\\\\a.mbt\"]", "C:/u/.moon/lib/core/a.mbt?"},
-        {"\"sources\":[null,\"a.ts\"]", "/m/build/a.ts"},
-    };
-    for (iz i = 0; i < countof(heads); i++) {
-        in.map = limap(&a, heads[i].head, "1010:0:4:0");
-        LineInfo li = liread(&a, &in);
-        Str path = li.files.len==1 ? li.files[0].path : li.err;
-        b32 own  = li.files.len==1 && li.files[0].own;
-        expect(t, concat(&a, "map.path ", heads[i].want), concat(&a, path, own ? Str("") : Str("?")),
-               heads[i].want);
-    }
-    static struct { Str name; Str map; Str want; } bad[] = {
-        {"json",    "{\"version\":3",  damaged},
-        {"version", "{\"version\":2,\"sources\":[],\"mappings\":\"\"}", damaged},
-        {"digit",   "{\"version\":3,\"sources\":[],\"mappings\":\"AA!A\"}", damaged},
-        {"cut",     "{\"version\":3,\"sources\":[],\"mappings\":\"g\"}", damaged},
-        {"long",    "{\"version\":3,\"sources\":[],\"mappings\":\"ggggggggA\"}", damaged},
-        {"fields",  "{\"version\":3,\"sources\":[],\"mappings\":\"AAAAAA\"}", damaged},
-        {"lines",   "{\"version\":3,\"sources\":[],\"mappings\":\"AAAA;AAAA\"}", damaged},
-        {"nothing", "{\"version\":3}", nolines},
-    };
-    for (iz i = 0; i < countof(bad); i++) {
-        in.map = bad[i].map;
-        expect(t, concat(&a, "map.", bad[i].name), liread(&a, &in).err, bad[i].want);
-    }
-
-    // DWARF comes first, and the map only if that has no rows
-    in.map  = limap(&a, srcs, "1010:0:4:0");
-    in.line = litable(&a, 4, "\0a.c\0\0\0\0\0", liprogram(&a, "@20 .9 +4 $"));
-    LineInfo li = liread(&a, &in);
-    expect(t, "map.second", lirows(&a, &li, &in), "20:9s 24$");
-    in.line = litable(&a, 4, "\0a.c\0\0\0\0\0", "");
-    li = liread(&a, &in);
-    expect(t, "map.instead", li.map ? lirows(&a, &li, &in) : li.err, "10:5s");
-    in = {};
-    expect(t, "map.neither", lineinfo(0, {}, &in).err,
-           "it has no line info, as built without -g or stripped");
-    in.apart = 1;
-    expect(t, "map.apart", lineinfo(0, {}, &in).err,
-           "its line info is in a file apart from it");
-
-    // What a module's sections say of it
-    in = {};
-    linesection(&in, "external_debug_info", "\1x");
-    linesection(&in, "sourceMappingURL", "\5" "a.map" "junk");
-    expect(t, "section.apart", istr(&a, in.apart), "1");
-    expect(t, "section.url", in.url, "a.map");
-
-    // Where a map is
-    static struct { Str url; Str want; } urls[] = {
-        {"x.wasm.map", "x.wasm.map"}, {"./dice.wasm.map", "dice.wasm.map"},
-        {"https://h:80/p/x.map?v=1#a", "x.map"}, {"..\\x.map", "x.map"},
-        {"../..", ""}, {".", ""}, {"p/", ""}, {"", ""}, {"C:x.map", ""},
-        {"data:application/json;base64,e30=", ""}, {"a\nb", ""},
-    };
-    for (iz i = 0; i < countof(urls); i++) {
-        expect(t, concat(&a, "map.url ", urls[i].url), linemapname(urls[i].url), urls[i].want);
-    }
-    Str far = {allocbytes(&a, LINE_PATHMAX+1), LINE_PATHMAX+1};
-    __builtin_memset(far.data, 'x', (uz)far.len);
-    expect(t, "map.longest", istr(&a, linemapname(cuthead(far, 1)).len), istr(&a, LINE_PATHMAX));
-    expect(t, "map.longer", linemapname(far), "");
-    expect(t, "map.data", linemapdata(&a, "data:application/json;base64,e30="), "{}");
-    expect(t, "map.plain", linemapdata(&a, "data:application/json,e30="), "");
-    expect(t, "map.baddata", linemapdata(&a, "data:;base64,e3!="), "");
-}
-
 static void test_linepaths(Test *t)
 {
     static struct { Str base, dir, name, want; } cases[] = {
@@ -841,44 +666,21 @@ static void test_linepaths(Test *t)
 static void test_lineroom(Test *t)
 {
     Arena     a    = t->perm;
-    LineInput dw   = liinput(&a, {li_lines64, countof(li_lines64)});
-    LineFunc  func = {0x1001, 0x1100};
-    LineInput sm   = {};
-    sm.code    = 0x1000;
-    sm.codelen = 0x100;
-    sm.funcs   = {&func, 1, 1};
-    sm.mapdir  = "/m";
-    sm.map     = limap(&a, "\"sources\":[\"a.ts\",\"b.ts\"]",
-                       "1010:0:4:0 1014:1:5:2 1018:0:6:0");
-
-    // One of each with more: files, rows, and sequences not in order
-    LineInput big = sm;
+    LineInput dw   = liinput(&a, li_lines64);
     LineInput two = {};
-    Buf       seg(&a, 1<<10);
-    Buf       src(&a, 1<<10);
     Buf       tab(&a, 1<<10);
-    print(&src, "\"sources\":[");
     print(&tab, "\0");
     for (i32 i = 0; i < 40; i++) {
-        printhex(&seg, (u64)(0x1010 + 4*(39-i)), 4);
-        print(&seg, ":");
-        print(&seg, (i64)i);
-        print(&seg, ":4:0 ");
-        print(&src, i ? Str(",\"") : Str("\""));
-        print(&src, (i64)i);
-        print(&src, ".ts\"");
         print(&tab, (i64)(i + 10));
         print(&tab, ".c\0\0\0\0");
     }
-    print(&src, "]");
     print(&tab, "\0");
-    big.map     = limap(&a, finish(&src), finish(&seg));
     two.code    = 0x1000;
     two.codelen = 0x100;
     two.line    = litable(&a, 4, finish(&tab),
                           liprogram(&a, "@40 .5 +4 $ @30 .5 +4 $ @20 .5 +4 $ @10 .5 +4 $"));
-    LineInput *ins[]   = {&dw, &sm, &big, &two};
-    Str        names[] = {"room.dwarf", "room.map", "room.bigmap", "room.two"};
+    LineInput *ins[]   = {&dw, &two};
+    Str        names[] = {"room.dwarf", "room.two"};
     for (i32 i = 0; i < countof(ins); i++) {
         Arena    x    = a;
         LineInfo full = liread(&x, ins[i]);
@@ -920,15 +722,6 @@ static void test_lineroom(Test *t)
     in.line = litable(&a, 4, "\0a.c\0\0\0\0\0", concat(&a, prog, "\0\1\1"));
     LineInfo li = liread(&a, &in);
     expect(t, "room.dense", li.err.len ? li.err : istr(&a, li.rows.len), "1002");
-    Buf segs(&a, 1<<14);
-    print(&segs, "1010:0:4:0");
-    for (i32 i = 0; i < 1000; i++) {
-        print(&segs, " 1011");
-    }
-    in.line = {};
-    in.map  = limap(&a, "\"sources\":[\"a.ts\"]", finish(&segs));
-    li = liread(&a, &in);
-    expect(t, "room.densemap", li.err.len ? li.err : istr(&a, li.rows.len), "1001");
 }
 
 // Go's and TinyGo's libraries, wherever those are installed: a ? for each
@@ -1005,7 +798,6 @@ static void test_lineinfo(Test *t)
     test_linetables(t);
     test_lineprologue(t);
     test_linework(t);
-    test_linemaps(t);
     test_linepaths(t);
     test_linego(t);
     test_lineroom(t);

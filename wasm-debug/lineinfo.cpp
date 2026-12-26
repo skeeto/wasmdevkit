@@ -954,111 +954,6 @@ static Slice<LineRow> lineorder(LineCtx *x, Arena scratch)
 }
 
 
-// Source maps
-//
-// A module is one line to a map, whose columns are bytes of its file.
-// Each segment says where the code from there on comes from. Maps mark
-// neither statements nor where a function begins or ends: here, a
-// statement begins where the line isn't the one before it.
-
-// A base64 VLQ, added to v.
-static b32 mapvlq(Str s, iz *at, i64 *v)
-{
-    i64 n = 0;
-    for (i32 shift = 0; *at<s.len && shift<35; shift += 5) {
-        u8  c = s[*at];
-        i32 d = c>='A' && c<='Z' ? c-'A'    :
-                c>='a' && c<='z' ? c-'a'+26 :
-                c>='0' && c<='9' ? c-'0'+52 :
-                c=='+' ? 62 : c=='/' ? 63 : -1;
-        if (d < 0) {
-            return 0;
-        }
-        ++*at;
-        n |= (i64)(d & 31) << shift;
-        if (d < 32) {
-            *v += n&1 ? -(n>>1) : n>>1;
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static b32 linerowless(LineRow *a, LineRow *b)
-{
-    return a->at < b->at;
-}
-
-static Slice<LineRow> maplines(LineCtx *x, Arena scratch)
-{
-    static Str damaged = "its source map is damaged";
-    Slice<LineRow> r   = {};
-    LineInput     *in  = x->in;
-    JsonDoc        doc = jsonparse(&scratch, in->map);
-    if (!doc.ok || jsonint(jsonget(doc.root, "version"), 0)!=3) {
-        b32 room = doc.ok || doc.err!="out of memory";
-        x->err = room ? damaged : Str("its source map is too large");
-        return r;
-    }
-
-    // Its sources, by place in x->files
-    Str        root = jsonstr(jsonget(doc.root, "sourceRoot"));
-    Slice<i32> files = {};
-    for (Json *s = jsonget(doc.root, "sources")->child; s && !x->err.len; s = s->next) {
-        i32 f = linefile(x, scratch, in->mapdir, root, jsonstr(s));
-        files = linepush(x, &scratch, files, f);
-    }
-
-    Str m    = jsonstr(jsonget(doc.root, "mappings"));
-    i64 v[5] = {};  // the offset, source, line, column and name so far
-    for (iz i = 0; i<m.len && !x->err.len; i++) {
-        i32 n = 0;
-        for (; i<m.len && m[i]!=','; n++) {
-            if (n==countof(v) || !mapvlq(m, &i, v+n)) {  // a ';', a new line, too
-                x->err = damaged;
-                return r;
-            }
-        }
-        LineRow row  = {};
-        b32     from = n>=4 && v[1]>=0 && v[1]<files.len && v[2]>=0 && v[2]<0x7fffffff;
-        row.at   = v[0]>=0 && v[0]<=0xffffffff ? (u32)v[0] : 0;
-        row.file = from ? files[(iz)v[1]] : -1;
-        row.line = from ? (i32)v[2] + 1 : 0;
-        row.col  = from && v[3]>=0 && v[3]<0xfffffe ? ((u32)v[3] + 1) & 0xffffff : 0;
-        if (n && (iz)row.at>=in->code && (iz)row.at<in->code+in->codelen) {
-            lineadd(x, row);
-        }
-    }
-    if (x->err.len || !lineroom(x, &scratch, (x->rows.len+2)*(iz)sizeof(LineRow)) ||
-            !lineroom(x, x->perm, (x->rows.len+2)*(iz)sizeof(LineRow))) {
-        return r;
-    }
-    b32 sorted = 1;
-    for (iz i = 1; i < x->rows.len; i++) {
-        sorted &= x->rows[i-1].at <= x->rows[i].at;
-    }
-    if (!sorted) {
-        sort(x->rows.data, x->rows.len, linerowless, scratch);
-    }
-
-    r.data = alloc<LineRow>(x->perm, x->rows.len);
-    r.cap  = x->rows.len;
-    iz f = 0;
-    for (iz i = 0; i < x->rows.len; i++) {
-        LineRow row   = x->rows[i];
-        b32     first = !i;
-        for (; f<in->funcs.len && in->funcs[f].end<=row.at; f++) {
-            first = 1;
-        }
-        if (row.line && (first || row.line!=r[i-1].line || row.file!=r[i-1].file)) {
-            row.flags = LINE_STMT;
-        }
-        r.data[r.len++] = row;
-    }
-    return r;
-}
-
-
 // Its lines
 
 // The most rows that a line table and a source map may have, by their
@@ -1105,16 +1000,6 @@ static LineInfo lineinfo(Arena *perm, Arena scratch, LineInput *in)
         if (in->line.len) {
             dwlines(&x, scratch);
             r.rows = lineorder(&x, scratch);
-        }
-        if (in->map.len && !r.rows.len && !x.err.len) {
-            perm->beg  = save;  // and without the tables' files
-            x.files    = {};
-            x.paths    = {};
-            x.tables   = {};
-            x.names    = {};
-            x.rows.len = 0;
-            r.map      = 1;
-            r.rows     = maplines(&x, scratch);
         }
     }
     r.err = x.err;
@@ -1204,31 +1089,4 @@ static i32 linesource(LineInfo *li, Str path)
         }
     }
     return -1;
-}
-
-
-// Where its source map is (LineInput.url)
-
-// The name that the URL gives the map's file, whatever folder or server
-// it is in, or null for one that can't be a file's.
-static Str linemapname(Str url)
-{
-    Str name = basename(cut(cut(url, '?').head, '#').head);
-    b32 bad  = name=="." || name==".." || name.len>LINE_PATHMAX || startswith(url, "data:");
-    for (iz i = 0; i < name.len; i++) {
-        bad |= name[i]==':' || name[i]<0x20;
-    }
-    return bad ? Str{} : name;
-}
-
-// The map that a data: URL holds, or null.
-static Str linemapdata(Arena *a, Str url)
-{
-    Cut d = cut(url, ',');
-    if (!startswith(d.head, "data:") || !endswith(d.head, ";base64") ||
-            d.tail.len/4*3>LINE_MAPMAX || !fits(a, d.tail.len)) {
-        return {};
-    }
-    Unbase64 u = unbase64(a, d.tail);
-    return u.ok ? u.data : Str{};
 }

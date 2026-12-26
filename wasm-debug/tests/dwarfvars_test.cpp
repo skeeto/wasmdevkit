@@ -7,39 +7,17 @@
 #  pragma clang diagnostic push
 #  pragma clang diagnostic ignored "-Wc23-extensions"
 #endif
-static u8 vr_vars[] = {
-    #embed "../../tests/plugins/vars.wasm"
-};
-static u8 vr_vars64[] = {
-    #embed "../../tests/plugins/vars64.wasm"
-};
-static u8 vr_varso[] = {
-    #embed "../../tests/plugins/varso.wasm"
-};
-static u8 vr_varso64[] = {
-    #embed "../../tests/plugins/varso64.wasm"
-};
-static u8 vr_source[] = {
-    #embed "../../tests/plugins/vars.c"
-};
-static u8 vr_inlines[] = {
-    #embed "../../tests/plugins/inlines.wasm"
-};
-static u8 vr_inlineso[] = {
-    #embed "../../tests/plugins/inlineso.wasm"
-};
-static u8 vr_insource[] = {
-    #embed "../../tests/plugins/inlines.cpp"
-};
-static u8 vr_classes[] = {
-    #embed "../../tests/plugins/classes.wasm"
-};
-static u8 vr_classes64[] = {
-    #embed "../../tests/plugins/classes64.wasm"
-};
-static u8 vr_cxxsource[] = {
-    #embed "../../tests/plugins/classes.cpp"
-};
+static Str vr_vars      = testfile(TESTS "/prospero", "vars.wasm");
+static Str vr_vars64    = testfile(TESTS "/prospero", "vars64.wasm");
+static Str vr_varso     = testfile(TESTS "/prospero", "varso.wasm");
+static Str vr_varso64   = testfile(TESTS "/prospero", "varso64.wasm");
+static Str vr_source    = testfile(TESTS "/prospero", "vars.c");
+static Str vr_inlines   = testfile(TESTS "/prospero", "inlines.wasm");
+static Str vr_inlineso  = testfile(TESTS "/prospero", "inlineso.wasm");
+static Str vr_insource  = testfile(TESTS "/prospero", "inlines.cpp");
+static Str vr_classes   = testfile(TESTS "/prospero", "classes.wasm");
+static Str vr_classes64 = testfile(TESTS "/prospero", "classes64.wasm");
+static Str vr_cxxsource = testfile(TESTS "/prospero", "classes.cpp");
 #ifdef __clang__
 #  pragma clang diagnostic pop
 #endif
@@ -81,7 +59,7 @@ static DbRig *vrcall(DbRig *r, Str source, Str file, Str tool)
 
 static DbRig *vrrig(Arena *a, Str wasm, Str tool)
 {
-    return vrcall(dbrig(a, wasm), {vr_source, countof(vr_source)},
+    return vrcall(dbrig(a, wasm), vr_source,
                   "/prospero/tests/plugins/vars.c", tool);
 }
 
@@ -583,7 +561,7 @@ static void testvarclasses(Test *t, Arena *a, Str name, Str wasm)
     for (iz i = 0; i < countof(all);) {
         Arena  x    = *a;
         Str    mark = all[i].mark;
-        DbRig *r    = vrcall(dbrig(&x, wasm), {vr_cxxsource, countof(vr_cxxsource)},
+        DbRig *r    = vrcall(dbrig(&x, wasm), vr_cxxsource,
                              "/prospero/tests/plugins/classes.cpp", "classes");
         b32    ok   = vrgo(r, mark);
         expect(t, concat(&x, concat(&x, name, ".classes."), mark), ok ? "1" : "0", "1");
@@ -609,7 +587,7 @@ static void testvarglobals(Test *t, Arena *a, Str name, Str wasm, Str tool, Str 
                            Str want)
 {
     DbRig *r = tool=="classes"
-        ? vrcall(dbrig(a, wasm), {vr_cxxsource, countof(vr_cxxsource)},
+        ? vrcall(dbrig(a, wasm), vr_cxxsource,
                  "/prospero/tests/plugins/classes.cpp", "classes")
         : vrrig(a, wasm, tool);
     name = concat(a, concat(a, name, ".globals."), mark);
@@ -998,7 +976,7 @@ static void testvarinlines(Test *t, Arena *a, Str name, Str wasm, b32 opt)
             continue;
         }
         Arena  x = *a;
-        DbRig *r = vrcall(dbrig(&x, wasm), {vr_insource, countof(vr_insource)},
+        DbRig *r = vrcall(dbrig(&x, wasm), vr_insource,
                           "/prospero/tests/plugins/inlines.cpp", "inlines");
         Str    is = concat(&x, concat(&x, name, "."), all[i].from);
         is = concat(&x, concat(&x, is, "."), all[i].breaks);
@@ -1037,7 +1015,7 @@ static void testvarodd(Test *t, Arena *a)
         expect(t, is, finish(&b), scopes[i].want);
     }
 
-    Str wasm = clone(a, Str{vr_vars, countof(vr_vars)});
+    Str wasm = clone(a, vr_vars);
     iz  info = find(wasm, ".debug_info");
     i32 n    = 0;
     for (iz i = info; i>=0 && i+1<wasm.len; i++) {
@@ -1250,7 +1228,7 @@ static void testvarhostile(Test *t, Arena *a)
         {"blocks", VR_BLOCKS, 701, "first: int = 0\nv (v#"},
         {"empty",  VR_EMPTY,  1,   "first: int = 0 + 0i\n"},
     };
-    Str    wasm = {vr_vars, countof(vr_vars)};
+    Str    wasm = vr_vars;
     DbRig *r    = vrrig(a, wasm, "vars");
     b32    ok   = vrgo(r, "structs");
     i64    lo   = 0;
@@ -1265,7 +1243,7 @@ static void testvarhostile(Test *t, Arena *a)
         Arena x   = *a;
         Str   got = {};
         Str   bad = vrhostile(&x, wasm, all[i].kind, lo, size);
-        r = vrcall(dbrig(&x, bad, 8<<20), {vr_source, countof(vr_source)},
+        r = vrcall(dbrig(&x, bad, 8<<20), vr_source,
                    "/prospero/tests/plugins/vars.c", "vars");
         if (vrgo(r, "structs")) {
             got = vrlist(r, 0, "first");
@@ -1458,7 +1436,7 @@ static void testvarlocals(Test *t, Arena *a)
         {"self", 2, "a:i@A b:v@A", "a: int = 3\nb: int[] = {...}\n"},
         {"selfenum", 2, "a:i@A b:e@A", "a: int = 3\nb: E = its size isn't known\n"},
     };
-    Str    wasm = {vr_vars, countof(vr_vars)};
+    Str    wasm = vr_vars;
     DbRig *r    = vrrig(a, wasm, "vars");
     b32    ok   = vrgo(r, "scalars");
     i64    lo   = 0;
@@ -1473,7 +1451,7 @@ static void testvarlocals(Test *t, Arena *a)
         Arena x   = *a;
         Str   got = "it didn't stop";
         Str   its = vrlocals(&x, wasm, lo, size, all[i].base, all[i].vars);
-        r = vrcall(dbrig(&x, its), {vr_source, countof(vr_source)},
+        r = vrcall(dbrig(&x, its), vr_source,
                    "/prospero/tests/plugins/vars.c", "vars");
         if (vrgo(r, "scalars")) {
             got = vrlist(r, 0, "");
@@ -1485,7 +1463,7 @@ static void testvarlocals(Test *t, Arena *a)
     // What looking for them reads is counted: 3 lists of 5000
     Arena x   = *a;
     Str   its = vrlocals(&x, wasm, lo, size, 2, "a:i~@A b:i~@A c:i~@A", 5000);
-    r = vrcall(dbrig(&x, its), {vr_source, countof(vr_source)},
+    r = vrcall(dbrig(&x, its), vr_source,
                "/prospero/tests/plugins/vars.c", "vars");
     Str got = "it didn't stop";
     if (vrgo(r, "scalars")) {
@@ -1512,10 +1490,10 @@ static void test_dwarfvars(Test *t)
         Str wasm;
         i32 opt;
     } mods[] = {
-        {"vars",     {vr_vars,    countof(vr_vars)},    0},
-        {"vars64",   {vr_vars64,  countof(vr_vars64)},  0},
-        {"varso",    {vr_varso,   countof(vr_varso)},   1},
-        {"varso64",  {vr_varso64, countof(vr_varso64)}, 1},
+        {"vars",     vr_vars,    0},
+        {"vars64",   vr_vars64,  0},
+        {"varso",    vr_varso,   1},
+        {"varso64",  vr_varso64, 1},
     };
     for (iz i = 0; i < countof(mods); i++) {
         Arena a = t->perm;
@@ -1534,9 +1512,9 @@ static void test_dwarfvars(Test *t)
     Arena a = t->perm;
     testvarlocals(t, &a);
     a = t->perm;
-    testvarinlines(t, &a, "inlines",  {vr_inlines,  countof(vr_inlines)},  0);
-    testvarinlines(t, &a, "inlineso", {vr_inlineso, countof(vr_inlineso)}, 1);
-    testvarclasses(t, &a, "classes", {vr_classes, countof(vr_classes)});
+    testvarinlines(t, &a, "inlines",  vr_inlines,  0);
+    testvarinlines(t, &a, "inlineso", vr_inlineso, 1);
+    testvarclasses(t, &a, "classes", vr_classes);
     a = t->perm;
     static struct {
         Str name;
@@ -1546,7 +1524,7 @@ static void test_dwarfvars(Test *t)
         Str open;
         Str want;
     } globals[] = {
-        {"vars",    {vr_vars,    countof(vr_vars)},    "vars",    "structs", "nodes nodes[0]",
+        {"vars",    vr_vars,    "vars",    "structs", "nodes nodes[0]",
             "total: volatile int = 116\n"
             "- nodes: Node[2] = {{next=0x*, value=10, name=\"ten\"}, {next=0x0, value=20, name=\"twenty\"}}\n"
             "  - [0]: Node = {next=0x*, value=10, name=\"ten\"}\n"
@@ -1556,26 +1534,26 @@ static void test_dwarfvars(Test *t)
             "  + [1]: Node = {next=0x0, value=20, name=\"twenty\"}\n"
             "hidden: int = 42\n"
             "astray: Node *volatile = 0x* (outside of memory)\n"},
-        {"varso64", {vr_varso64, countof(vr_varso64)}, "vars",    "structs", "",
+        {"varso64", vr_varso64, "vars",    "structs", "",
             "total: volatile int = 116\n"
             "+ nodes: Node[2] = {{next=0x*, value=10, name=\"ten\"}, {next=0x0, value=20, name=\"twenty\"}}\n"
             "hidden: int = 42\n"
             "astray: Node *volatile = 0x* (outside of memory)\n"},
-        {"classes", {vr_classes, countof(vr_classes)}, "classes", "one",     "",
+        {"classes", vr_classes, "classes", "one",     "",
             "state (::state): volatile int = 1\n"
             "one::state: volatile int = 111\n"
             "one::deep::level: volatile int = 5\n"
             "one::Limits::most: int = 333\n"
             "two::state: volatile int = 222\n"
             "two::Limits::most: int = 444\n"},
-        {"classes", {vr_classes, countof(vr_classes)}, "classes", "two",     "",
+        {"classes", vr_classes, "classes", "two",     "",
             "state (::state): volatile int = 1\n"
             "one::state: volatile int = 111\n"
             "one::deep::level: volatile int = 5\n"
             "one::Limits::most: int = 333\n"
             "two::state: volatile int = 222\n"
             "two::Limits::most: int = 444\n"},
-        {"classes", {vr_classes, countof(vr_classes)}, "classes", "members", "",
+        {"classes", vr_classes, "classes", "members", "",
             "state: volatile int = 1\n"
             "one::state: volatile int = 111\n"
             "one::deep::level: volatile int = 5\n"
@@ -1590,7 +1568,7 @@ static void test_dwarfvars(Test *t)
     }
     a = t->perm;
     a = t->perm;
-    testvarclasses(t, &a, "classes64", {vr_classes64, countof(vr_classes64)});
+    testvarclasses(t, &a, "classes64", vr_classes64);
     a = t->perm;
     testvarfloats(t, &a);
     a = t->perm;

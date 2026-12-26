@@ -1,2 +1,4 @@
 .git/
 *.7z.exe
+wasm-debug/build*/
+wasm-debug/deps/

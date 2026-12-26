@@ -1,0 +1,22 @@
+// engine.cpp: all of the debugger but its window, for the tests too
+//
+// guest.cpp, which has Swashm's WASI host in it, is a translation unit of
+// its own, and here is only its interface.
+//
+// This is free and unencumbered software released into the public domain.
+#include "base.cpp"
+
+// Provided by the platform layer, with what base.cpp asks for: reserve
+// address space, or report out-of-memory, and release it.
+static Region *os_reserve(iz cap);
+static void    os_release(Region *);
+
+#include "guest.cpp"
+#include "support.cpp"
+#include "lineinfo.cpp"
+#include "dwarfvars.cpp"
+#include "wasmvars.cpp"
+#include "plugdebug.cpp"
+#include "steps.cpp"
+#include "frames.cpp"
+#include "run.cpp"

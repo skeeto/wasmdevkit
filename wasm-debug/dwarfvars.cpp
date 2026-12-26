@@ -1570,6 +1570,15 @@ static DwObj dwvariable(DwView *v, Arena *a, DwDie e)
         }
         e = dwref(d, e.u, t[3].form ? t[3] : t[4]);
     }
+    if (val.form && !val.s.data) {
+        // A number has no more than 8 bytes of one. And for an array, a
+        // struct or a union that begins as zeros and is written to later,
+        // clang gives a 0 for all of its life.
+        u32 tag = dwbare(d, type).tag;
+        if (dwbytesof(v, type)>8 || (!val.u && (tag==DW_TAG_array || dwisstruct(tag)))) {
+            return dwnone(type, dwgone);
+        }
+    }
     if (val.form) {
         DwObj r = {type};
         r.bytes = val.s;
