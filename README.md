@@ -123,4 +123,4 @@ against msvcrt.dll.
 [Swashm]: https://github.com/skeeto/swashm
 [Wasmtime]: https://wasmtime.dev/
 [w64devkit]: https://github.com/skeeto/w64devkit
-[wasi]: https://github.com/skeeto/swashm/blob/v0.3.0/doc/wasi.md
+[wasi]: https://github.com/skeeto/swashm/blob/v0.6.1/doc/wasi.md

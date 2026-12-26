@@ -68,8 +68,8 @@ RUN mkdir wabt \
 # Swashm's WASI preview 1 host, shipped as wasm32-wasip1-run (alias
 # wasm-run). Swashm is an interpreter for Wasm 3.0, memory64 included.
 FROM base AS dl-swashm
-ARG SWASHM_VERSION=0.3.0 \
-    SWASHM_SHA256=40673a9434bb66954d7f59251184ac76ee5685cce171178d78670c627840f8b0
+ARG SWASHM_VERSION=0.6.1 \
+    SWASHM_SHA256=9016c5d7d580b8529f9941873f6c0af793cc1e11e4fb9f047dfd017d5693741c
 WORKDIR /dl
 ADD --checksum=sha256:$SWASHM_SHA256 \
     https://github.com/skeeto/swashm/releases/download/v$SWASHM_VERSION/swashm-$SWASHM_VERSION.tar.gz ./
