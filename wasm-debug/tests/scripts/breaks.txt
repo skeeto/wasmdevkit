@@ -1,0 +1,61 @@
+# Breakpoints by keys and by the mouse, and the two views of code
+# command: session-O0.wasm
+wait ready
+key F9
+expect breaks session.cpp:53
+key Down
+key Down
+key F9
+key Ctrl+F9
+expect breaks session.cpp:53|session.cpp:55 off
+key F9
+expect breaks session.cpp:53
+# From a line that has no code, the next that does
+key Ctrl+G
+type 47
+key Enter
+key F9
+expect breaks session.cpp:53|session.cpp:48
+# On an instruction, by its view
+key Ctrl+G
+type 53
+key Enter
+key Ctrl+F11
+expect cursor @1012
+key Down
+expect cursor @1014
+key F9
+expect breaks session.cpp:53|session.cpp:48|@1014
+key F5
+wait stopped
+expect state Stopped at a breakpoint
+expect place session.cpp:53 main
+key F5
+wait stopped
+expect state Stopped at a breakpoint
+# By instruction, as the focus is there
+key F10
+wait stopped
+expect cursor @1016
+key Ctrl+Shift+F9
+expect breaks
+# To the cursor
+key Ctrl+F11
+expect cursor session.cpp:53
+key Ctrl+G
+type 60
+key Enter
+key Ctrl+F10
+wait stopped
+expect place session.cpp:60 main
+expect state Stopped
+# Find
+key Ctrl+F
+type SCANF
+key Enter
+expect cursor session.cpp:63
+key Escape
+key Shift+F3
+expect cursor session.cpp:63
+key Shift+F5
+wait ready

@@ -17,11 +17,17 @@
 cmake_minimum_required(VERSION 3.25)
 set(WASM_DEBUG_VERSION 0.1.0 CACHE STRING "Version: wasmdevkit's")
 project(wasm-debug VERSION ${WASM_DEBUG_VERSION} LANGUAGES CXX)
+if(WIN32)
+  enable_language(RC)
+endif()
 
 # The dependencies, which the kit's Dockerfile pins too. It gives us the
 # archives, so a version or a hash that differs stops its build.
 set(SWASHM_VERSION 0.6.1)
 set(SWASHM_SHA256  9016c5d7d580b8529f9941873f6c0af793cc1e11e4fb9f047dfd017d5693741c)
+set(IMGUI_VERSION  1.93.0)                                    # docking branch
+set(IMGUI_COMMIT   b916186e66aa3c02b72c6ca17455516512ed8049)  # v1.93.0-docking
+set(IMGUI_SHA256   a8e9ed7adb544e2d528722e96a229272716fb9e220a4b9e2ceee5469d548f562)
 
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
   message(FATAL_ERROR "wasm-debug: GCC or Clang required")
@@ -93,9 +99,15 @@ dep(swashm ${SWASHM_VERSION} ${SWASHM_SHA256}
 if(NOT EXISTS "${swashm_SOURCE_DIR}/wasi/listing.cpp")
   message(FATAL_ERROR "${swashm_SOURCE_DIR} lacks src/swashm's patches")
 endif()
+if(WIN32)
+  dep(imgui ${IMGUI_VERSION} ${IMGUI_SHA256}
+      https://github.com/ocornut/imgui/archive
+      ${IMGUI_COMMIT}.tar.gz imgui.h IMGUI_VERSION)
+endif()
 
 
-# Flags of our own translation units. Swashm's library keeps its own.
+# Flags of our own translation units. Swashm's library and ImGui keep
+# theirs.
 
 add_library(coreflags INTERFACE)
 target_include_directories(coreflags INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -121,6 +133,55 @@ function(guestobject name)
   target_compile_options(${name} PRIVATE
     -fno-stack-protector -ffp-contract=off -fno-math-errno)
 endfunction()
+
+
+# The program
+
+if(WIN32)
+  add_library(imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp)
+  target_include_directories(imgui SYSTEM PUBLIC
+    ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+  target_compile_definitions(imgui PUBLIC
+    IMGUI_USER_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/imconfig.h")
+  target_compile_options(imgui PRIVATE
+    -fno-exceptions -fno-rtti -fno-threadsafe-statics
+    "$<$<CONFIG:Release>:-O2>")
+  target_link_libraries(imgui PUBLIC
+    d3d11 d3dcompiler dwmapi gdi32 imm32 shell32 user32)
+
+  # Icon, version, manifest and fonts
+  configure_file(assets/wasm-debug.manifest.in wasm-debug.manifest @ONLY)
+  configure_file(assets/wasm-debug.rc.in wasm-debug.rc @ONLY)
+  set(rc "${CMAKE_CURRENT_BINARY_DIR}/wasm-debug.rc")
+  file(GLOB assets CONFIGURE_DEPENDS assets/*)
+  set_property(SOURCE "${rc}" PROPERTY OBJECT_DEPENDS "${assets}")
+
+  guestobject(guest)
+  function(windowprogram name)
+    add_library(${name}-edge OBJECT gui_win32.cpp)
+    target_link_libraries(${name}-edge PRIVATE imgui)
+    target_compile_definitions(${name}-edge PRIVATE WASM_DEBUG_EDGE ${ARGN})
+    target_compile_options(${name}-edge PRIVATE
+      -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter
+      -Wno-missing-field-initializers "$<$<CONFIG:Release>:-O2>")
+    add_executable(${name} WIN32 main_win32.cpp $<TARGET_OBJECTS:${name}-edge>
+                   $<TARGET_OBJECTS:guest> "${rc}")
+    target_link_libraries(${name} PRIVATE coreflags imgui
+      bcrypt comdlg32 kernel32 ntdll ole32)
+    target_compile_definitions(${name} PRIVATE
+      WASM_DEBUG_VERSION="${PROJECT_VERSION}" ${ARGN})
+    # No runtime DLLs, and a zero timestamp: the same sources, the same program
+    target_link_options(${name} PRIVATE -static -Wl,--no-insert-timestamp)
+  endfunction()
+  windowprogram(wasm-debug)
+  install(TARGETS wasm-debug)
+endif()
 
 
 # Tests, on any system. The guests are made by the kit's compilers, if they
@@ -149,6 +210,11 @@ endfunction()
 testprogram(main_test  main_test.cpp)
 testprogram(guest_test tests/guest_test.cpp)
 testprogram(joint_test tests/joint_test.cpp)
+testprogram(session_test tests/session_test.cpp)
+if(WIN32)
+  # The program, driven by a script (tests/script.cpp), in a hidden window
+  windowprogram(window_test WASM_DEBUG_SCRIPT)
+endif()
 
 # All of them from one kit, as another program of a name may come first
 find_program(KIT_wasm_cc wasm-cc)
@@ -190,6 +256,12 @@ else()
                             -Wl,--shared-memory,--max-memory=1048576)
   guest(exports32 exports.c wasm32-cc -g -O0 -Wl,--export-all)
   guest(exports64 exports.c wasm64-cc -g -O0 -Wl,--export-all)
+  guest(bytes32 bytes.c     wasm32-cc -g -O0)
+  guest(bytes64 bytes.c     wasm64-cc -g -O0)
+  guest(bare    hello.c     wasm-cc -O2 -Wl,--strip-debug)
+  guest(object  bytes.c     wasm32-cc -c)
+  guest(legacy  thrower.cpp wasm-c++ -mllvm -wasm-use-legacy-eh=true
+                            -Wl,-mllvm,-wasm-use-legacy-eh=true)
   guest(refs    refs.wat    wat2wasm --debug-names)
   guest(raw     raw.wat     wat2wasm --debug-names)
   foreach(level O0 O2 Og)
@@ -197,8 +269,19 @@ else()
       guest(${name}-${level} ${name}.cpp wasm-c++ -g -${level})
     endforeach()
   endforeach()
+  # Two builds of one program, by a relative path, so that it may be moved
+  foreach(build edit1 edit2)
+    configure_file("${TESTS}/guests/${build}/edit.c" "${GUESTS}/${build}/edit.c"
+                   COPYONLY)
+    add_custom_command(OUTPUT "${GUESTS}/${build}/edit.wasm"
+      COMMAND "${KIT_wasm_cc}" -g -O0 -ffile-compilation-dir=. -o edit.wasm edit.c
+      WORKING_DIRECTORY "${GUESTS}/${build}"
+      DEPENDS "${GUESTS}/${build}/edit.c" VERBATIM)
+    list(APPEND guests "${GUESTS}/${build}/edit.wasm")
+  endforeach()
   file(MAKE_DIRECTORY "${GUESTS}/mnt")
-  file(WRITE "${GUESTS}/mnt/input.txt" "some text in a file\n")
+  file(CONFIGURE OUTPUT "${GUESTS}/mnt/input.txt" NEWLINE_STYLE LF
+       CONTENT "some text in a file\n")
   add_custom_target(guests DEPENDS ${guests})
 
   add_test(NAME guests COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}"
@@ -217,6 +300,7 @@ else()
                           answers)
   guesttest(guest-way     guest_test "${GUESTS}" way)
   guesttest(guest-stress  guest_test "${GUESTS}" stress)
+  guesttest(session       session_test "${GUESTS}" "${CMAKE_CURRENT_BINARY_DIR}/scratch")
   guesttest(joint-stops   joint_test "${GUESTS}" session raw here waits pause throw
                           return unwind count marks close dying kill cost)
   guesttest(joint-long    joint_test "${GUESTS}" long)
@@ -224,8 +308,21 @@ else()
   guesttest(joint-jitter  joint_test "${GUESTS}" jitter)
   if(WIN32)
     guesttest(guest-block guest_test "${GUESTS}" blocked orphan)
+    # Scripts for the window, each with the command that it begins with
+    file(GLOB scripts CONFIGURE_DEPENDS "${TESTS}/scripts/*.txt")
+    foreach(script ${scripts})
+      get_filename_component(name "${script}" NAME_WE)
+      file(STRINGS "${script}" command REGEX "^# command: " LIMIT_COUNT 1)
+      string(REPLACE "# command: " "" command "${command}")
+      separate_arguments(command WINDOWS_COMMAND "${command}")
+      set(config "${CMAKE_CURRENT_BINARY_DIR}/scratch/window-${name}")
+      guesttest(window-${name} window_test ${command})
+      set_tests_properties(window-${name} PROPERTIES WORKING_DIRECTORY "${GUESTS}"
+        ENVIRONMENT "WASM_DEBUG_SCRIPT=${script};XDG_CONFIG_HOME=${config}")
+      file(REMOVE_RECURSE "${config}")
+    endforeach()
     # It holds up whoever opens the file that these read
-    set_tests_properties(guest-block guest-run guest-call guest-stress
+    set_tests_properties(guest-block guest-run guest-call guest-stress session
                          PROPERTIES RESOURCE_LOCK input.txt)
   endif()
 endif()

@@ -127,14 +127,16 @@ struct GuestStatus {
 };
 
 // Load a module for debugging. It takes over wasm, from guestfile or
-// guestbytes, and is the one function for any thread, since a large module
-// takes a while. On failure guest is 0 and load says why.
+// guestbytes, which on failure is gone: guest is 0 then and load says why.
+// These, and guestlisting, are for any thread, since a large module takes a
+// while.
 struct GuestOpen {
     Guest      *guest;
     swashm_Load load;
 };
 swashm_Str     guestfile(swashm_Str path);          // null data: can't read
 swashm_Str     guestbytes(swashm_Str);              // a copy
+void           guestfree(swashm_Str);               // what guestopen didn't take
 GuestOpen      guestopen(swashm_Str wasm, int flags);
 swashm_Module *guestmodule(Guest *);
 
@@ -163,9 +165,8 @@ int guestconfig(Guest *, GuestConfig *);
 
 // Its code as text, as wasm-run --dap has it: a line for each import, each
 // function and each instruction, but for the first line, which is a title.
-// It's made once, before any other call, on any thread, since that takes a
-// while, and stays as long as the guest. All zero if there's no memory for
-// it.
+// It's made once, before any other call, and stays as long as the guest. All
+// zero if there's no memory for it.
 struct GuestListing {
     swashm_Size  nlines;
     swashm_Size *offsets;           // of each instruction, in the file,
@@ -1113,6 +1114,13 @@ static iz custombytes(Str wasm)
     return custom;
 }
 
+void guestfree(swashm_Str s)
+{
+    if (s.data) {
+        os_free((byte *)s.data, s.len+1);
+    }
+}
+
 // swashm_load's bound for perm. Custom sections take an eighth of what the
 // rest does.
 static iz loadperm(Str wasm)
@@ -1169,7 +1177,7 @@ GuestOpen guestopen(swashm_Str wasm, int flags)
         r.load.module = 0;
         if (permmem) os_free(permmem, permlen);
         if (wasimem) os_free(wasimem, HOSTPERM+HOSTTEMP);
-        if (wasm.data) os_free((byte *)wasm.data, wasm.len+1);
+        guestfree(wasm);
         return r;
     }
 

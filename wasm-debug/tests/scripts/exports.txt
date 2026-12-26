@@ -1,0 +1,48 @@
+# An export, whose calls of what nothing defines are answered, and errors
+# command: free32.wasm useask 5
+wait ready
+expect cursor free.c:31
+key F5
+wait stopped
+expect state It calls env.note, which nothing defines
+expect place free.c:31 useask
+key F5
+wait stopped
+expect state It calls env.ask, which nothing defines
+key F5
+wait ready
+expect state useask returned 5
+key Ctrl+L
+key End
+type 7
+key F5
+wait stopped
+key F5
+wait stopped
+key F5
+wait ready
+expect state useask returned 57
+key Ctrl+L
+key Ctrl+A
+type free32.wasm nosuch
+key F5
+wait ready
+expect notice It exports no function nosuch, but addi32, addi64, mulf32, divf64, mixed, count, fail, spin, useask, sizeofptr, poke.
+key Ctrl+L
+key Ctrl+A
+type nosuch.wasm
+key F5
+wait ready
+expect notice nosuch.wasm can't be loaded. There is no such file.
+key Ctrl+L
+key Ctrl+A
+type trap.wasm
+key Enter
+wait ready
+key F5
+wait stopped
+expect state Trap: division by zero
+expect place trap.c:7 divide
+key F5
+wait ready
+expect state Ended by a fault: integer divide by zero

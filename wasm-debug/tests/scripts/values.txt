@@ -1,0 +1,20 @@
+# Values under the mouse, opened, and changed
+# command: app-O0.wasm
+wait ready
+key Ctrl+G
+type 78
+key Enter
+key Ctrl+F10
+wait stopped
+expect place app.cpp:78 main
+move 134 243
+frames 20
+expect hover 66:8 v={x=3, y=4}
+click 19 628
+frames 2
+expect vars argc=1|v={x=3, y=4}|x=3|y=4|s=25|t=104|f=24|g=100|list={__layout_={__begin_=0x11880, __size_=3, __capacity_=3, __alloc_={}}}|text={__rep_={__s={__data_="hi", __padding_={}, __size_=2, __is_long_=0}, __l={__data_=0x6968 "", __size_=0, __cap_=33554432, __is_long_=0}}, __alloc_={}}
+click 19 628
+key Ctrl+Shift+F5
+wait ready
+expect state Exited with 0
+expect output 25 104 24 100 3 hi!|

@@ -237,7 +237,7 @@ static b32 at(Con *c, GuestStatus s, i32 kind, Str func, i32 line)
         printf("         state %d, halt %d\n", s.state, c->dbg.halt);
         return 0;
     }
-    Slice<Frame> f = dbgframes(&c->dbg, &a);
+    Slice<DbgFrame> f = dbgframes(&c->dbg, &a);
     iz k = 0;
     for (; k<f.len && !f[k].own; k++) {}
     b32 r = k<f.len && f[k].name==func && f[k].line==line;
@@ -257,7 +257,7 @@ static i64 value(Con *c, Str path, Str *why, b32 set = 0, i64 to = 0)
     Arena        a = newarena(work);
     Arena        s = carve(&a, (iz)8 << 20);
     Arena        t = carve(&a, (iz)8 << 20);
-    Slice<Frame> f = dbgframes(&c->dbg, &a);
+    Slice<DbgFrame> f = dbgframes(&c->dbg, &a);
     iz           k = 0;
     for (; k<f.len && f[k].call<0; k++) {}
     if (k == f.len) {
@@ -746,7 +746,7 @@ static void testwaits(Con *c)
             guestwrite(c->run.guest, swashm_str("12\n"), 0);
             s = settle(c);
             Arena a = newarena(work);
-            Slice<Frame> f = dbgframes(&c->dbg, &a);
+            Slice<DbgFrame> f = dbgframes(&c->dbg, &a);
             check(s.state==GUEST_STOPPED && c->dbg.halt==HALT_STEP && f.len && f[0].name=="main");
             line[!!k] = line[!!k] ? line[!!k] : f[0].line;
             check(f[0].line == line[!!k]);
@@ -897,7 +897,7 @@ static void testthrow(Con *c)
             rungo(&c->run, how, p.file, line);
             s = settle(c);
             Arena a = newarena(work);
-            Slice<Frame> f = dbgframes(&c->dbg, &a);
+            Slice<DbgFrame> f = dbgframes(&c->dbg, &a);
             iz k = 0;
             for (; k<f.len && !f[k].own; k++) {}
             check(s.state==GUEST_STOPPED && k<f.len && f[k].name=="guarded");
@@ -978,7 +978,7 @@ static void testunwind(Con *c)
                     s = settle(c);
                 }
                 Arena a = newarena(work);
-                Slice<Frame> f = s.state==GUEST_STOPPED ? dbgframes(&c->dbg, &a) : Slice<Frame>{};
+                Slice<DbgFrame> f = s.state==GUEST_STOPPED ? dbgframes(&c->dbg, &a) : Slice<DbgFrame>{};
                 i32 line = f.len ? f[0].line : 0;
                 if (line != (i32)parseint(k.head).val) {
                     printf("         %s, step %d: %d, not %.*s\n", falls[i].guest, falls[i].how,
@@ -1291,7 +1291,7 @@ static b32 oncond(Con *c, DbgPoint *)   // what a condition takes: i == 0
     Arena        a = newarena(own);
     Arena        s = carve(&a, (iz)8 << 20);
     Arena        t = carve(&a, (iz)8 << 20);
-    Slice<Frame> f = dbgframes(&c->dbg, &a);
+    Slice<DbgFrame> f = dbgframes(&c->dbg, &a);
     DwView       v = frameview(&c->dbg, &a, s, &f[0]);
     DwObj        o = dwfind(&v, &t, cond);
     Str        why = {};

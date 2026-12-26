@@ -8,7 +8,7 @@
 
 // A frame of a stop's as its source has it: a call of Wasm's, or one that
 // the compiler put inline there, in the frame after it.
-struct Frame {
+struct DbgFrame {
     iz  frame;  // in Dbg.frames
     i32 call;   // in DwInfo.calls, -1 if it isn't known
     Str name;
@@ -23,9 +23,9 @@ static Str fromswashm(swashm_Str s)
 }
 
 // The frames of the stop, the innermost first.
-static Slice<Frame> dbgframes(Dbg *g, Arena *a)
+static Slice<DbgFrame> dbgframes(Dbg *g, Arena *a)
 {
-    Slice<Frame> r = {};
+    Slice<DbgFrame> r = {};
     DwInfo      *d = &g->vars;
     d->work = DW_LOOK;
     for (iz i = 0; i<g->frames.len && r.len<DBG_FRAMES; i++) {
@@ -35,7 +35,7 @@ static Slice<Frame> dbgframes(Dbg *g, Arena *a)
             at = dbgline(&g->src, d, g->places, f->offset);
         }
         i32   call = f->offset<0 ? -1 : at.call;
-        Frame t    = {};
+        DbgFrame t    = {};
         t.frame = i;
         t.file  = f->offset<0 ? -1 : at.file;
         t.line  = at.line;
@@ -154,7 +154,7 @@ static b32 *frameset(Dbg *g, Arena *a, swashm_Frame *at, iz n)
 
 // Look at a frame's variables, whose function has debug info (call). The
 // arena is to have 2 MiB, and scratch enough for swashm_debugstack.
-static DwView frameview(Dbg *g, Arena *a, Arena scratch, Frame *f)
+static DwView frameview(Dbg *g, Arena *a, Arena scratch, DbgFrame *f)
 {
     swashm_DebugFrame *at = &g->frames[f->frame];
     FrameView         *v  = alloc<FrameView>(a);
@@ -187,7 +187,7 @@ static DwView frameview(Dbg *g, Arena *a, Arena scratch, Frame *f)
 
 // The same of a function without debug info, by Wasm's own names. Each
 // arena is to have 2 MiB.
-static WasmView framewasm(Dbg *g, swashm_Store *store, Arena *a, Arena scratch, Frame *f)
+static WasmView framewasm(Dbg *g, swashm_Store *store, Arena *a, Arena scratch, DbgFrame *f)
 {
     swashm_DebugFrame *at = &g->frames[f->frame];
     WasmView           r  = {};

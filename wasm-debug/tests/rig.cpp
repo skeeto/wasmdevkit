@@ -6,7 +6,7 @@
 // exports are called one after another (jobs).
 //
 // This is free and unencumbered software released into the public domain.
-typedef Frame PlugFrame;
+typedef DbgFrame PlugFrame;
 struct Os;
 struct Plugin;
 

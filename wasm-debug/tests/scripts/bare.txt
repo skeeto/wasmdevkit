@@ -1,0 +1,23 @@
+# A program without debug info, by instruction, and the popups
+# command: bare.wasm
+wait ready
+expect cursor none:0
+key F10
+wait stopped
+expect state Stopped
+key F10
+wait stopped
+key F11
+wait stopped
+expect state Stopped
+key F5
+wait ready
+expect state Exited with 0
+key F1
+frames 2
+key Escape
+key Ctrl+P
+type x
+key Escape
+frames 2
+expect state Exited with 0
