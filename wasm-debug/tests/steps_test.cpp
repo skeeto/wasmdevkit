@@ -195,11 +195,7 @@ static Str stat(DbRig *r)
 
 // The tests look at the guest's variables as it runs, and set them, which
 // a debugger doesn't.
-#if __clang__
-#  define PEEKS __attribute((no_sanitize("thread")))
-#else
-#  define PEEKS
-#endif
+#define PEEKS __attribute((no_sanitize("thread")))
 
 // Wait, but not for ever, until a variable of the guest's isn't a value.
 PEEKS static b32 stchange(i32 volatile *var, i32 value)

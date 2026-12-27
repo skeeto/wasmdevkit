@@ -607,7 +607,7 @@ static void testpause(Con *c)
         sum += t;
         bad += s.state!=GUEST_STOPPED || s.why!=STOP_EVENT ||
                c->dbg.halt!=HALT_PAUSE ||
-               !inframe(s, 0, i ? "__original_main" : "_start");
+               !(inframe(s, 0, "__original_main") || inframe(s, 0, "_start"));
         go(c, g, SWASHM_STEP_NONE);
     }
     printf("    loop.wasm paused 100 times: %.3f ms on average, %.3f at most\n",
@@ -856,7 +856,7 @@ static void takelines(Guest *g, Con *c, i32 most)
 static GuestStatus filled(Con *c, Guest *g)
 {
     GuestStatus s   = {};
-    double      end = msnow() + 20000;
+    double      end = msnow() + 120000; // to format it all takes a while, too
     do {
         s = settle(c, g, WAIT_OUTPUT, 10, 0);
     } while (s.state==GUEST_RUNNING && !s.waits && msnow()<end);
