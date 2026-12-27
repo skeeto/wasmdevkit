@@ -23,8 +23,8 @@ endif()
 
 # The dependencies, which the kit's Dockerfile pins too. It gives us the
 # archives, so a version or a hash that differs stops its build.
-set(SWASHM_VERSION 0.6.1)
-set(SWASHM_SHA256  9016c5d7d580b8529f9941873f6c0af793cc1e11e4fb9f047dfd017d5693741c)
+set(SWASHM_VERSION 0.6.2)
+set(SWASHM_SHA256  1b1a73e4195a666c25e4d7382bcda5380fc9402cf0059003aa815ade38d9981e)
 set(IMGUI_VERSION  1.93.0)                                    # docking branch
 set(IMGUI_COMMIT   b916186e66aa3c02b72c6ca17455516512ed8049)  # v1.93.0-docking
 set(IMGUI_SHA256   a8e9ed7adb544e2d528722e96a229272716fb9e220a4b9e2ceee5469d548f562)
@@ -56,8 +56,7 @@ if(NOT deps MATCHES "^(FETCH|LOCAL)$")
 endif()
 
 # Declare NAME for FetchContent: DEPS_DIR/NAME, whose HEADER must define
-# MACRO as VERSION; else the archive DEPS_DIR/FILE; else BASE/FILE. What
-# follows is FetchContent_Declare's, for an archive.
+# MACRO as VERSION; else the archive DEPS_DIR/FILE; else BASE/FILE.
 include(FetchContent)
 macro(dep name version sha256 base file header macro)
   string(TOUPPER ${name} upper)
@@ -80,25 +79,13 @@ macro(dep name version sha256 base file header macro)
                         "neither ${name}/ nor ${file}")
   endif()
   message(STATUS "${name} ${version}: ${url}")
-  FetchContent_Declare(${name} URL "${url}" URL_HASH SHA256=${sha256} ${ARGN})
+  FetchContent_Declare(${name} URL "${url}" URL_HASH SHA256=${sha256})
   FetchContent_MakeAvailable(${name})
 endmacro()
 
-# Until a release of Swashm has them, the patches that guest.cpp needs
-set(patches)
-find_program(PATCH patch REQUIRED)
-foreach(name stdio listing)
-  list(APPEND patches COMMAND "${PATCH}" -p1 -i
-       "${CMAKE_CURRENT_SOURCE_DIR}/../src/swashm/${name}.patch")
-endforeach()
-list(POP_FRONT patches)
 dep(swashm ${SWASHM_VERSION} ${SWASHM_SHA256}
     https://github.com/skeeto/swashm/releases/download/v${SWASHM_VERSION}
-    swashm-${SWASHM_VERSION}.tar.gz swashm.h SWASHM_VERSION
-    PATCH_COMMAND ${patches})
-if(NOT EXISTS "${swashm_SOURCE_DIR}/wasi/listing.cpp")
-  message(FATAL_ERROR "${swashm_SOURCE_DIR} lacks src/swashm's patches")
-endif()
+    swashm-${SWASHM_VERSION}.tar.gz swashm.h SWASHM_VERSION)
 if(WIN32)
   dep(imgui ${IMGUI_VERSION} ${IMGUI_SHA256}
       https://github.com/ocornut/imgui/archive
