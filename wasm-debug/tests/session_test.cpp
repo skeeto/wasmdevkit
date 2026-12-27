@@ -109,8 +109,14 @@ static i64 os_ticks(Os *)
     return (i64)(msnow()*1000);
 }
 
+static i32 late;  // atomic: ms that a thread takes to ring, after what it did
+
 static void os_wake(Os *os)
 {
+    i32 ms = __atomic_load_n(&late, __ATOMIC_RELAXED);
+    if (ms) {
+        nap(ms);
+    }
     ring(&os->bell);
 }
 
@@ -1467,7 +1473,8 @@ static void testmoves(Test *t)
 }
 
 // The first of two modules that are chosen one right after the other, with a
-// command of its own. Neither's becomes the other's.
+// command of its own. Neither's becomes the other's. The second's loading
+// begins before the first's thread is done with ringing.
 static void testhurry(Test *t)
 {
     Arena    a = t->perm;
@@ -1475,9 +1482,11 @@ static void testhurry(Test *t)
     Str      free32 = clone(&a, s->mod->path);
     sessionclose(s, 1000);
     s = start("loop.wasm");
+    __atomic_store_n(&late, 100, __ATOMIC_RELAXED);
     sessionchoose(s, free32);
     sessionchoose(s, guestpath(&a, "echo.wasm"));
     settle(s);
+    __atomic_store_n(&late, 0, __ATOMIC_RELAXED);
     expect(t, "hurry.module", basename(s->mod->path), "echo.wasm");
     expect(t, "hurry.command", takehead(s->cmd.text, 9), "echo.wasm");
     expect(t, "hurry.saved", setting(s, &a, free32, "command"), "free32.wasm addi32 1 2");

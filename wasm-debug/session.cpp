@@ -1501,9 +1501,10 @@ static void sessionbegin(Session *s)
 
 static void loaderrun(void *arg)  // on its own thread
 {
-    Loader *l = (Loader *)arg;
-    __atomic_store_n(&l->done, moduleload(l->os, l->path), __ATOMIC_RELEASE);
-    os_wake(l->os);
+    Loader *l  = (Loader *)arg;
+    Os     *os = l->os;
+    __atomic_store_n(&l->done, moduleload(os, l->path), __ATOMIC_RELEASE);
+    os_wake(os);  // and by now l may be the next module's
 }
 
 static void guestchanged(void *ctx)  // on the guest's thread
