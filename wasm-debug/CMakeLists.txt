@@ -81,6 +81,9 @@ macro(dep name version sha256 base file header macro)
   message(STATUS "${name} ${version}: ${url}")
   FetchContent_Declare(${name} URL "${url}" URL_HASH SHA256=${sha256})
   FetchContent_MakeAvailable(${name})
+  if(IS_DIRECTORY "${url}")
+    unset(FETCHCONTENT_SOURCE_DIR_${upper} CACHE)  # or it's kept for good
+  endif()
 endmacro()
 
 dep(swashm ${SWASHM_VERSION} ${SWASHM_SHA256}
