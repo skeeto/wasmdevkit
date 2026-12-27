@@ -1,0 +1,152 @@
+# One module takes another's place, whatever was going on
+# command: app-O0.wasm
+wait ready
+expect title app-O0.wasm - wasm-debug
+# All of the disassembly selected, then a small one, and one with nothing in
+# it. Whatever is copied or found is the new one's
+key Ctrl+F11
+frames 2
+key Ctrl+End
+key Ctrl+Shift+Home
+key Ctrl+F
+type i32
+key Enter
+key Escape
+drop hello.wasm
+key F3
+key F3
+wait ready
+key F3
+key Ctrl+C
+key Ctrl+F11
+frames 2
+expect title hello.wasm - wasm-debug
+key Ctrl+End
+key Ctrl+Shift+Home
+key Ctrl+L
+key Ctrl+A
+type empty.wasm
+key Enter
+wait ready
+expect title empty.wasm - wasm-debug
+key Ctrl+C
+key F3
+key Ctrl+G
+type 10
+key Enter
+key F9
+key Ctrl+F11
+key Ctrl+F10
+frames 5
+expect breaks
+expect state Ready
+key F5
+wait ready
+expect state Nothing was called
+# The command is emptied while the module loads that is to run by it
+key Ctrl+L
+key Ctrl+A
+type app-O0.wasm
+key F5
+key Ctrl+L
+key Ctrl+A
+key Delete
+click 300 300
+wait ready
+expect state Exited with 0
+expect command
+# Escape in the field brings back nothing that ran since
+key Ctrl+L
+type free32.wasm addi32 1 2
+key F5
+wait ready
+expect state addi32 returned 3
+key Escape
+key F5
+wait ready
+expect state addi32 returned 3
+expect command free32.wasm addi32 1 2
+# Edited while it runs: what is said is still of what ran
+key Ctrl+L
+key Ctrl+A
+type free32.wasm useask 5
+key F5
+wait paused
+expect state Paused: nothing defines env.note
+key Ctrl+L
+key Ctrl+A
+type free32.wasm addi32 1 2
+key F5
+wait paused
+expect state Paused: nothing defines env.ask
+type 37
+key F5
+wait ready
+expect state useask returned 42
+key F5
+wait ready
+expect state addi32 returned 3
+# What an import returns is typed at once, a step goes on with it, and one
+# that is given at every call is listed until it's taken back
+key Ctrl+L
+key Ctrl+A
+type free32.wasm useask 5
+key F10
+wait paused
+key F10
+wait paused
+key F10
+wait paused
+expect place free.c:32 useask
+key F10
+wait paused
+expect state Paused: nothing defines env.ask
+type 12
+key Enter
+wait paused
+expect place free.c:33 useask
+expect vars x=5|r*=12
+key F5
+wait ready
+expect state useask returned 17
+key F5
+wait paused
+key F5
+wait paused
+type 30
+click 357 71
+key F5
+wait ready
+expect state useask returned 35
+key F5
+wait paused
+expect state Paused: nothing defines env.note
+key F5
+wait ready
+expect state useask returned 35
+click 618 584
+frames 3
+click 640 632
+key Delete
+key F5
+wait paused
+key F5
+wait paused
+expect state Paused: nothing defines env.ask
+key Shift+F5
+wait ready
+# A number that is none is to be corrected, and goes nowhere
+key F5
+wait paused
+key Enter
+wait paused
+expect state Paused: nothing defines env.ask
+type 1o
+key Enter
+frames 4
+expect notice It can't return that, which isn't a number of its type.
+key Ctrl+A
+type 10
+key Enter
+wait ready
+expect state useask returned 15

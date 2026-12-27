@@ -11,19 +11,38 @@ struct WinGeom {  // a window's place, in pixels
     b32 ok;       // else it has none yet
 };
 
-static b32     os_guiopen(Os *, Gui *, Arena, Str title, WinGeom);  // hidden
+enum : i32 {  // gui_input's kinds
+    INPUT_MOVE,
+    INPUT_BUTTON,
+    INPUT_WHEEL,
+    INPUT_KEY,
+    INPUT_TEXT,
+    INPUT_FOCUS,
+    INPUT_OTHER,
+};
+
+enum : i32 {  // what os_guipresent does with a frame
+    PRESENT_NONE,  // take in what is new of its fonts, no more
+    PRESENT_DRAW,
+    PRESENT_SHOW,  // and wait for the display
+};
+
+static b32     os_guiopen(Os *, Gui *, Arena, WinGeom);     // hidden
 static void    os_guishow(Os *);
 static b32     os_guiwait(Os *, i64 us);    // for events, and dispatch them: 0 at the end
 static void    os_guinewframe(Os *);
-static void    os_guipresent(Os *, b32 present, u32 clear, i32 vsync);
+static void    os_guipresent(Os *, i32 how, u32 clear);     // PRESENT_*
 static i64     os_guirefresh(Os *);         // microseconds from one to the next
 static void    os_guikeyrepeat(Os *, f32 *delay, f32 *interval);
-static b32     os_guitheme(Os *, b32 dark);
+static f32     os_guidoubleclick(Os *);     // seconds from one click to the next, at most
+static void    os_guitheme(Os *, b32 dark);
 static void    os_guititle(Os *, Arena, Str);
-static Str     os_guiopenfile(Os *, Arena *);   // asks the user for one, or null
+static Str     os_guiopenfile(Os *, Arena *, Str folder);  // asks the user for one, or null
 static char const *os_guiadapter(Os *);
 static void    os_guiclose(Os *);
+static void    os_guitell(Os *, Arena, Str);    // in a box of its own, to be read
 static Str     os_font(Os *, i32 id);       // FONT_*
+static Str     os_systemfont(Os *, Arena, Str name);    // a file's, null if there is none
 #if WASM_DEBUG_SCRIPT
 static b32     os_guishot(Os *, Arena, Str path);   // the frame as it is, a BMP
 #endif

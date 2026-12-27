@@ -1,7 +1,7 @@
 // main_test.cpp: tests of the engine, Prospero's own for the most part
 //
 //   $ c++ -std=c++20 -Ideps/swashm -DWASM_DEBUG_GUEST -c -o guest.o guest.cpp
-//   $ c++ -std=c++20 -Ideps/swashm -c -o swashm.o deps/swashm/src/swashm.cpp
+//   $ c++ -std=c++20 -fno-math-errno -c -o swashm.o deps/swashm/src/swashm.cpp
 //   $ c++ -std=c++20 -Ideps/swashm -o main_test main_test.cpp guest.o swashm.o
 //
 // On Windows with -lntdll -lbcrypt, elsewhere with -lpthread. These modules

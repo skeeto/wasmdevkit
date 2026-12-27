@@ -1,7 +1,7 @@
 // steps_test.cpp: what Prospero's debugger lacks, or does by its plugins
 //
-// A run to a line, the first line, traps and throws, breakpoints that
-// change as the guest runs, a pause, instructions, and an end by force.
+// Traps and throws, breakpoints that change as the guest runs, a pause,
+// instructions, and an end by force.
 //
 // This is free and unencumbered software released into the public domain.
 static DbRig *strig(Arena *a, Str wasm, Str at, Str tool)
@@ -38,68 +38,23 @@ static i64 stmarks(Plugin *p, i32 mark)
     return r;
 }
 
-static void testlines(Test *t, Arena *a, Str wasm)
+// A step leaves no marks behind, though it had some as it was under way.
+static void testmarksleft(Test *t, Arena *a, Str wasm)
 {
-    i32    file = 0;
-    DbRig *r    = strig(a, wasm, "toloop", "loop");
-    dbrun(r);
-    file = linesource(&r->p->src, DB_SOURCE);
-    pluggo(r->p, r->x, GO_LINE, file, dbnumber("less"));
-    expect(t, "line", dbrun(r), "line less");
-    dbgo(r, GO_ON);
-    expect(t, "line.once", dbrun(r), "");  // though it runs again
-    // One that the call never comes to leaves no mark behind
-    dbtool(r, "loop");
-    dbrun(r);
-    pluggo(r->p, r->x, GO_LINE, file, dbnumber("twice"));
-    expect(t, "line.never", dbrun(r), "");
-    dbtool(r, "library");
-    expect(t, "line.gone", dbrun(r), "");
-    // Nor does a step, though it had some amid it
-    dbbreak(r, "toloop");
-    dbtool(r, "loop");
-    dbrun(r);
     static i32 hows[] = {GO_INTO, GO_OVER, GO_OUT};
+    DbRig *r = strig(a, wasm, "toloop", "loop");
+    dbrun(r);
     for (iz i = 0; i<countof(hows) && plugheld(r->p); i++) {
         dbgo(r, hows[i]);
         b32 some = stmarks(r->p, MARK_STEP) > 0;
         dbrun(r);
-        expect(t, "line.marks", istr(a, some*10 + stmarks(r->p, MARK_STEP)), "10");
+        expect(t, "marks.left", istr(a, some*10 + stmarks(r->p, MARK_STEP)), "10");
     }
-    expect(t, "line.marks.at", dbstop(r), "step toloop");
+    expect(t, "marks.at", dbstop(r), "step toloop");
     dbunbreak(r);
     dbgo(r, GO_ON);
     dbrun(r);
-    expect(t, "line.marks.end", istr(a, stmarks(r->p, MARK_STEP|MARK_POINT|MARK_ONCE)), "0");
-    // One at a breakpoint is that
-    dbbreak(r, "less");
-    dbtool(r, "loop");
-    dbrun(r);
-    pluggo(r->p, r->x, GO_LINE, file, dbnumber("less"));
-    expect(t, "line.break", dbrun(r), "breakpoint less");
-    plugfree(r->p);
-}
-
-static void testentries(Test *t, Arena *a, Str wasm)
-{
-    Arena  b = *a;
-    DbRig *r = dbrig(&b, wasm);
-    r->p->entered = 1;
-    dbload(r);
-    expect(t, "entry", dbrun(r), "entry initialize");
-    dbgo(r, GO_OVER);
-    expect(t, "entry.over", dbrun(r), "step initialized");
-    dbgo(r, GO_ON);
-    expect(t, "entry.on", dbrun(r), "");
-    plugfree(r->p);
-
-    b = *a;
-    r = dbrig(&b, dbstarts(&b, wasm));  // with a start function
-    r->p->entered = 1;
-    dbload(r);
-    expect(t, "entry.start", dbrun(r), "entry start");
-    dbgo(r, GO_ON);
-    expect(t, "entry.start.on", dbrun(r), "");
+    expect(t, "marks.end", istr(a, stmarks(r->p, MARK_STEP|MARK_POINT)), "0");
     plugfree(r->p);
 }
 
@@ -116,7 +71,7 @@ static void testtraps(Test *t, Arena *a, Str wasm)
             DbRig *r    = strig(&b, wasm, {}, traps[i].tool);
             expect(t, name, dbrun(r), traps[i].at);
             expect(t, concat(&b, name, ".stack"), dbstack(r), traps[i].stack);
-            pluggo(r->p, r->x, how, 0, dbnumber("done"));
+            pluggo(r->p, r->x, how);
             expect(t, concat(&b, name, ".on"), dbrun(r), "");
             expect(t, concat(&b, name, ".result"), dbresult(r), "it trapped: unreachable");
             dbtool(r, "library");
@@ -436,9 +391,7 @@ static void test_steps(Test *t)
     };
     for (iz i = 0; i < countof(mods); i++) {
         Arena a = t->perm;
-        testlines(t, &a, mods[i].wasm);
-        a = t->perm;
-        testentries(t, &a, mods[i].wasm);
+        testmarksleft(t, &a, mods[i].wasm);
         a = t->perm;
         testtraps(t, &a, mods[i].wasm);
         a = t->perm;

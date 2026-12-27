@@ -113,7 +113,8 @@ add_library(coreflags INTERFACE)
 target_include_directories(coreflags INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(coreflags INTERFACE
   -fno-exceptions -fno-rtti -fno-threadsafe-statics
-  -Wall -Wextra -Wno-unused-parameter -Wno-unused-function
+  -Wall -Wextra -Wconversion -Wno-sign-conversion
+  -Wno-unused-parameter -Wno-unused-function
   "$<$<CONFIG:Release>:-O2>"
   "$<$<CONFIG:Debug>:-g3;-Og;-fsanitize=undefined;-fsanitize-trap>")
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -173,7 +174,7 @@ if(WIN32)
     add_executable(${name} WIN32 main_win32.cpp $<TARGET_OBJECTS:${name}-edge>
                    $<TARGET_OBJECTS:guest> "${rc}")
     target_link_libraries(${name} PRIVATE coreflags imgui
-      bcrypt comdlg32 kernel32 ntdll ole32)
+      bcrypt comdlg32 kernel32 ntdll)
     target_compile_definitions(${name} PRIVATE
       WASM_DEBUG_VERSION="${PROJECT_VERSION}" ${ARGN})
     # No runtime DLLs, and a zero timestamp: the same sources, the same program
@@ -189,7 +190,6 @@ endif()
 # shows. Without them there are only Prospero's own modules to try.
 
 enable_testing()
-include(ProcessorCount)
 set(TESTS  "${CMAKE_CURRENT_SOURCE_DIR}/tests")
 set(GUESTS "${CMAKE_CURRENT_BINARY_DIR}/guests")
 
@@ -213,14 +213,14 @@ testprogram(joint_test tests/joint_test.cpp)
 testprogram(session_test tests/session_test.cpp)
 if(WIN32)
   # The program, driven by a script (tests/script.cpp), in a hidden window
-  windowprogram(window_test WASM_DEBUG_SCRIPT)
+  windowprogram(window_test WASM_DEBUG_SCRIPT TESTS="${TESTS}")
 endif()
 
 # All of them from one kit, as another program of a name may come first
 find_program(KIT_wasm_cc wasm-cc)
 get_filename_component(kit "${KIT_wasm_cc}" DIRECTORY)
 set(missing)
-foreach(tool wasm-cc wasm-c++ wasm32-cc wasm64-cc wat2wasm)
+foreach(tool wasm-cc wasm-c++ wasm32-cc wasm32-c++ wasm64-cc wat2wasm)
   string(MAKE_C_IDENTIFIER "KIT_${tool}" var)
   find_program(${var} ${tool} PATHS "${kit}" NO_DEFAULT_PATH)
   if(NOT ${var})
@@ -233,16 +233,19 @@ if(missing)
   add_test(NAME engine COMMAND main_test)
 else()
   set(guests)
+  set(headers "${TESTS}/guests/two.h" "${TESTS}/guests/more/two.h"
+              "${TESTS}/guests/include/c++/shelf.h")
   # OUTPUT.wasm of a source by one of the kit's commands, with flags
   function(guest output source tool)
     string(MAKE_C_IDENTIFIER "KIT_${tool}" var)
     add_custom_command(OUTPUT "${GUESTS}/${output}.wasm"
       COMMAND "${${var}}" ${ARGN} -o "${GUESTS}/${output}.wasm"
               "${TESTS}/guests/${source}"
-      DEPENDS "${TESTS}/guests/${source}" VERBATIM)
+      DEPENDS "${TESTS}/guests/${source}" ${headers} VERBATIM)
     set(guests ${guests} "${GUESTS}/${output}.wasm" PARENT_SCOPE)
   endfunction()
-  foreach(name bulk clock echo fileio files flood hello loop poller sleeper trap)
+  foreach(name asker asks blocks bulk clock echo fileio files flood hello loop
+               marks poller same sleeper talk trap two)
     guest(${name} ${name}.c wasm-cc -g -O0)
   endforeach()
   guest(thrower thrower.cpp wasm-c++ -g -O0)
@@ -258,26 +261,42 @@ else()
   guest(exports64 exports.c wasm64-cc -g -O0 -Wl,--export-all)
   guest(bytes32 bytes.c     wasm32-cc -g -O0)
   guest(bytes64 bytes.c     wasm64-cc -g -O0)
+  guest(bump32  bump.c      wasm32-cc -g -O0)
+  guest(bump64  bump.c      wasm64-cc -g -O0)
+  guest(ctor    ctor.cpp    wasm32-c++ -g -O0)
   guest(bare    hello.c     wasm-cc -O2 -Wl,--strip-debug)
+  guest(bare32  free.c      wasm32-cc -O1 -Wl,--strip-debug)
   guest(object  bytes.c     wasm32-cc -c)
+  guest(style   style.cpp   wasm32-c++ -g -O0 -std=c++20)
+  guest(traps   traps.c     wasm32-cc -g -O2 -fsanitize=undefined -fsanitize-trap)
+  guest(mute    exports.c   wasm32-cc -g -O0)
   guest(legacy  thrower.cpp wasm-c++ -mllvm -wasm-use-legacy-eh=true
                             -Wl,-mllvm,-wasm-use-legacy-eh=true)
   guest(refs    refs.wat    wat2wasm --debug-names)
   guest(raw     raw.wat     wat2wasm --debug-names)
+  guest(empty   empty.wat   wat2wasm)
   foreach(level O0 O2 Og)
-    foreach(name app loops session throws calls spin long)
+    foreach(name app loops session throws calls spin long first lines)
       guest(${name}-${level} ${name}.cpp wasm-c++ -g -${level})
     endforeach()
   endforeach()
+  foreach(level O0 Og O2)
+    set(flags -g -${level} "-I${TESTS}/guests/include")
+    guest(visits-${level}   visits.cpp wasm-c++ ${flags})
+    guest(visits-${level}ub visits.cpp wasm-c++ ${flags} -fsanitize=undefined
+          -fsanitize-trap -fno-sanitize-merge)
+  endforeach()
   # Two builds of one program, by a relative path, so that it may be moved
-  foreach(build edit1 edit2)
-    configure_file("${TESTS}/guests/${build}/edit.c" "${GUESTS}/${build}/edit.c"
-                   COPYONLY)
-    add_custom_command(OUTPUT "${GUESTS}/${build}/edit.wasm"
-      COMMAND "${KIT_wasm_cc}" -g -O0 -ffile-compilation-dir=. -o edit.wasm edit.c
+  foreach(build edit1 edit2 again1 again2)
+    string(REGEX REPLACE "[0-9]" "" name ${build})
+    configure_file("${TESTS}/guests/${build}/${name}.c"
+                   "${GUESTS}/${build}/${name}.c" COPYONLY)
+    add_custom_command(OUTPUT "${GUESTS}/${build}/${name}.wasm"
+      COMMAND "${KIT_wasm_cc}" -g -O0 -ffile-compilation-dir=. -o ${name}.wasm
+              ${name}.c
       WORKING_DIRECTORY "${GUESTS}/${build}"
-      DEPENDS "${GUESTS}/${build}/edit.c" VERBATIM)
-    list(APPEND guests "${GUESTS}/${build}/edit.wasm")
+      DEPENDS "${GUESTS}/${build}/${name}.c" VERBATIM)
+    list(APPEND guests "${GUESTS}/${build}/${name}.wasm")
   endforeach()
   file(MAKE_DIRECTORY "${GUESTS}/mnt")
   file(CONFIGURE OUTPUT "${GUESTS}/mnt/input.txt" NEWLINE_STYLE LF
@@ -295,19 +314,39 @@ else()
   endfunction()
   guesttest(engine        main_test)
   guesttest(guest-run     guest_test "${GUESTS}" run fault restart kill limits)
-  guesttest(guest-stop    guest_test "${GUESTS}" pause step write)
+  guesttest(guest-stop    guest_test "${GUESTS}" pause step write streams)
   guesttest(guest-call    guest_test "${GUESTS}" exports imports command listing
                           answers)
   guesttest(guest-way     guest_test "${GUESTS}" way)
   guesttest(guest-stress  guest_test "${GUESTS}" stress)
   guesttest(session       session_test "${GUESTS}" "${CMAKE_CURRENT_BINARY_DIR}/scratch")
+  add_test(NAME scratch COMMAND "${CMAKE_COMMAND}" -E rm -rf
+           "${CMAKE_CURRENT_BINARY_DIR}/scratch")
+  set_tests_properties(scratch PROPERTIES FIXTURES_SETUP scratch)
+  set_tests_properties(session PROPERTIES FIXTURES_REQUIRED "guests;scratch")
   guesttest(joint-stops   joint_test "${GUESTS}" session raw here waits pause throw
-                          return unwind count marks close dying kill cost)
+                          return unwind count marks lines visits close dying
+                          kill cost)
   guesttest(joint-long    joint_test "${GUESTS}" long)
   guesttest(joint-same    joint_test "${GUESTS}" same)
   guesttest(joint-jitter  joint_test "${GUESTS}" jitter)
   if(WIN32)
     guesttest(guest-block guest_test "${GUESTS}" blocked orphan)
+    # Layouts that were saved, good ones and damaged
+    file(GLOB layouts CONFIGURE_DEPENDS "${TESTS}/layouts/*.ini")
+    foreach(layout ${layouts})
+      get_filename_component(name "${layout}" NAME_WE)
+      configure_file("${layout}" "${GUESTS}/cfg/${name}/wasm-debug/layout.ini" COPYONLY)
+      guesttest(layout-${name} window_test hello.wasm)
+      set_tests_properties(layout-${name} PROPERTIES WORKING_DIRECTORY "${GUESTS}"
+        ENVIRONMENT "WASM_DEBUG_SCRIPT=${TESTS}/scripts/begin.txt;XDG_CONFIG_HOME=${GUESTS}/cfg/${name}")
+    endforeach()
+    # A folder whose name is longer in UTF-8 than in UTF-16
+    string(REPEAT "開" 110 wide)
+    file(MAKE_DIRECTORY "${GUESTS}/${wide}")
+    guesttest(folder-wide window_test ../hello.wasm)
+    set_tests_properties(folder-wide PROPERTIES WORKING_DIRECTORY "${GUESTS}/${wide}"
+      ENVIRONMENT "WASM_DEBUG_SCRIPT=${TESTS}/scripts/begin.txt;XDG_CONFIG_HOME=")
     # Scripts for the window, each with the command that it begins with
     file(GLOB scripts CONFIGURE_DEPENDS "${TESTS}/scripts/*.txt")
     foreach(script ${scripts})
@@ -315,11 +354,9 @@ else()
       file(STRINGS "${script}" command REGEX "^# command: " LIMIT_COUNT 1)
       string(REPLACE "# command: " "" command "${command}")
       separate_arguments(command WINDOWS_COMMAND "${command}")
-      set(config "${CMAKE_CURRENT_BINARY_DIR}/scratch/window-${name}")
       guesttest(window-${name} window_test ${command})
       set_tests_properties(window-${name} PROPERTIES WORKING_DIRECTORY "${GUESTS}"
-        ENVIRONMENT "WASM_DEBUG_SCRIPT=${script};XDG_CONFIG_HOME=${config}")
-      file(REMOVE_RECURSE "${config}")
+        ENVIRONMENT "WASM_DEBUG_SCRIPT=${script};XDG_CONFIG_HOME=")
     endforeach()
     # It holds up whoever opens the file that these read
     set_tests_properties(guest-block guest-run guest-call guest-stress session

@@ -1,9 +1,9 @@
 // run.cpp: a guest (guest.cpp) that is debugged by its source (steps.cpp)
 //
-// The joint of the two, and the one file that knows both. guest.cpp has the
-// threads and the stops, steps.cpp why the guest stops and how it goes on,
-// and here the one calls the other: on the guest's thread by runconfig's
-// functions, on the window's by the rest.
+// The joint of the two. guest.cpp has the threads and the stops, steps.cpp
+// why the guest stops and how it goes on, and here the one calls the other:
+// on the guest's thread by runconfig's functions, on the window's by the
+// rest.
 //
 // The Dbg is the window's thread's only while the guest isn't running, so
 // all that is here asks for that first. What the user changes as it runs is
@@ -14,7 +14,7 @@
 //
 // This is free and unencumbered software released into the public domain.
 
-enum : iz { RUN_POINTS = 256 };     // breakpoints
+enum : iz { RUN_POINTS = 4096 };    // breakpoints
 
 struct Run {
     Guest   *guest;
@@ -50,8 +50,7 @@ static int runevent(void *ctx, swashm_DebugEvent *e, int pause)
 
 static void runhost(void *ctx, int why)
 {
-    dbghost(((Run *)ctx)->dbg, why==STOP_IMPORT ? HALT_IMPORT
-                             : why==STOP_EXIT   ? HALT_EXIT : HALT_PAUSE);
+    dbghost(((Run *)ctx)->dbg, why==STOP_IMPORT ? HALT_IMPORT : HALT_PAUSE);
 }
 
 static void runended(void *ctx)
@@ -65,10 +64,9 @@ static void runchanged(void *ctx)
     r->onchange(r->ctx);
 }
 
-// What guestconfig needs of the debugger's. The rest is the caller's.
-static GuestConfig runconfig(Run *r)
+// A configuration for guestconfig, with the debugger's functions.
+static GuestConfig runconfig(Run *r, GuestConfig c = {})
 {
-    GuestConfig c = {};
     c.onbegin  = runbegin;
     c.oncall   = runcalling;
     c.onevent  = runevent;
@@ -94,7 +92,7 @@ static void runset(Run *r)          // the breakpoints as the user has them
     dbgpoints(r->dbg, {r->lists[r->list], r->npoints, RUN_POINTS});
 }
 
-// Set the breakpoints, all that there are to be, up to RUN_POINTS: at once,
+// Replace the breakpoints by these, or the first RUN_POINTS of them: at once,
 // or at the next chance.
 static void runpoints(Run *r, Slice<DbgPoint> points)
 {
@@ -109,19 +107,27 @@ static void runpoints(Run *r, Slice<DbgPoint> points)
 }
 
 // Go on from a stop (GO_*). HALT_* if it is at another at once.
-static i32 rungo(Run *r, i32 how, i32 file = 0, i32 line = 0)
+static i32 rungo(Run *r, i32 how)
 {
     if (gueststatus(r->guest).state != GUEST_STOPPED) {
         return HALT_NONE;
     } else if (r->edited) {
         runset(r);
     }
-    i32 kind = dbggo(r->dbg, newarena(r->work), how, file, line);
+    i32 kind = dbggo(r->dbg, newarena(r->work), how);
     r->pausing = 0;
     if (!kind) {
         guestgo(r->guest);
     }
     return kind;
+}
+
+// Give it a moment to stop again or to end, so that nobody need see that it
+// ran: most steps take no longer.
+static void runwait(Run *r)
+{
+    enum : i32 { MS = 50 };
+    guestwait(r->guest, MS);
 }
 
 static void runpause(Run *r)
@@ -147,9 +153,7 @@ static GuestStatus runlook(Run *r)
     }
 }
 
-// Call an export (guestcall), and with entry stop at the first line of the
-// user's own that it comes to.
-static b32 runcall(Run *r, iz exp, swashm_Val *args, i32 nargs, b32 entry = 0)
+static b32 runcall(Run *r, iz exp, swashm_Val *args, i32 nargs)  // an export (guestcall)
 {
     i32 state = gueststatus(r->guest).state;
     if (state!=GUEST_LOADED && state!=GUEST_IDLE) {
@@ -157,8 +161,7 @@ static b32 runcall(Run *r, iz exp, swashm_Val *args, i32 nargs, b32 entry = 0)
     } else if (r->edited) {
         runset(r);
     }
-    r->pausing    = 0;
-    r->dbg->entry = entry;
+    r->pausing = 0;
     return guestcall(r->guest, exp, args, nargs);
 }
 

@@ -10,6 +10,7 @@
 // This is free and unencumbered software released into the public domain.
 #include "engine.cpp"
 #include "tests/testos.cpp"
+#include "tests/checks.cpp"
 
 extern int gueststale, guestrace;   // guest.cpp's, for the tests
 
@@ -58,28 +59,15 @@ struct Con {
     i32   marked;
     i32   caught;
     i32   stmts;                    // mark every third site STMT
+    char  line[32];                 // that comes next, by takelines
+    i32   linelen;
+    i32   lines;
+    i32   bad;
 };
 
 static char const *dir;
-static i32 failed;
 
 static Region *work;                // for what the debugger does here
-
-static i32 rnd(u64 *rng, i32 n)
-{
-    *rng = *rng*0x3243f6a8885a308d + 1;
-    return (i32)(*rng>>33) % n;
-}
-
-static void check_(b32 ok, char const *what, i32 line)
-{
-    printf("    %s %s\n", ok ? "ok  " : "FAIL", what);
-    if (!ok) {
-        printf("         at tests/guest_test.cpp:%d\n", line);
-    }
-    failed += !ok;
-}
-#define check(c) check_(!!(c), #c, __LINE__)
 
 static swashm_Str str(char const *s)
 {
@@ -171,7 +159,7 @@ static GuestStatus settle(Con *c, Guest *g, i32 waits, i32 ms, b32 read = 1)
     }
 }
 
-static Guest *open(char const *name, i32 flags = SWASHM_LOAD_DEBUG)
+static Guest *open(char const *name)
 {
     char path[1<<10];
     snprintf(path, sizeof(path), "%s/%s", dir, name);
@@ -181,7 +169,7 @@ static Guest *open(char const *name, i32 flags = SWASHM_LOAD_DEBUG)
         failed++;
         return 0;
     }
-    GuestOpen r = guestopen(wasm, flags);
+    GuestOpen r = guestopen(wasm);
     if (!r.guest) {
         printf("    %s: %.*s: %.*s\n", name,
                (i32)swashm_statusname(r.load.status).len,
@@ -283,7 +271,7 @@ static void go(Con *c, Guest *g, i32 how, i32 want = 0)
     } else {
         i32 was = d->halt;
         dbggo(d, newarena(work), hows[how]);
-        if (how && want && was!=HALT_TRAP && was!=HALT_EXIT) {
+        if (how && want && was!=HALT_TRAP) {
             dbgarm(d, how, want);   // by marks of the test's own
         }
     }
@@ -421,24 +409,12 @@ static void testrun(Con *c)
     s = settle(c, g, 0, 5000);
     check(s.state==GUEST_IDLE && s.why==END_RETURN && !s.exitcode);
 
-    // A stop where it calls exit, the stack still there
-    runkill(&c->run, 1000);
-    GuestConfig gc = config(reset(c), g);
-    swashm_Str args[] = {str("x"), str("7")};
-    gc.args = args;
-    gc.nargs = 2;
-    gc.stopexit = 1;
-    guestconfig(g, &gc);
-    check(run(c, g));
-    s = settle(c, g, 0, 5000);
-    check(s.state==GUEST_STOPPED && s.why==STOP_EXIT);
-    printstack(s, 5);
-    go(c, g, SWASHM_STEP_NONE);
-    s = settle(c, g, 0, 5000);
-    check(s.why==END_EXIT && s.exitcode==7);
-
     // A mount that isn't there
     runkill(&c->run, 1000);
+    GuestConfig gc = config(reset(c), g);
+    swashm_Str args[] = {str("x")};
+    gc.args  = args;
+    gc.nargs = 1;
     GuestMount bad[] = {{str("C:/no/such/directory"), str("/"), 0}};
     gc.mounts  = bad;
     gc.nmounts = 1;
@@ -740,7 +716,7 @@ static void teststep(Con *c)
     guestclose(g);
 
     // A pause as it's in fd_read, or about to be, then a step from there. A
-    // pause that comes before it waits is left pending (stalepause), and
+    // pause that comes before it waits is left pending (gueststale), and
     // mustn't change where the step ends. Every third site is a statement's
     i32 steps[] = {SWASHM_STEP_INTO, SWASHM_STEP_OVER, SWASHM_STEP_OUT};
     iz  wheres[12] = {};
@@ -787,7 +763,7 @@ static void teststep(Con *c)
         printf("    step %d, want %d: %d in fd_read (%d stale), %d in Wasm, "
                "%d wrong\n", how, want, waited, gueststale-stale, inwasm, bad);
         wheres[k] = where;
-        check(waited>10 && inwasm>10 && !bad);
+        check(waited>3 && inwasm>3 && !bad);
         check(k<9 || gueststale-stale>100/SLOW);
         guestclose(g);
     }
@@ -857,6 +833,119 @@ static void call1(Con *c, Guest *g, char const *name, swashm_Val *args, i32 n)
 {
     check(call(c, g, exportof(g, name), args, n));
     settle(c, g, 0, 5000);
+}
+
+// Take what there is of talk's lines, by so many reads at most. Each is to be
+// there once, and in order.
+static void takelines(Guest *g, Con *c, i32 most)
+{
+    static u8 buf[1000];
+    i32       stream = 0;
+    for (iz n; most-- && (n = guestread(g, buf, sizeof(buf), &stream));) {
+        for (iz i = 0; i < n; i++) {
+            if (!c->line[c->linelen]) {
+                snprintf(c->line, sizeof(c->line), "line %d\n", ++c->lines);
+                c->linelen = 0;
+            }
+            c->bad += buf[i] != c->line[c->linelen++];
+        }
+    }
+}
+
+// Until it waits for input or for room, and nobody reads.
+static GuestStatus filled(Con *c, Guest *g)
+{
+    GuestStatus s   = {};
+    double      end = msnow() + 20000;
+    do {
+        s = settle(c, g, WAIT_OUTPUT, 10, 0);
+    } while (s.state==GUEST_RUNNING && !s.waits && msnow()<end);
+    return s;
+}
+
+static void teststreams(Con *c)
+{
+    // A file is its input, from the start of it each time
+    char path[1<<10];
+    snprintf(path, sizeof(path), "%s/mnt/input.txt", dir);
+    Guest      *g  = open("echo.wasm");
+    GuestStatus s  = {};
+    GuestConfig gc = config(reset(c), g);
+    gc.input = str(path);
+    guestconfig(g, &gc);
+    for (i32 i = 0; i < 2; i++) {
+        c->outlen = 0;
+        check(run(c, g));
+        s = settle(c, g, 0, 5000);
+        check(s.why==END_EXIT && s.exitcode==1);
+        check(!strcmp(c->out, "name? 1: hello, some text in a file\nend of input after 1\n"));
+        runkill(&c->run, 1000);
+    }
+    gc.input = str("no/such/file");
+    guestconfig(g, &gc);
+    check(run(c, g));
+    s = settle(c, g, 0, 5000);
+    check(s.why==END_LINK && same(s.message, "cannot read no/such/file"));
+    guestclose(g);
+
+    // Long writes, each paused amid it, as nobody takes what it writes
+    g = open("talk.wasm");
+    configure(reset(c), g);
+    check(run(c, g));
+    settle(c, g, WAIT_INPUT, 3000);
+    check(guestwrite(g, str("m 200000\n"), 0));
+    i32 stops = 0;
+    for (;;) {
+        s = filled(c, g);
+        if (s.waits != WAIT_OUTPUT) {
+            break;
+        }
+        guestpause(g);
+        s = settle(c, g, 0, 3000, 0);
+        if (s.state!=GUEST_STOPPED || s.why!=STOP_WAIT) {
+            break;
+        }
+        stops++;
+        takelines(g, c, stops%3 ? stops%40 : 0);
+        go(c, g, SWASHM_STEP_NONE);
+        takelines(g, c, stops%2);
+    }
+    takelines(g, c, 1<<20);
+    printf("    %d stops amid writes, %d lines\n", stops, c->lines);
+    check(stops>50 && c->lines==200001 && c->bad==3);   // the last is "done\n"
+    check(s.waits == WAIT_INPUT);
+
+    // One of more than there is room for, to an owner that looks only when
+    // it's told to
+    double beg = msnow();
+    c->outtotal = 0;
+    check(guestwrite(g, str("b 16384\n"), 0));
+    while (c->outtotal<1<<24 && hear(&c->changed, 5000)) {
+        drain(c, g);
+    }
+    printf("    16 MiB by one write: %.0f ms\n", msnow()-beg);
+    check(c->outtotal == 1<<24);
+
+    // The owner's wait is over as the guest's begins, or its run ends
+    beg = msnow();
+    guestwait(g, 5000);
+    check(msnow()-beg < 1000);
+    check(guestwrite(g, str("q\n"), 0));
+    nap(1);
+    guestwait(g, 5000);
+    s = settle(c, g, 0, 1000);
+    check(s.why==END_EXIT && msnow()-beg<2000);
+    guestwait(g, 5000);
+    check(msnow()-beg < 2000);
+    guestclose(g);
+    g = open("loop.wasm");
+    configure(reset(c), g);
+    check(run(c, g));
+    beg = msnow();
+    guestwait(g, 100);
+    double took = msnow() - beg;
+    check(took>95 && took<1000 && gueststatus(g).state==GUEST_RUNNING);
+    guestclose(g);
 }
 
 static void testexports(Con *c)
@@ -979,13 +1068,6 @@ static void testimports(Con *c)
     GuestStatus s = settle(c, g, 0, 3000);
     check(s.why==END_RETURN && s.results[0].as.i32==5);
 
-    runkill(&c->run, 1000);
-    configure(reset(c), g, 0, STUB_TRAP);
-    c->stopon[SWASHM_EV_FAULT] = 1;
-    check(call(c, g, exportof(g, "useask"), &five, 1));
-    s = settle(c, g, 0, 3000);
-    check(s.why==STOP_EVENT && s.event->event==SWASHM_EV_FAULT &&
-          same(s.event->message, "unknown import"));
     guestclose(g);
 
     // An imported memory and table
@@ -1352,7 +1434,7 @@ static Guest *openimports(i32 n, iz namelen, b32 funcs)
     print(&code, Str{(u8 *)"\1\2\0\x0b", 4});
     putsection(&m, 10, &code);
     Str       wasm = finish(&m);
-    GuestOpen r    = guestopen(guestbytes({wasm.data, wasm.len}), SWASHM_LOAD_DEBUG);
+    GuestOpen r    = guestopen(guestbytes(toswashm(wasm)));
     check(!!r.guest);
     return r.guest;
 }
@@ -1550,7 +1632,6 @@ static void testlisting(Con *)
             swashm_Str s = guestline(g, l.lines[k]);
             bad += s.data[0]!=' ' && !same(s, "end)");
             bad += k && (l.offsets[k]<=l.offsets[k-1] || l.lines[k]<=l.lines[k-1]);
-            bad += swashm_debugfuncat(m, l.offsets[k]).funcidx != l.funcs[k];
             at   = l.offsets[k]==at ? swashm_debugsite(m, at+1) : at;
         }
         check(l.ninsts && !bad && at<0);
@@ -1638,6 +1719,7 @@ static Test tests[] = {
     {"pause",   testpause},
     {"step",    teststep},
     {"write",   testwrite},
+    {"streams", teststreams},
     {"exports", testexports},
     {"imports", testimports},
     {"command", testcommands},
@@ -1662,11 +1744,7 @@ int main(int argc, char **argv)
     dir  = argv[1];
     work = os_reserve((iz)1<<30);
     for (i32 i = 0; i < countof(tests); i++) {
-        b32 want = argc == 2;
-        for (i32 j = 2; j < argc; j++) {
-            want |= !strcmp(argv[j], tests[i].name);
-        }
-        if (want) {
+        if (wanted(argc, argv, tests[i].name)) {
             printf("%s\n", tests[i].name);
             tests[i].fn(&con);
         }

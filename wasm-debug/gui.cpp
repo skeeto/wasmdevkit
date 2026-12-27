@@ -29,6 +29,8 @@ enum : i32 {
 
 enum : i32 { THEME_SYSTEM, THEME_DARK, THEME_LIGHT, THEME_COUNT };
 
+enum : i32 { ZOOM_LEAST = 50, ZOOM_MOST = 300, ZOOM_STEP = 10 };    // percent
+
 enum : i32 {    // a popup to open, at the next frame
     POP_NONE,
     POP_FILES,
@@ -37,19 +39,21 @@ enum : i32 {    // a popup to open, at the next frame
     POP_ABOUT,
 };
 
-struct Gui;
-
 struct View {       // of a source, by its path, for as long as this runs
     Gui    *g;
+    i32     n;      // which of Gui.views
     Str     path;   // as the debug info has it
     i32     file;   // in this build's LineInfo.files, or -1
     Listing list;
     b32     open;
-    b32     front;  // to be brought to the front
+    b32     front;  // to be brought to the front,
+    b32     focus;  //   and given the keyboard
     b32     docked; // it was put among the sources
 };
 
 struct Hover {      // the value of the name under the mouse
+    Str           name;   // the last such path, and since when it's that
+    i64           since;
     i64           seen;   // the last stop, and whether it moved since: else
     b32           moved;  //   it only rests there
     i64           stop;
@@ -71,53 +75,67 @@ struct Gui {
     b32            quit;
 
     Palette       *pal;
-    ImFont        *ui;
     ImFont        *mono;
     f32            scale;
-    f32            zoom;
+    i32            zoom;       // percent
     i32            theme;      // THEME_*
     b32            sysdark;
+    char           title[256];
     WinGeom        geom;
-    i64            savedue;    // when to save all that, or 0
+    ImVec2         size;       // of the last frame, or as it was saved
+    i32            barred;     // frames that a bar has had the keyboard for nothing
+    f32            pinch;      // of the wheel with Ctrl, what hasn't zoomed yet
+    Retry          save;       // of all that
     b32            relayout;   // the panes are to be where they were at first
 
     // Views
+    Str            modpath;    // the module's that they are of
     i64            loads;      // Session.loads and .shows, as these know them
     i64            shows;
     Slice<View *>  views;      // in the order that they were opened first
     Listing        dis;
-    Listing        con;
-    i64            conlines;   // rows of the console that this knows
-    i64            condropped;
-    b32            constick;   // it's at its end, and stays there
+    b32            disfocus;   // it's to be given the keyboard
+    Listing        conlist;
+    i64            condropped; // Console.dropped and .cleared, as that knows them
+    i64            concleared;
+    b32            constick;   // it stays at its end, until the user scrolls
     i32            lead;
     b32            follow;
     b32            byinstr;    // steps go by instruction
     i32            view;       // LEAD_SRC or LEAD_DIS: the view that had the focus last
     View          *front;      // the source that did
+    Listing       *last;       // or the console did, since: which Copy is for
     i32            linkfile;   // what the other view's cursor is on
     i32            linkline;
     Region        *linkmem;
     Slice<CodeRange> links;
     Hover          hover;
-    iz             breaksel;   // the row in the Breakpoints pane, or -1
+    i32            varsel;     // the row that the user is at in Locals, from 1, or 0
+    i64            stackat;    // the frame that the Call Stack showed last, by
+    iz             stackframe; //   Stop.n and .frame
+    i32            breaksel;   // the id of the Break or Answer that is selected, or 0
 
     // Text that is edited
     i32            finding;    // in which view, or 0
     b32            findfocus;
+    b32            nomatch;    // for the pattern, when it was last looked for
     b32            cmdfocus;
     b32            inputfocus;
     i32            popup;      // POP_*
-    void          *cmdshown;   // Session.cmd.text, as the field has it
-    char           command[1<<15];
+    i64            commands;   // Session.commands, as the field has it
+    u32            commandid;  // ImGui's, of that field
+    char           command[3<<15];  // the most that Windows has for one, as UTF-8
     char           find[256];
     char           input[1<<12];
     char           wanted[256];    // a popup's
-    char           answers[8][64]; // of the import that it's stopped at
-    i64            answersof;      // that stop
-    bool           always;
+    char           answers[8][64]; // what an import is to return,
+    bool           always;         //   at each call,
+    i64            asked;          //   for this stop (Stop.n),
+    i32            askfocus;       //   and the frames until the keyboard goes there, or 0
     char const  *(*clipboard)(ImGuiContext *);  // ImGui's own for that
-    Str            pasted;     // lines, for standard input
+    Str            pasted;     // lines, for standard input,
+    i32            pastebeg;   //   in place of these bytes of the field
+    i32            pasteend;
     b32            infocus;    // that field has the keyboard
     Region        *pastemem;
     Region        *dropmem;
@@ -136,16 +154,12 @@ static void textcol(u32 color, Str s)
     ImGui::PopStyleColor();
 }
 
-static char *cstr(Arena *a, Str s)
+static void tooltip(Str s)  // of the last item
 {
-    char *r = alloc<char>(a, s.len+1);
-    copybytes(r, s.data, s.len);
-    return r;
-}
-
-static Str strof(char const *s)
-{
-    return {(u8 *)s, (iz)__builtin_strlen(s)};
+    if (ImGui::BeginItemTooltip()) {
+        text(s);
+        ImGui::EndTooltip();
+    }
 }
 
 static void setfield(char *field, iz cap, Str s)  // that isn't being edited
@@ -164,12 +178,13 @@ static Str decimal(Arena *a, i64 v)
 
 static f32 u(Gui *g, f32 v)  // a length at 96 DPI and no zoom, in pixels
 {
-    return (f32)(i32)(v*g->scale*g->zoom + 0.5f);
+    return (f32)(i32)(v*g->scale*(f32)g->zoom/100 + 0.5f);
 }
 
 static void savesoon(Gui *g)  // the window's settings
 {
-    g->savedue = g->savedue ? g->savedue : os_ticks(g->os) + 1000000;
+    enum : i64 { SOON_US = 1000000 };
+    g->save.due = g->save.due ? g->save.due : os_ticks(g->os) + SOON_US;
 }
 
 
@@ -203,7 +218,7 @@ static void applytheme(Gui *g)
     st.FrameRounding     = 3;
     st.PopupRounding     = 4;
     st.TabRounding       = 3;
-    st.WindowBorderSize  = 0;
+    st.WindowBorderSize  = 1;  // which a docked one has none of
     st.PopupBorderSize   = 1;
     st.TabBarOverlineSize = 2;
     st.DockingSeparatorSize = 3;
@@ -256,31 +271,53 @@ static void applytheme(Gui *g)
     f32 scale = g->scale>0 ? g->scale : 1;
     st.ScaleAllSizes(scale);
     st.FontSizeBase  = UI_SIZE;
-    st.FontScaleMain = g->zoom;
+    st.FontScaleMain = (f32)g->zoom/100;
     st.FontScaleDpi  = scale;
     ImGui::GetStyle() = st;
     os_guitheme(g->os, dark);
     schedforce(&g->sched);
 }
 
+// The program's own fonts, and after them Windows's for what those lack:
+// Japanese, Chinese, Korean, symbols and emoji. A glyph is made as it's first
+// drawn.
 static void loadfonts(Gui *g)
 {
     static ImWchar const icons[] = {0xea60, 0xf102, 0};
-    ImFontAtlas *atlas  = ImGui::GetIO().Fonts;
-    Str          ui     = os_font(g->os, FONT_UI);
-    Str          mono   = os_font(g->os, FONT_MONO);
-    Str          symbol = os_font(g->os, FONT_ICONS);
-    ImFontConfig cfg;
-    cfg.FontDataOwnedByAtlas = 0;
-    g->ui = atlas->AddFontFromMemoryTTF(ui.data, (i32)ui.len, UI_SIZE, &cfg);
-    ImFontConfig ic = cfg;
+    static Str const     more[]  = {"YuGothM.ttc", "msyh.ttc", "malgun.ttf",
+                                    "seguisym.ttf", "seguiemj.ttf"};
+    ImFontAtlas *atlas = ImGui::GetIO().Fonts;
+    Str          ui    = os_font(g->os, FONT_UI);
+    Str          mono  = os_font(g->os, FONT_MONO);
+    Str          icon  = os_font(g->os, FONT_ICONS);
+    ImFontConfig own;
+    own.FontDataOwnedByAtlas = 0;
+    ImFontConfig ic = own;
     ic.MergeMode   = 1;
     ic.GlyphRanges = icons;
     ic.GlyphOffset = v2(0, 2);
-    atlas->AddFontFromMemoryTTF(symbol.data, (i32)symbol.len, 14, &ic);
-    ImFontConfig mc = cfg;
+    ImFontConfig mc = own;
     mc.PixelSnapH  = 1;  // whole pixels a cell
+    ImFontConfig sc = own;
+    sc.MergeMode   = 1;
+    sc.Flags      |= ImFontFlags_NoLoadError;
+    Str files[countof(more)];
+    for (iz i = 0; i < countof(more); i++) {
+        files[i] = os_systemfont(g->os, g->frame, more[i]);
+    }
+    atlas->AddFontFromMemoryTTF(ui.data, (i32)ui.len, UI_SIZE, &own);
+    atlas->AddFontFromMemoryTTF(icon.data, (i32)icon.len, 14, &ic);
+    for (iz i = 0; i < countof(more); i++) {
+        if (files[i].data) {
+            atlas->AddFontFromMemoryTTF(files[i].data, (i32)files[i].len, UI_SIZE, &sc);
+        }
+    }
     g->mono = atlas->AddFontFromMemoryTTF(mono.data, (i32)mono.len, MONO_SIZE, &mc);
+    for (iz i = 0; i < countof(more); i++) {
+        if (files[i].data) {
+            atlas->AddFontFromMemoryTTF(files[i].data, (i32)files[i].len, MONO_SIZE, &sc);
+        }
+    }
 }
 
 static void pushmono(Gui *g)
@@ -296,18 +333,15 @@ static Module *module(Gui *g)
     return g->s->mod;
 }
 
-static Source *sourceof(Gui *g, i32 file)
+static Source *sourceof(Gui *g, Arena scratch, i32 file)
 {
-    return modulesource(g->os, module(g), g->frame, file);
+    return modulesource(g->os, module(g), scratch, file);
 }
 
 static ListRow srcrow(void *view, Arena *a, i64 i);
-static ListRow disrow(void *gui, Arena *a, i64 i);
-static ListRow conrow(void *gui, Arena *a, i64 i);
 
 static View *viewof(Gui *g, i32 file)  // it's made if there's none yet
 {
-    Str path = module(g)->dbg.src.files[file].path;
     for (iz i = 0; i < g->views.len; i++) {
         if (g->views[i]->file == file) {
             return g->views[i];
@@ -315,31 +349,83 @@ static View *viewof(Gui *g, i32 file)  // it's made if there's none yet
     }
     View *v = alloc<View>(&g->perm);
     v->g        = g;
-    v->path     = clone(&g->perm, path);
+    v->n        = (i32)g->views.len;
+    v->path     = clone(&g->perm, module(g)->dbg.src.files[file].path);
     v->file     = file;
-    v->list.row = srcrow;
-    v->list.ctx = v;
+    v->list.row  = srcrow;
+    v->list.ctx  = v;
+    v->list.tabs = 4;
     g->views = push(&g->perm, g->views, v);
     return v;
 }
 
-// Show a source, or say that it isn't there. Returns null for that.
-static View *opensource(Gui *g, i32 file, b32 front, b32 say = 0)
+// The window of a source goes by the end of its title, which stays.
+static void printsrcid(Buf *b, View *v)
+{
+    print(b, "###src");
+    print(b, (i64)v->n);
+}
+
+static ImGuiWindow *viewwindow(Arena scratch, View *v)  // or null
+{
+    Buf b(&scratch, 32);
+    printsrcid(&b, v);
+    return ImGui::FindWindowByName(cstr(&scratch, finish(&b)));
+}
+
+static void tellmissing(Gui *g, Arena scratch, i32 file)
+{
+    Str path = module(g)->dbg.src.files[file].path;
+    sessiontell(g->s, concat(&scratch, "Can't find the source ", path));
+}
+
+// Show a source, in front of the others or not. Null if it isn't here: with
+// say, the user is told.
+static View *opensource(Gui *g, Arena scratch, i32 file, b32 front, b32 say = 0)
 {
     if (file<0 || !module(g)) {
         return 0;
-    } else if (!sourceof(g, file)->text.data) {
+    } else if (!sourceof(g, scratch, file)->text.data) {
         if (say) {
-            Arena a = g->frame;
-            sessiontell(g->s, concat(&a, "This source isn't here: ",
-                                     module(g)->dbg.src.files[file].path));
+            tellmissing(g, scratch, file);
         }
         return 0;
     }
     View *v = viewof(g, file);
     v->open   = 1;
     v->front |= front;
+    g->front  = front ? v : g->front;
     return v;
+}
+
+// Give a view the keyboard, the disassembly if v is null.
+static void focusview(Gui *g, View *v)
+{
+    if (v) {
+        v->front = v->focus = 1;
+    } else {
+        g->disfocus = 1;
+    }
+}
+
+// The view of code that the keys act on is the one that had the focus last.
+static b32 indisasm(Gui *g)
+{
+    return g->view==LEAD_DIS || !g->front;
+}
+
+// The user is in a view. Steps go by what it shows, until they choose
+// otherwise while they are there.
+static void enterview(Gui *g, i32 view)
+{
+    g->byinstr = g->view==view ? g->byinstr : view==LEAD_DIS;
+    g->view    = view;
+}
+
+static void putcursor(Listing *l, i64 row, i32 off = 0)  // where it shows
+{
+    listgoto(l, row, off);
+    listreveal(l, row, REVEAL_EDGE);
 }
 
 static void setlinks(Gui *g, i32 file, i32 line)
@@ -375,87 +461,125 @@ static void leadsource(Gui *g, i32 file, i32 line)
 }
 
 // The disassembly's cursor moved: the source shows its line.
-static void leaddis(Gui *g, u32 at)
+static void leaddis(Gui *g, Arena scratch, u32 at)
 {
     LineRow *r = codeline(module(g), at);
     g->lead = LEAD_DIS;
     setlinks(g, r ? r->file : -1, r ? r->line : 0);
     if (g->follow && r) {
         b32   shows = g->front && g->front->file==r->file;
-        View *v     = opensource(g, r->file, !shows);
+        View *v     = opensource(g, scratch, r->file, !shows);
         if (v) {
             listreveal(&v->list, r->line-1, REVEAL_EDGE);
         }
     }
 }
 
-static void gotosource(Gui *g, i32 file, i32 line)  // with the cursor
+// The user moved a view's cursor, the disassembly's if v is null: the other
+// view follows.
+static void lead(Gui *g, Arena scratch, View *v)
 {
-    View *v = opensource(g, file, 1, 1);
-    if (v && line>0) {
-        listgoto(&v->list, line-1, 0);
-        listreveal(&v->list, line-1, REVEAL_EDGE);
+    if (v) {
+        enterview(g, LEAD_SRC);
+        g->front = v;
+        leadsource(g, v->file, (i32)v->list.cur+1);
+    } else {
+        enterview(g, LEAD_DIS);
+        leaddis(g, scratch, module(g)->rows[g->dis.cur].at);
     }
 }
 
-static void gotocode(Gui *g, i64 at)
+// Take the user to a place: the cursor of the view that has it, and with
+// focus the keyboard. Line 0 is where the source's cursor is.
+static void jump(Gui *g, Arena scratch, Spot to, b32 focus)
 {
-    i64 row = coderow(module(g), at);
-    listgoto(&g->dis, row, 0);
-    listreveal(&g->dis, row, REVEAL_EDGE);
+    Module *m = module(g);
+    View   *v = 0;
+    if (to.at) {
+        putcursor(&g->dis, coderow(m, to.at));
+        if (!m->rows.len) {
+            return;
+        }
+    } else {
+        v = opensource(g, scratch, to.file, 1, 1);
+        if (!v) {
+            return;
+        } else if (to.line > 0) {
+            putcursor(&v->list, to.line-1);
+        }
+    }
+    lead(g, scratch, v);
+    if (focus) {
+        focusview(g, v);
+    }
 }
 
 // Both cursors go to the frame that is looked at.
-static void showstop(Gui *g)
+static void showstop(Gui *g, Arena scratch)
 {
-    DbgFrame *f = sessionlooks(g->s);
+    DbgFrame *f = sessionframe(g->s);
     if (!f) {
         return;
     }
-    i64 at = module(g)->dbg.frames[f->frame].frame.offset;
+    i64 at = f->at;
     g->lead = LEAD_STOP;
     setlinks(g, f->file, f->line);
     if (at > 0) {
-        gotocode(g, at);
+        putcursor(&g->dis, coderow(module(g), at));
     }
-    View *v = opensource(g, f->file, 1);
+    // It comes to the front, but not over the disassembly that the user is in
+    ImGuiWindow *dis  = ImGui::FindWindowByName("Disassembly");
+    ImGuiWindow *src  = g->front ? viewwindow(scratch, g->front) : 0;
+    b32          over = indisasm(g) && dis && src && dis->DockNode && dis->DockNode==src->DockNode;
+    View        *v    = opensource(g, scratch, f->file, !over);
     if (v && f->line>0) {
-        listgoto(&v->list, f->line-1, 0);
-        listreveal(&v->list, f->line-1, REVEAL_EDGE);
+        putcursor(&v->list, f->line-1);
+    } else if (!v && f->file>=0) {
+        Source *s = sourceof(g, scratch, f->file);
+        if (!s->missed) {
+            s->missed = 1;
+            tellmissing(g, scratch, f->file);
+        }
     }
 }
 
 // Another build, or another module: the views of sources that it has stay as
 // they are, and the first of a new one is of its main.
-static void showmodule(Gui *g)
+static void showmodule(Gui *g, Arena scratch)
 {
-    Module *m   = module(g);
-    b32    some = 0;
+    Module *m    = module(g);
+    b32     some = 0;
+    b32     same = m && equalfold(m->path, g->modpath);
+    g->modpath = m ? clone(&g->perm, m->path) : Str{};
     for (iz i = 0; i < g->views.len; i++) {
         View *v = g->views[i];
         v->file = -1;
         for (iz k = 0; m && k<m->dbg.src.files.len && v->file<0; k++) {
             v->file = m->dbg.src.files[k].path==v->path ? (i32)k : -1;
         }
-        v->open &= v->file>=0 && sourceof(g, v->file)->text.data;
+        v->open &= v->file>=0 && sourceof(g, scratch, v->file)->text.data;
         some    |= v->open;
+        listrows(&v->list, v->open ? sourcelines(sourceof(g, scratch, v->file)) : 0);
     }
     g->front = g->front && g->front->open ? g->front : 0;
     g->hover = {};
     setlinks(g, -1, 0);
-    if (!m) {
+    listrows(&g->dis, m ? m->rows.len : 0);
+    if (!m || (some && same)) {
         return;
     }
-    if (m->rows.len <= g->dis.cur) {
-        listgoto(&g->dis, 0, 0);
-        g->dis.y = 0;
+    i64       at = sessionfront(g->s);
+    DbgPlace *p  = at ? dbgplaceat(m->dbg.places, at) : 0;
+    View     *v  = p ? opensource(g, scratch, p->file, 1) : 0;
+    if (at) {
+        putcursor(&g->dis, coderow(m, at));
     }
-    DbgPlace *p = some ? 0 : sessionfront(g->s);
-    if (p && opensource(g, p->file, 1)) {
-        gotosource(g, p->file, p->line);
+    if (v) {
+        putcursor(&v->list, p->line-1);
     }
-    if (p) {
-        gotocode(g, p->at);
+    enterview(g, v ? LEAD_SRC : LEAD_DIS);
+    if (!ImGui::GetIO().WantTextInput) {
+        focusview(g, v);
     }
 }
 
@@ -465,138 +589,30 @@ static void catchup(Gui *g)
     Session *s = g->s;
     if (g->loads != s->loads) {
         g->loads = s->loads;
-        showmodule(g);
+        showmodule(g, g->frame);
         savesoon(g);  // the recent ones
     }
     if (g->shows != s->shows) {
         g->shows = s->shows;
-        showstop(g);
+        showstop(g, g->frame);
     }
-    if (g->cmdshown != s->cmd.text.data) {
-        g->cmdshown = s->cmd.text.data;
+    if (g->asked != s->stop.n) {
+        enum : i32 { SHOWN = 3 };  // frames until the views, which come first, show the stop
+        g->asked    = s->stop.n;
+        g->always   = 0;
+        g->askfocus = sessionasks(s)>=0 ? (i32)SHOWN : 0;
+        for (i32 i = 0; i < countof(g->answers); i++) {
+            setfield(g->answers[i], countof(g->answers[i]), "0");
+        }
+    }
+    if (g->commands != s->commands) {
+        g->commands = s->commands;
         setfield(g->command, countof(g->command), s->cmd.text);
-    }
-}
-
-
-// What the user asks for, by a key, a menu or a button
-
-static void commit(Gui *g)  // the command's field, as it's edited yet
-{
-    Str is = strof(g->command);
-    if (is != g->s->cmd.text) {
-        sessioncommand(g->s, is);
-        g->cmdshown = g->s->cmd.text.data;
-    }
-}
-
-static void dogo(Gui *g, i32 how)
-{
-    commit(g);
-    if (g->byinstr && how>=GO_OVER && how<=GO_OUT) {
-        how += GO_OVER1 - GO_OVER;
-    }
-    sessiongo(g->s, how);
-}
-
-static void dorestart(Gui *g)
-{
-    commit(g);
-    sessionrestart(g->s);
-}
-
-static void doopen(Gui *g)
-{
-    Arena a    = g->frame;
-    Str   path = os_guiopenfile(g->os, &a);
-    if (path.len) {
-        sessionchoose(g->s, path);
-    }
-}
-
-struct Spot {  // the cursor of the view that had the focus last
-    i32 file;  // or -1
-    i32 line;
-    i64 at;    // or 0
-};
-
-static Spot cursor(Gui *g)
-{
-    Spot    r = {-1, 0, 0};
-    Module *m = module(g);
-    if (!m) {
-        return r;
-    } else if (g->view==LEAD_DIS && g->dis.cur<m->rows.len) {
-        CodeRow *row = &m->rows[g->dis.cur];
-        r.at = row->kind==CODE_INSN ? (i64)row->at : 0;
-    } else if (g->view==LEAD_SRC && g->front && g->front->file>=0) {
-        r.file = g->front->file;
-        r.line = (i32)g->front->list.cur + 1;
-    }
-    return r;
-}
-
-static void dotoggle(Gui *g)
-{
-    Spot at = cursor(g);
-    if (at.at) {
-        breaktoggleat(g->s, at.at);
-    } else if (at.file >= 0) {
-        breaktoggle(g->s, at.file, at.line);
-    }
-}
-
-static Break *cursorbreak(Gui *g)
-{
-    Spot at = cursor(g);
-    return at.at || at.file>=0 ? breakat(g->s, at.file, at.line, at.at) : 0;
-}
-
-static void dorunto(Gui *g)
-{
-    Spot at = cursor(g);
-    if (at.at || at.file>=0) {
-        commit(g);
-        sessiongoto(g->s, at.file, at.line, at.at);
-    }
-}
-
-static void doswitch(Gui *g)  // to the other view, at the same place
-{
-    Module *m  = module(g);
-    Spot    at = cursor(g);
-    if (at.at) {
-        LineRow *r = codeline(m, (u32)at.at);
-        if (r) {
-            gotosource(g, r->file, r->line);
-            g->view = LEAD_SRC;
-        }
-    } else if (at.file >= 0) {
-        Arena a = g->frame;
-        Slice<CodeRange> r = coderanges(m, &a, at.file, at.line);
-        if (r.len) {
-            gotocode(g, r[0].lo);
-            g->view = LEAD_DIS;
-            ImGui::SetWindowFocus("Disassembly");
+        ImGuiInputTextState *t = ImGui::GetInputTextState(g->commandid);
+        if (t && ImGui::GetActiveID()==g->commandid) {
+            t->ReloadUserBufAndMoveToEnd();  // it's being edited
         }
     }
-}
-
-static void dozoom(Gui *g, f32 zoom)
-{
-    zoom = zoom<0.5f ? 0.5f : zoom>3 ? 3 : (f32)(i32)(zoom*10 + 0.5f)/10;
-    if (zoom != g->zoom) {
-        g->zoom = zoom;
-        ImGui::GetStyle().FontScaleMain = zoom;
-        savesoon(g);
-    }
-}
-
-static void dotheme(Gui *g, i32 theme)
-{
-    g->theme = theme;
-    applytheme(g);
-    savesoon(g);
 }
 
 
@@ -604,23 +620,22 @@ static void dotheme(Gui *g, i32 theme)
 
 // Why a stop is at a place: MARK_STOP where the program is, MARK_CALLER for
 // a caller that is looked at.
-static u32 stopmarks(Gui *g, i32 file, i32 line, i64 at)
+static u32 stopmarks(Gui *g, Spot to)
 {
     Stop *s = &g->s->stop;
     u32   r = 0;
     for (i32 k = 0; k < 2 && s->halt && s->frames.len; k++) {
-        DbgFrame *f  = &s->frames[k ? s->frame : 0];
-        i64       is = module(g)->dbg.frames[f->frame].frame.offset;
-        if (at ? is==at : f->file==file && f->line==line) {
+        DbgFrame *f = &s->frames[k ? s->frame : 0];
+        if (to.at ? f->at==to.at : f->file==to.file && f->line==to.line) {
             r |= !k || !s->frame ? (u32)MARK_STOP : (u32)MARK_CALLER;
         }
     }
     return r;
 }
 
-static u32 breakmarks(Gui *g, i32 file, i32 line, i64 at)
+static u32 breakmarks(Gui *g, Spot to)
 {
-    Break *b = breakat(g->s, file, line, at);
+    Break *b = breakat(g->s, to);
     return !b ? 0 : MARK_BREAK | (b->off ? (u32)MARK_OFF : 0) |
                     (b->stop || b->at ? 0 : (u32)MARK_LOST);
 }
@@ -649,13 +664,14 @@ static ListRow srcrow(void *view, Arena *a, i64 i)
     Gui     *g    = ((View *)view)->g;
     i32      file = ((View *)view)->file;
     i32      line = (i32)i + 1;
-    Source  *s    = sourceof(g, file);
+    Source  *s    = sourceof(g, *a, file);
     ListRow  r    = sourcerow(a, s, line);
+    b32      link = g->lead!=LEAD_SRC && file==g->linkfile && line==g->linkline;
     r.label  = decimal(a, line);
     r.marks |= s->code[line] ? (u32)MARK_CODE : 0;
-    r.marks |= stopmarks(g, file, line, 0);
-    r.marks |= g->lead!=LEAD_SRC && file==g->linkfile && line==g->linkline ? (u32)MARK_LINK : 0;
-    r.marks |= breakmarks(g, file, line, 0);
+    r.marks |= link ? (u32)MARK_LINK : 0;
+    r.marks |= stopmarks(g, {file, line, 0});
+    r.marks |= breakmarks(g, {file, line, 0});
     return r;
 }
 
@@ -667,7 +683,7 @@ static ListRow disrow(void *gui, Arena *a, i64 i)
     ListRow  r = {};
     if (c->kind == CODE_QUOTE) {
         LineRow *l = &m->dbg.src.rows[c->ref];
-        Source  *s = sourceof(g, l->file);
+        Source  *s = sourceof(g, *a, l->file);
         r = sourcerow(a, s, l->line);
         if (!r.text.data) {
             r.text = basename(m->dbg.src.files[l->file].path);
@@ -678,20 +694,15 @@ static ListRow disrow(void *gui, Arena *a, i64 i)
         return r;
     }
     r.text = fromswashm(guestline(m->guest, c->ref));
-    if (c->kind == CODE_OTHER) {
-        r.toks = hlinstr(a, r.text);
+    r.toks = hlinstr(a, r.text);
+    r.kind = c->kind==CODE_FUNC ? ROW_HEAD : ROW_CODE;
+    if (c->kind != CODE_INSN) {
         return r;
-    } else if (c->kind == CODE_FUNC) {
-        r.kind = ROW_HEAD;
-        r.toks = hlinstr(a, r.text);
-        return r;
-    } else {
-        r.toks   = hlinstr(a, r.text);
-        r.marks |= MARK_CODE;
-        r.marks |= stopmarks(g, -1, 0, c->at);
-        r.marks |= g->lead!=LEAD_DIS && incode(g->links, c->at) ? (u32)MARK_LINK : 0;
-        r.marks |= breakmarks(g, -1, 0, c->at);
     }
+    r.marks |= MARK_CODE;
+    r.marks |= g->lead!=LEAD_DIS && incode(g->links, c->at) ? (u32)MARK_LINK : 0;
+    r.marks |= stopmarks(g, {-1, 0, c->at});
+    r.marks |= breakmarks(g, {-1, 0, c->at});
     Buf b(a, 16);
     printhex(&b, c->at, 6);
     r.label = finish(&b);

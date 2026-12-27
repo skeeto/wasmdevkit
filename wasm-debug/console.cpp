@@ -1,8 +1,9 @@
 // console.cpp: what the program wrote, and was given, as lines
 //
-// Text is kept by the lines that a view shows, the last CON_KEEP bytes of
-// it at least, with who wrote what in runs beside it. A terminal's controls are only
-// taken so far that a program's output can be read: a carriage return
+// Text is kept by the lines that a view shows, with who wrote what in runs
+// beside it. When there is too much of either, the first part goes, so that
+// CON_KEEP bytes are left, or half of CON_LINES. A terminal's controls are
+// only taken so far that a program's output can be read: a carriage return
 // begins the line again, as progress bars have it, and escape sequences,
 // colors for the most part, are dropped.
 //
@@ -10,8 +11,8 @@
 
 enum : iz {
     CON_KEEP  = (iz)16 << 20,
-    CON_CAP   = 2*CON_KEEP,  // once this is full, or one of the lists has
-    CON_LINES = (iz)2 << 20, //   so many, the first part of it goes
+    CON_CAP   = 2*CON_KEEP,  // bytes of text at most,
+    CON_LINES = (iz)2 << 20, //   and lines, and runs
     CON_WIDE  = 4096,        // bytes of a line, which is then broken
 };
 
@@ -35,8 +36,8 @@ struct Console {
     Slice<ConLine> lines;     // there is always one, the last, to go on with
     Slice<ConRun>  runs;
     b32            again;     // a carriage return came: what's next begins it again
-    i32            esc[CON_COUNT];  // how far it is in an escape sequence, by stream
-    i64            changes;   // for a view to tell,
+    i32            esc[CON_COUNT];  // ESC_*, of each stream
+    i64            cleared;   // how many times it was,
     i64            dropped;   //   and how many of the first lines are gone
 };
 
@@ -52,7 +53,7 @@ static void conclear(Console *c)
     c->lines = push(&c->a[1], Slice<ConLine>{}, ConLine{});
     c->runs  = {};
     c->again = 0;
-    c->changes++;
+    c->cleared++;
     for (iz i = 0; i < countof(c->esc); i++) {
         c->esc[i] = 0;
     }
@@ -102,23 +103,53 @@ static void conbreak(Console *c)  // begin another line
     c->again = 0;
 }
 
-// Whether a byte is part of an escape sequence, by how far that is: 1 past
-// its ESC, 2 in a CSI's, 3 in an OSC's, which ends with BEL or ESC \.
-static b32 conescape(i32 *esc, u8 b)
+enum : i32 {     // how far it is in an escape sequence
+    ESC_NONE,
+    ESC_BEGUN,   // past its ESC
+    ESC_CSI,     // to end with a letter
+    ESC_OSC,     // to end with BEL, or ESC and a backslash
+    ESC_OSCEND,  // past that ESC
+};
+
+static b32 conescape(i32 *esc, u8 b)  // whether a byte is part of one
 {
     i32 was = *esc;
     if (b == 0x1b) {
-        *esc = was==3 ? 4 : 1;
-    } else if (was == 1) {
-        *esc = b=='[' ? 2 : b==']' ? 3 : b>=0x20 && b<0x30 ? 1 : 0;
-    } else if (was == 2) {
-        *esc = b>=0x40 && b<0x7f ? 0 : 2;
-    } else if (was == 3) {
-        *esc = b==7 ? 0 : 3;
-    } else if (was == 4) {
-        *esc = 0;
+        *esc = was==ESC_OSC ? ESC_OSCEND : ESC_BEGUN;
+        return 1;
     }
-    return was || b==0x1b;
+    switch (was) {
+    case ESC_BEGUN:
+        *esc = b=='['           ? ESC_CSI
+             : b==']'           ? ESC_OSC
+             : b>=0x20 && b<0x30 ? ESC_BEGUN : ESC_NONE;
+        break;
+    case ESC_CSI:    *esc = b>=0x40 && b<0x7f ? ESC_NONE : ESC_CSI; break;
+    case ESC_OSC:    *esc = b==7              ? ESC_NONE : ESC_OSC; break;
+    case ESC_OSCEND: *esc = ESC_NONE;                               break;
+    }
+    return was != ESC_NONE;
+}
+
+// Take as much of a text at once as is nothing but the last line's, by the
+// same writer: how many bytes, 0 if that isn't so simple.
+static iz conplain(Console *c, i32 stream, Str s)
+{
+    ConLine *line = &c->lines[c->lines.len-1];
+    iz       most = CON_WIDE - (line->end - line->beg);
+    most = most<CON_CAP-2-c->len ? most : CON_CAP-2-c->len;
+    most = most<s.len            ? most : s.len;
+    if (c->again || !c->runs.len || c->runs[c->runs.len-1].stream!=stream) {
+        return 0;
+    }
+    iz n = 0;
+    for (; n<most && s.data[n]>=0x20 && s.data[n]!=0x7f; n++) {}
+    if (n > 0) {
+        copybytes(c->text+c->len, s.data, n);
+        c->len    += n;
+        line->end  = c->len;
+    }
+    return n>0 ? n : 0;
 }
 
 static void conput(Console *c, i32 stream, Str s)
@@ -139,7 +170,11 @@ static void conput(Console *c, i32 stream, Str s)
         }
         b32      odd  = b<0x20 && b!='\t';  // a control character's place
         ConLine *line = &c->lines[c->lines.len-1];
-        if (c->again) {
+        iz       some = conplain(c, stream, cuthead(s, i));
+        if (some) {
+            i += some - 1;
+            continue;
+        } else if (c->again) {
             c->again = 0;
             c->len   = line->end = line->beg;
             for (; c->runs.len && c->runs[c->runs.len-1].beg>=c->len; c->runs.len--) {}
@@ -159,7 +194,6 @@ static void conput(Console *c, i32 stream, Str s)
         }
         line->end = c->len;
     }
-    c->changes += s.len > 0;
 }
 
 static Str conline(Console *c, iz i)

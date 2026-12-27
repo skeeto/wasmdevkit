@@ -10,6 +10,7 @@
 // This is free and unencumbered software released into the public domain.
 #include "engine.cpp"
 #include "tests/testos.cpp"
+#include "tests/checks.cpp"
 
 enum {                              // what is in the way
     WAY_DECLINED = 1,               // breakpoints everywhere, all declined
@@ -19,6 +20,7 @@ enum {                              // what is in the way
 };
 
 enum { REAL = 1, DECLINED = 2 };    // DbgPoint.id
+enum { POINTS = 256 };              // breakpoints at once
 
 struct Con {
     Bell     changed;
@@ -32,7 +34,7 @@ struct Con {
     i64      quiet;                 //   and those that nobody saw
     i64      declined;
     i64      taught;                // steps that a site changed that isn't theirs
-    DbgPoint points[2][RUN_POINTS]; // REAL ones first, then declined
+    DbgPoint points[2][POINTS];     // REAL ones first, then declined
     iz       npoints[2];
     i32      flip;
     char     out[1<<12];
@@ -42,32 +44,7 @@ struct Con {
 
 static char const *dir;
 static Region     *work;
-static i32         failed;
-static i32         passed;
 static i32         nwalks = 40;     // through each guest
-
-static void check_(b32 ok, char const *what, i32 line)
-{
-    printf("    %s %s\n", ok ? "ok  " : "FAIL", what);
-    if (!ok) {
-        printf("         at tests/joint_test.cpp:%d\n", line);
-    }
-    failed += !ok;
-    passed += ok;
-    fflush(stdout);
-}
-#define check(c) check_(!!(c), #c, __LINE__)
-
-static i32 rnd(u64 *rng, i32 n)
-{
-    *rng = *rng*0x3243f6a8885a308d + 1;
-    return (i32)(*rng>>33) % n;
-}
-
-static Str cstr(char const *s)
-{
-    return {(u8 *)s, (iz)strlen(s)};
-}
 
 
 // On the guest's thread
@@ -135,7 +112,7 @@ static void drain(Con *c)
 static void flip(Con *c)
 {
     c->flip = !c->flip;
-    runpoints(&c->run, {c->points[c->flip], c->npoints[c->flip], RUN_POINTS});
+    runpoints(&c->run, {c->points[c->flip], c->npoints[c->flip], POINTS});
 }
 
 // Until there is something to see, or for so long.
@@ -163,9 +140,7 @@ static Guest *load(Con *c, char const *name)
 {
     char path[1<<10];
     snprintf(path, sizeof(path), "%s/%s", dir, name);
-    Str        p = cstr(path);
-    swashm_Str w = guestfile({p.data, p.len});
-    GuestOpen  o = guestopen(w, SWASHM_LOAD_DEBUG);
+    GuestOpen o = guestopen(guestfile(toswashm(strof(path))));
     if (!o.guest) {
         printf("    cannot load %s\n", path);
         failed++;
@@ -187,27 +162,41 @@ static void ready(Con *c, char const *arg = 0, char const *in = 0)
     Guest *g = c->run.guest;
     swashm_Str args[] = {swashm_str("guest.wasm"), {}};
     if (arg) {
-        Str s = cstr(arg);
-        args[1] = {s.data, s.len};
+        args[1] = toswashm(strof(arg));
     }
     GuestConfig conf = runconfig(&c->run);
     conf.args    = args;
     conf.nargs   = 1 + !!arg;
     conf.onevent = onevent;
-    runkill(&c->run, 20000);
-    b32 ok = guestconfig(g, &conf);
-    assert(ok);
+    b32 ended = runkill(&c->run, 20000) && guestconfig(g, &conf);
+    if (!ended) {
+        check(ended);
+    }
     if (in) {
-        Str s = cstr(in);
-        guestwrite(g, {s.data, s.len}, 1);
+        guestwrite(g, toswashm(strof(in)), 1);
     }
     c->outlen = 0;
     c->out[0] = 0;
 }
 
-static b32 start(Con *c, b32 entry = 0)
+static b32 start(Con *c)
 {
-    return runcall(&c->run, guestentry(c->run.guest), 0, 0, entry);
+    return runcall(&c->run, guestentry(c->run.guest), 0, 0);
+}
+
+// Start it, up to the first line of the user's own that it comes to.
+static void startin(Con *c)
+{
+    Arena            a   = newarena(work);
+    Slice<DbgPoint>  all = {};
+    Slice<DbgPlace> *l   = &c->dbg.places;
+    for (iz i = 0; i < l->len; i++) {
+        all = push(&a, all, DbgPoint{l->data[i].file, l->data[i].line, 0, 0, REAL});
+    }
+    runpoints(&c->run, all);
+    start(c);
+    settle(c);
+    runpoints(&c->run, {});
 }
 
 static i32 fileof(Dbg *d, Str name)
@@ -223,7 +212,7 @@ static i32 fileof(Dbg *d, Str name)
 static DbgPoint pointat(Dbg *d, char const *file, i32 line, i32 id = REAL)
 {
     DbgPoint p = {};
-    p.file = fileof(d, cstr(file));
+    p.file = fileof(d, strof(file));
     p.line = dbgsettle(d->scopes, d->places, p.file, line, {});
     p.id   = id;
     return p;
@@ -443,7 +432,7 @@ static void setwalk(Con *c, char const *source, u64 *rng)
     iz   n = 0;
     for (i32 i = 1+rnd(rng, 4); i; i--) {
         DbgPlace *p = &d->places[rnd(rng, (i32)d->places.len)];
-        if (basename(d->src.files[p->file].path) == cstr(source)) {
+        if (basename(d->src.files[p->file].path) == strof(source)) {
             DbgPoint t = {};
             t.file = p->file;
             t.line = p->line;
@@ -453,7 +442,7 @@ static void setwalk(Con *c, char const *source, u64 *rng)
         }
     }
     c->npoints[0] = n;
-    for (iz i = 0; i<d->places.len && n<RUN_POINTS*3/4; i++) {
+    for (iz i = 0; i<d->places.len && n<POINTS*3/4; i++) {
         DbgPoint t = {};
         t.file = d->places[i].file;
         t.line = d->places[i].line;
@@ -461,7 +450,7 @@ static void setwalk(Con *c, char const *source, u64 *rng)
         c->points[1][n++] = t;
     }
     swashm_DebugInfo m = swashm_debuginfo(d->module);
-    while (n < RUN_POINTS) {        // in functions of all kinds, own or not
+    while (n < POINTS) {        // in functions of all kinds, own or not
         i32 k = m.nfuncimports + rnd(rng, m.nfuncs-m.nfuncimports);
         swashm_DebugFunc f = swashm_debugfunc(d->module, k);
         DbgPoint t = {};
@@ -483,11 +472,15 @@ static i32 walk(Con *c, Walk *w, u64 seed, i32 way, Stop *r)
         {GO_OVER1, GO_INTO1, GO_OUT1, GO_OVER1, GO_INTO1, GO_INTO1},
         {GO_OVER, GO_INTO, GO_OUT, GO_OVER1, GO_INTO1, GO_OUT1},
         {GO_INTO, GO_INTO, GO_INTO, GO_INTO1, GO_OVER, GO_INTO},
-        {GO_OVER, GO_OUT, GO_OVER, GO_OVER, GO_LINE, GO_ON},
+        {GO_OVER, GO_OUT, GO_OVER, GO_OVER, GO_ON, GO_ON},
     };
     u64 rng = seed;
     rnd(&rng, 2);
     ready(c, w->arg, w->in);
+    b32 in = rnd(&rng, 2);
+    if (in) {
+        startin(c);
+    }
     setwalk(c, w->source, &rng);
     c->way   = way;
     c->rng   = seed;
@@ -498,7 +491,9 @@ static i32 walk(Con *c, Walk *w, u64 seed, i32 way, Stop *r)
     i32 *hows = ways[rnd(&rng, countof(ways))];
     i32  n    = 0;
     u64  own  = seed ^ 0x5555;      // for what isn't of the walk
-    start(c, rnd(&rng, 2));
+    if (!in) {
+        start(c);
+    }
     while (n < MOST) {
         for (i32 k = 0; way&WAY_LATE && k<8; k++) {
             for (f64 end = msnow()+rnd(&own, 30)*.001; msnow() < end;) {}
@@ -518,12 +513,11 @@ static i32 walk(Con *c, Walk *w, u64 seed, i32 way, Stop *r)
             if (n == MOST) {
                 break;
             }
-            i32 how  = hows[rnd(&rng, 6)];
-            DbgPlace *p = &d->places[rnd(&rng, (i32)d->places.len)];
+            i32 how = hows[rnd(&rng, 6)];
             if (way&(WAY_STALE|WAY_EDITS) && rnd(&own, 2)) {
                 swashm_debugpause(d->exec);
             }
-            if (!rungo(&c->run, how, p->file, p->line)) {
+            if (!rungo(&c->run, how)) {
                 break;
             }
         }
@@ -613,6 +607,187 @@ static void testwalks(Con *c, i32 count)
 static void testsame(Con *c)
 {
     testwalks(c, nwalks);
+}
+
+// A line that a call has come to, where its breakpoint stops.
+struct Passed {
+    iz  depth;                      // the call's
+    i32 func;
+    i32 file;
+    i32 line;
+    i32 call;
+    i64 at;
+};
+
+// Take note of a step's stop, at a place or amid a line. A call that is over
+// is forgotten, and so is what a loop has come to that turns. Returns the
+// place if the line's breakpoint wouldn't have stopped there nor on the way,
+// unless that only jumps, as an arm's end does.
+static DbgPlace *newline(Dbg *d, Slice<Passed> *had, Arena *a)
+{
+    i64       at    = d->frames[0].frame.offset;
+    i32       func  = d->frames[0].frame.funcidx;
+    DbgPlace *p     = dbgplaceat(d->places, at);
+    iz        n     = 0;
+    b32       known = 0;
+    for (; p && p->call!=d->haltcall; p = dbgdeeper(d->places, p)) {}
+    for (iz i = 0; i < had->len; i++) {
+        Passed t = (*had)[i];
+        if (t.depth<d->depth || (t.depth==d->depth && t.func==func && t.at<=at)) {
+            (*had)[n++] = t;
+            known |= p && t.depth==d->depth && t.file==p->file && t.line==p->line &&
+                     t.call==p->call;
+        }
+    }
+    had->len = n;
+    if (p && p->flags&PLACE_BREAK) {
+        *had = push(a, *had, Passed{d->depth, func, p->file, p->line, p->call, at});
+    }
+    return p && !known && !(p->flags & (PLACE_BREAK|PLACE_JUMP)) ? p : 0;
+}
+
+// Whichever way a program comes to a line, a breakpoint there stops it.
+static void testlines(Con *c)
+{
+    static struct { char const *guest; char const *in; } all[] = {
+        {"lines-O0.wasm",   0},      {"lines-Og.wasm",   0},      {"lines-O2.wasm",   0},
+        {"app-O0.wasm",     0},      {"app-Og.wasm",     0},      {"app-O2.wasm",     0},
+        {"session-O0.wasm", "40\n"}, {"session-Og.wasm", "40\n"}, {"session-O2.wasm", "40\n"},
+        {"calls-O0.wasm",   0},      {"calls-Og.wasm",   0},      {"calls-O2.wasm",   0},
+        {"loops-O0.wasm",   0},      {"loops-Og.wasm",   0},      {"loops-O2.wasm",   0},
+        {"throws-O0.wasm",  0},      {"throws-Og.wasm",  0},      {"throws-O2.wasm",  0},
+        {"first-O0.wasm",   0},      {"first-Og.wasm",   0},      {"first-O2.wasm",   0},
+    };
+    enum { STOPS = 20000 };
+    Region *mem = os_reserve((iz)1<<30);
+    for (iz i = 0; i < countof(all); i++) {
+        if (!load(c, all[i].guest)) {
+            continue;
+        }
+        Arena         a      = newarena(mem);
+        Slice<Passed> had    = {};
+        Dbg          *d      = &c->dbg;
+        i32           n      = 0;
+        i32           missed = 0;
+        i32           last   = 0;
+        ready(c, 0, all[i].in);
+        startin(c);
+        for (; n < STOPS; n++) {
+            GuestStatus s = settle(c);
+            if (s.state != GUEST_STOPPED) {
+                break;
+            }
+            do {
+                DbgPlace *p = newline(d, &had, &a);
+                missed += !!p;
+                if (p && p->line!=last) {
+                    Str f = basename(d->src.files[p->file].path);
+                    printf("      %s %.*s:%d at %06x\n", all[i].guest, (int)f.len,
+                           (char *)f.data, p->line, p->at);
+                    last = p->line;
+                }
+            } while (rungo(&c->run, GO_INTO));
+        }
+        printf("    %s: %d steps, %d missed\n", all[i].guest, n, missed);
+        check(!missed);
+        runclose(&c->run);
+    }
+    os_release(mem);
+}
+
+struct Visits {   // of a line of visits.cpp
+    i32 line;
+    i32 want;     // as it says there, //@N
+    b32 direct;   // steps over the lines of what main calls come as often
+};
+
+// The lines that have it at a level: without a dash if that is optimized, and
+// with a plus if it is by more than -Og.
+static Slice<Visits> visitsof(Arena *a, i32 level)
+{
+    Slice<Visits> r    = {};
+    Str           text = readfile(a, TESTS "/guests/visits.cpp");
+    for (i32 line = 1; text.len; line++) {
+        Cut l    = cut(text, '\n');
+        Str tag  = trim(l.head);
+        iz  at   = find(tag, "//@");
+        tag      = at<0 ? Str{} : cuthead(tag, at+3);
+        text     = l.tail;
+        b32 dash = startswith(tag, "-");
+        b32 plus = tag.len && tag[tag.len-1]=='+';
+        tag      = cuthead(tag, dash);
+        Int n    = parseint(takehead(tag, tag.len-plus));
+        if (n.ok && !(dash && level) && (plus || level<2)) {
+            r = push(a, r, Visits{line, (i32)n.val, 0});
+        }
+    }
+    return r;
+}
+
+// A breakpoint stops as often as its line runs, and so do steps over the lines
+// of a function, however optimized. But they are over a line's copies at once,
+// and come back to the first of several that are one statement.
+static void testvisits(Con *c)
+{
+    static struct { char const *guest; i32 level; iz lines; } all[] = {
+        {"visits-O0.wasm",   0, 50}, {"visits-Og.wasm",   1, 40}, {"visits-O2.wasm",   2, 6},
+        {"visits-O0ub.wasm", 0, 50}, {"visits-Ogub.wasm", 1, 40}, {"visits-O2ub.wasm", 2, 6},
+    };
+    enum { STOPS = 5000 };
+    Region *mem = os_reserve((iz)1<<30);
+    for (iz i = 0; i < countof(all); i++) {
+        if (!load(c, all[i].guest)) {
+            continue;
+        }
+        Arena         a   = newarena(mem);
+        Dbg          *d   = &c->dbg;
+        i32           bad = 0;
+        Slice<Visits> lines = visitsof(&a, all[i].level);
+        for (iz k = 0; k < lines.len; k++) {
+            Visits  *v = &lines[k];
+            DbgPoint p = pointat(d, "visits.cpp", v->line);
+            i32      n = 0;
+            ready(c);
+            runpoints(&c->run, {&p, 1, 1});
+            start(c);
+            for (; settle(c).state==GUEST_STOPPED && n<STOPS; n++) {
+                Arena           t = a;
+                Slice<DbgFrame> f = dbgframes(d, &t);
+                v->direct = f.len>1 && f[1].name=="main" && f[0].name!="turns" &&
+                            f[0].name!="lines";
+                rungo(&c->run, GO_ON);
+            }
+            if (p.line!=v->line || n!=v->want) {
+                printf("      %s:%d stops %d times at %d, not %d\n", all[i].guest, v->line, n,
+                       p.line, v->want);
+                bad++;
+            }
+        }
+
+        i32 *count = alloc<i32>(&a, 1<<12);
+        i32  steps = 0;
+        ready(c);
+        startin(c);
+        for (; settle(c).state==GUEST_STOPPED && steps<STOPS; steps++) {
+            Arena           t   = a;
+            Slice<DbgFrame> f   = dbgframes(d, &t);
+            b32             top = f[0].name == "main";
+            count[f[0].line & (i32)((1<<12)-1)] += !top;
+            rungo(&c->run, top ? GO_INTO : GO_OVER);
+        }
+        for (iz k = 0; k < lines.len; k++) {
+            Visits *v = &lines[k];
+            if (v->direct && count[v->line]!=v->want) {
+                printf("      %s:%d is stepped on %d times, not %d\n", all[i].guest, v->line,
+                       count[v->line], v->want);
+                bad++;
+            }
+        }
+        printf("    %s: %d lines, %d steps, %d wrong\n", all[i].guest, (i32)lines.len, steps, bad);
+        check(!bad && lines.len>=all[i].lines && steps>80);
+        runclose(&c->run);
+    }
+    os_release(mem);
 }
 
 // The same with the threads' steps mixed up.
@@ -788,12 +963,7 @@ static void testpause(Con *c)
             check(in1 && s.state==GUEST_STOPPED && c->dbg.halt==HALT_PAUSE &&
                   c->dbg.depth==depth+1);
             check(c->dbg.step.how);     // it may still go on
-            if (how == GO_LINE) {
-                p = pointat(&c->dbg, "session.cpp", 46);
-                rungo(&c->run, how, p.file, p.line);
-            } else {
-                rungo(&c->run, how);
-            }
+            rungo(&c->run, how);
             if (how==GO_ON || how==GO_OUT || how==GO_OUT1 || how==GO_ASWAS) {
                 nap(2);                 // on, until the function returns
                 s = gueststatus(c->run.guest);
@@ -805,9 +975,8 @@ static void testpause(Con *c)
                 check(runkill(&c->run, 20000));
             } else {
                 s = settle(c);
-                i32 want = how==GO_LINE ? HALT_LINE : HALT_STEP;
                 b32 deep = how==GO_INTO || how==GO_INTO1;
-                check(s.state==GUEST_STOPPED && c->dbg.halt==want &&
+                check(s.state==GUEST_STOPPED && c->dbg.halt==HALT_STEP &&
                       (c->dbg.depth==depth+1 || (deep && c->dbg.depth==depth+2)));
             }
         }
@@ -893,15 +1062,14 @@ static void testthrow(Con *c)
                   s.event->event==SWASHM_EV_THROW && !s.writable);
             DbgPoint p = pointat(&c->dbg, "session.cpp", 36);   // in its handler
             runpoints(&c->run, {&p, 1, 1});
-            i32 line = how==GO_LINE ? 36 : 0;
-            rungo(&c->run, how, p.file, line);
+            rungo(&c->run, how);
             s = settle(c);
             Arena a = newarena(work);
             Slice<DbgFrame> f = dbgframes(&c->dbg, &a);
             iz k = 0;
             for (; k<f.len && !f[k].own; k++) {}
             check(s.state==GUEST_STOPPED && k<f.len && f[k].name=="guarded");
-            if (how==GO_ON || how==GO_LINE) {
+            if (how == GO_ON) {
                 check(at(c, s, HALT_BREAK, "guarded", 36));
             } else {
                 check(c->dbg.halt==HALT_STEP || c->dbg.halt==HALT_BREAK);
@@ -968,7 +1136,7 @@ static void testunwind(Con *c)
             check(at(c, s, HALT_BREAK, "thrower", 11));
             runpoints(&c->run, {});
             c->dbg.throws = way;
-            for (Str rest = cstr(falls[i].lines); rest.len;) {
+            for (Str rest = strof(falls[i].lines); rest.len;) {
                 Cut k = cut(rest, ' ');
                 rest = k.tail;
                 rungo(&c->run, falls[i].how);
@@ -1161,18 +1329,18 @@ static void testmarks(Con *c)
     start(c);
     settle(c);
     Dbg *d = &c->dbg;
-    static DbgPoint many[RUN_POINTS];
+    static DbgPoint many[POINTS];
     i32 bad = 0;
     for (i32 round = 0; round < 4; round++) {
         iz  n  = 0;
         i64 at = p.line;
-        for (at = swashm_debugsite(d->module, round*37); at>=0 && n<RUN_POINTS && round<3;
+        for (at = swashm_debugsite(d->module, round*37); at>=0 && n<POINTS && round<3;
                 at = swashm_debugsite(d->module, (iz)at+1+round)) {
             many[n].at = at;
             many[n].id = DECLINED;
             n++;
         }
-        runpoints(&c->run, {many, n, RUN_POINTS});
+        runpoints(&c->run, {many, n, POINTS});
         i32 marks = 0;
         for (at = swashm_debugsite(d->module, 0); at >= 0; at = swashm_debugsite(d->module, (iz)at+1)) {
             marks += !!(swashm_debugmark(d->inst, (iz)at, -1) & ((i32)MARK_ADDR|(i32)SWASHM_MARK_BREAK));
@@ -1244,12 +1412,12 @@ static void testraw(Con *c)
             p.id = REAL;
             for (i32 k = m.nfuncimports; k < m.nfuncs; k++) {
                 swashm_DebugFunc f = swashm_debugfunc(d->module, k);
-                b32 is = raws[i].from && fromswashm(f.name)==cstr(raws[i].from);
+                b32 is = raws[i].from && fromswashm(f.name)==strof(raws[i].from);
                 p.at = is ? f.start : p.at;
             }
             runpoints(&c->run, {&p, !!p.at, 1});
             c->way = stale==2 ? WAY_STALE : 0;
-            Str name = cstr(raws[i].call);
+            Str name = strof(raws[i].call);
             runcall(&c->run, swashm_exportindex(d->module, {name.data, name.len}), 0, 0);
             GuestStatus s = settle(c);
             check(s.state==GUEST_STOPPED && d->halt==(p.at ? HALT_BREAK : HALT_IMPORT));
@@ -1272,7 +1440,7 @@ static void testraw(Con *c)
                 s = settle(c);
             }
             check(s.state==GUEST_STOPPED && d->halt==HALT_STEP &&
-                  fromswashm(d->frames[0].frame.name)==cstr(raws[i].want));
+                  fromswashm(d->frames[0].frame.name)==strof(raws[i].want));
         }
     }
     c->way = 0;
@@ -1365,6 +1533,8 @@ static Test tests[] = {
     {"unwind", testunwind},
     {"count",  testcount},
     {"marks",  testmarks},
+    {"lines",  testlines},
+    {"visits", testvisits},
     {"close",  testclose},
     {"dying",  testdying},
     {"long",   testlong},
@@ -1384,14 +1554,10 @@ int main(int argc, char **argv)
     dir  = argv[1];
     work = os_reserve((iz)1<<30);
     if (argc>2 && digit((u8)argv[argc-1][0])) {
-        nwalks = (i32)parseint(cstr(argv[--argc])).val;
+        nwalks = (i32)parseint(strof(argv[--argc])).val;
     }
     for (iz i = 0; i < countof(tests); i++) {
-        b32 want = argc == 2;
-        for (i32 j = 2; j < argc; j++) {
-            want |= !strcmp(argv[j], tests[i].name);
-        }
-        if (want) {
+        if (wanted(argc, argv, tests[i].name)) {
             f64 beg = msnow();
             printf("%s\n", tests[i].name);
             tests[i].fn(&con);

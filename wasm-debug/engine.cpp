@@ -1,4 +1,6 @@
-// engine.cpp: all of the debugger but its window, for the tests too
+// engine.cpp: a guest, its debug info and its stops, for the tests too
+//
+// What is above that, the user's session and the window, isn't here.
 //
 // guest.cpp, which has Swashm's WASI host in it, is a translation unit of
 // its own, and here is only its interface.

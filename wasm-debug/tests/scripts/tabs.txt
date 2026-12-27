@@ -1,0 +1,41 @@
+# Panes as tabs of others
+# command: session-O0.wasm
+wait ready
+# The disassembly among the sources: a stop doesn't cover it as the user is in it
+drag 812 67 680 323
+frames 6
+key F10
+wait paused
+click 40 67
+frames 4
+expect sources session.cpp*
+key Ctrl+F11
+frames 4
+expect sources session.cpp
+click 533 584
+key F10
+wait paused
+expect sources session.cpp
+expect steps instruction
+key Ctrl+F11
+frames 4
+expect sources session.cpp*
+# The console behind another: its field has it come to the front
+drag 980 584 700 700
+frames 6
+key F5
+wait input
+click 533 584
+frames 3
+key Ctrl+`
+type 3
+frames 3
+expect input 3
+key Enter
+wait ready
+expect state Exited with 0
+# And what was copied from it before is gone
+click 533 584
+frames 3
+key Ctrl+C
+reset

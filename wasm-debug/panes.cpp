@@ -1,19 +1,221 @@
 // panes.cpp: the window's panes, from the menus to the status bar
 //
-// Each is drawn from the session as it is, once a frame, and calls it or
-// gui.cpp for what the user does there.
+// Each is drawn from the session as it is, once a frame. What the user does
+// in it goes to act (actions.cpp), or to the session for what only a pane
+// has. A pane's scratch is g->frame, and what it calls is given its own.
 //
 // This is free and unencumbered software released into the public domain.
 
-static b32 iconbutton(Gui *g, char const *icon, char const *tip, u32 color, b32 can = 1)
+static b32 iconbutton(Gui *g, char const *icon, Str tip, u32 color = 0, b32 can = 1)
 {
     ImGui::BeginDisabled(!can);
     ImGui::PushStyleColor(ImGuiCol_Text, color && can ? color : g->pal->text);
     b32 r = ImGui::Button(icon, v2(u(g, 28), u(g, 24)));
     ImGui::PopStyleColor();
     ImGui::EndDisabled();
-    ImGui::SetItemTooltip("%s", tip);
+    tooltip(tip);
     return r;
+}
+
+// A text that shows whole under the mouse if it doesn't fit.
+static void cell(Gui *g, u32 color, Str s)
+{
+    f32 room = ImGui::GetContentRegionAvail().x;
+    textcol(color, s);
+    if (ImGui::GetItemRectSize().x>room && ImGui::BeginItemTooltip()) {
+        ImGui::PushTextWrapPos(u(g, 700));
+        text(s);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
+
+static void menuitem(Gui *g, i32 id)
+{
+    Action a = action(g, id);
+    if (ImGui::MenuItem(a.name, a.key, a.on, a.can)) {
+        act(g, id);
+    }
+}
+
+
+// Menus
+
+static void drawmenus(Gui *g)
+{
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, v2(u(g, 7), u(g, 5)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
+    b32 on = ImGui::BeginMainMenuBar();
+    ImGui::PopStyleVar();
+    if (!on) {
+        ImGui::PopStyleVar();
+        return;
+    }
+    if (ImGui::BeginMenu("File")) {
+        menuitem(g, ACT_OPEN);
+        menuitem(g, ACT_SOURCE);
+        if (ImGui::BeginMenu("Recent", g->s->recent.len>0)) {
+            for (iz i = 0; i < g->s->recent.len; i++) {
+                Arena a = g->frame;
+                if (ImGui::MenuItem(cstr(&a, g->s->recent[i]))) {
+                    sessionchoose(g->s, g->s->recent[i]);
+                    break;
+                }
+            }
+            ImGui::EndMenu();
+        }
+        ImGui::Separator();
+        menuitem(g, ACT_EXIT);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Edit")) {
+        menuitem(g, ACT_COPY);
+        ImGui::Separator();
+        menuitem(g, ACT_FIND);
+        menuitem(g, ACT_FINDNEXT);
+        menuitem(g, ACT_FINDPREV);
+        menuitem(g, ACT_GOTO);
+        ImGui::Separator();
+        menuitem(g, ACT_COMMAND);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("View")) {
+        menuitem(g, ACT_SWITCH);
+        menuitem(g, ACT_SHOWNEXT);
+        menuitem(g, ACT_INPUT);
+        ImGui::Separator();
+        menuitem(g, ACT_FOLLOW);
+        if (ImGui::BeginMenu("Theme")) {
+            menuitem(g, ACT_SYSTEM);
+            menuitem(g, ACT_DARK);
+            menuitem(g, ACT_LIGHT);
+            ImGui::EndMenu();
+        }
+        menuitem(g, ACT_ZOOMIN);
+        menuitem(g, ACT_ZOOMOUT);
+        menuitem(g, ACT_ZOOMRESET);
+        ImGui::Separator();
+        menuitem(g, ACT_LAYOUT);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Debug")) {
+        menuitem(g, ACT_GO);
+        menuitem(g, ACT_BREAK);
+        menuitem(g, ACT_STOP);
+        menuitem(g, ACT_RESTART);
+        ImGui::Separator();
+        menuitem(g, ACT_INTO);
+        menuitem(g, ACT_OVER);
+        menuitem(g, ACT_OUT);
+        menuitem(g, ACT_RUNTO);
+        menuitem(g, ACT_BYINSTR);
+        ImGui::Separator();
+        menuitem(g, ACT_TOGGLE);
+        menuitem(g, ACT_ENABLE);
+        menuitem(g, ACT_CLEAR);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Help")) {
+        menuitem(g, ACT_KEYS);
+        menuitem(g, ACT_ABOUT);
+        ImGui::EndMenu();
+    }
+    ImGui::EndMainMenuBar();
+    ImGui::PopStyleVar();
+}
+
+
+// Bars
+
+static b32 beginbar(char const *name, ImGuiDir dir, f32 height,
+                    ImGuiWindowFlags more = ImGuiWindowFlags_NoNavInputs)
+{
+    more |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNavFocus |
+            ImGuiWindowFlags_NoFocusOnAppearing;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
+    b32 r = ImGui::BeginViewportSideBar(name, ImGui::GetMainViewport(), dir, height, more);
+    ImGui::PopStyleVar();
+    return r;
+}
+
+// A bar has the keyboard only as long as a field in it is edited: after a
+// click elsewhere on it, or Escape in the field, that is the code's again.
+static void endbar(Gui *g)
+{
+    enum : i32 { ENOUGH = 3 };  // frames, as a field takes some to become active
+    if (ImGui::IsWindowFocused() && !ImGui::IsAnyItemActive()) {
+        scheddirty(&g->sched);
+        g->barred++;
+        if (g->barred > ENOUGH) {
+            refocus(g);
+        }
+    } else if (ImGui::IsWindowFocused() || g->barred>ENOUGH) {
+        g->barred = 0;
+    }
+    ImGui::End();
+}
+
+// A field for text, and a check box, with an edge to tell them from what is
+// around them. A field's shows that it has the keyboard.
+static b32 field(Gui *g, char const *id, char const *hint, char *s, iz cap,
+                 ImGuiInputTextFlags flags)
+{
+    b32 has = ImGui::GetActiveID() == ImGui::GetID(id);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, has ? 1.5f*g->scale : g->scale);
+    ImGui::PushStyleColor(ImGuiCol_Border, has ? g->pal->accent : g->pal->edge);
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, 0);
+    flags |= ImGuiInputTextFlags_EnterReturnsTrue;
+    b32 r = ImGui::InputTextWithHint(id, hint, s, (uz)cap, flags);
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar();
+    return r;
+}
+
+static b32 checkbox(Gui *g, char const *label, bool *on)
+{
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, g->scale);
+    ImGui::PushStyleColor(ImGuiCol_Border, g->pal->edge);
+    b32 r = ImGui::Checkbox(label, on);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    return r;
+}
+
+// A click there leaves the keyboard with the code.
+static void toolbutton(Gui *g, i32 id, char const *icon, u32 color, Str more = {})
+{
+    Arena  a = g->frame;
+    Action k = action(g, id);
+    Buf    tip(&a, 128);
+    print(&tip, strof(k.name));
+    print(&tip, " (");
+    print(&tip, strof(k.key));
+    print(&tip, ")");
+    print(&tip, more);
+    if (iconbutton(g, icon, finish(&tip), color, k.can)) {
+        act(g, id);
+        refocus(g);
+    }
+    ImGui::SameLine();
+}
+
+static void toolchoice(Gui *g, char const *label, b32 instr, Str tip)  // of a step's kind
+{
+    b32 on = !g->byinstr == !instr;
+    if (on) {
+        ImGui::PushStyleColor(ImGuiCol_Button, g->pal->btnon);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, g->pal->btnon);
+    }
+    if (ImGui::Button(label, v2(0, u(g, 24)))) {
+        g->byinstr = instr;
+        refocus(g);
+    }
+    if (on) {
+        ImGui::PopStyleColor(2);
+    }
+    tooltip(tip);
+    ImGui::SameLine();
 }
 
 static void toolgap(Gui *g)
@@ -25,450 +227,309 @@ static void toolgap(Gui *g)
     ImGui::SameLine(0, u(g, 13));
 }
 
-static b32 toggle(Gui *g, char const *label, b32 on, char const *tip)
-{
-    if (on) {
-        ImGui::PushStyleColor(ImGuiCol_Button, g->pal->btnon);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, g->pal->btnon);
-    }
-    b32 r = ImGui::Button(label, v2(0, u(g, 24)));
-    if (on) {
-        ImGui::PopStyleColor(2);
-    }
-    ImGui::SetItemTooltip("%s", tip);
-    return r;
-}
-
-struct Can {  // what makes sense now
-    b32 go;
-    b32 pause;
-    b32 stop;
-    b32 step;
-    b32 out;
-    b32 mark;
-};
-
-static Can can(Gui *g)
-{
-    i32 at = sessionstate(g->s);
-    Can r  = {};
-    r.go    = at!=AT_LOADING && at!=AT_RUNNING && at!=AT_ENDING && g->command[0];
-    r.pause = at==AT_RUNNING && !g->s->pausing;
-    r.stop  = at==AT_RUNNING || at==AT_STOPPED;
-    r.step  = r.go;
-    r.out   = at==AT_STOPPED;
-    Spot c  = cursor(g);
-    r.mark  = c.at || c.file>=0;
-    return r;
-}
-
-
-// Menus
-
-static void begintext(Gui *g, i32 popup)  // open one that asks for a text
-{
-    g->popup     = popup;
-    g->wanted[0] = 0;
-}
-
-static void beginfind(Gui *g)
-{
-    g->finding   = g->view;
-    g->findfocus = 1;
-}
-
-static Listing *viewlist(Gui *g)  // the listing that had the focus last, or null
-{
-    return !module(g)         ? 0
-         : g->view==LEAD_DIS  ? &g->dis
-         : g->front           ? &g->front->list : 0;
-}
-
-static void copyselected(Gui *g, Listing *l)
-{
-    if (l && listselecting(l)) {
-        Arena a = g->frame;
-        ImGui::SetClipboardText(cstr(&a, listselected(&a, l)));
-    }
-}
-
-static void docopy(Gui *g)
-{
-    copyselected(g, g->con.focused ? &g->con : viewlist(g));
-}
-
-static void findnext(Gui *g, i32 dir);
-
-static void drawmenus(Gui *g)
+static void drawcommand(Gui *g)  // its field
 {
     Session *s = g->s;
-    Can      c = can(g);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, v2(u(g, 7), u(g, 5)));
-    if (!ImGui::BeginMainMenuBar()) {
-        ImGui::PopStyleVar();
-        return;
+    if (g->cmdfocus) {
+        ImGui::SetKeyboardFocusHere();
+        g->cmdfocus = 0;
     }
-    if (ImGui::BeginMenu("File")) {
-        if (ImGui::MenuItem("Open Module...", "Ctrl+O")) doopen(g);
-        if (ImGui::MenuItem("Open Source...", "Ctrl+P", false, module(g)!=0)) begintext(g, POP_FILES);
-        if (ImGui::BeginMenu("Recent", s->recent.len>0)) {
-            for (iz i = 0; i < s->recent.len; i++) {
-                Arena a = g->frame;
-                if (ImGui::MenuItem(cstr(&a, s->recent[i]))) {
-                    sessionchoose(s, s->recent[i]);
-                    break;
-                }
-            }
-            ImGui::EndMenu();
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    pushmono(g);
+    b32 enter = field(g, "##command", "[OPTION]... FILE.wasm [ARG]... [<FILE]", g->command,
+                      countof(g->command), 0);
+    ImGui::PopFont();
+    g->commandid = ImGui::GetItemID();
+    if (ImGui::IsItemDeactivatedAfterEdit() || enter) {
+        commit(g);
+    }
+    if (enter) {
+        i32 at    = sessionstate(s);
+        b32 other = !s->mod || !equalfold(s->mod->path, s->cmd.path);
+        if (other && (at==AT_READY || at==AT_NOTHING || at==AT_LOADING)) {
+            sessionopen(s);  // while what runs goes on, until the user starts another
         }
-        ImGui::Separator();
-        if (ImGui::MenuItem("Exit", "Alt+F4")) g->quit = 1;
-        ImGui::EndMenu();
+        refocus(g);
     }
-    if (ImGui::BeginMenu("Edit")) {
-        if (ImGui::MenuItem("Copy", "Ctrl+C")) docopy(g);
-        ImGui::Separator();
-        if (ImGui::MenuItem("Find...", "Ctrl+F", false, viewlist(g)!=0)) beginfind(g);
-        if (ImGui::MenuItem("Find Next", "F3", false, g->find[0]!=0)) findnext(g, 1);
-        if (ImGui::MenuItem("Find Previous", "Shift+F3", false, g->find[0]!=0)) findnext(g, -1);
-        if (ImGui::MenuItem("Go to Line or Offset...", "Ctrl+G", false, viewlist(g)!=0)) begintext(g, POP_GOTO);
-        ImGui::Separator();
-        if (ImGui::MenuItem("Edit the Command", "Ctrl+L")) g->cmdfocus = 1;
-        ImGui::EndMenu();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(u(g, 8), u(g, 6)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,   v2(u(g, 8), u(g, 5)));
+    if (ImGui::BeginItemTooltip()) {
+        text("What Go and Restart run, as a command for wasm-run:");
+        pushmono(g);
+        textcol(g->pal->dim, "-d HOST[::GUEST]  mount directory HOST at GUEST, read-write\n"
+                             "-r HOST[::GUEST]  the same, read-only\n"
+                             "-e NAME[=VALUE]   set a variable, or pass the host's NAME\n"
+                             "-E                pass the host's whole environment\n"
+                             "-p N              memory cap in 64 KiB pages, at least 1\n"
+                             "-s N              value stack bytes, at least 8 (1 MiB)\n"
+                             "-R N              store region in MiB\n"
+                             "<FILE             standard input");
+        ImGui::PopFont();
+        text("Without a _start, the first ARG names an export, and the others are its\n"
+             "arguments: numbers, or text, @FILE or [N] zeros, which go in its memory.");
+        ImGui::Spacing();
+        textcol(g->pal->dim, "It runs in");
+        ImGui::SameLine(0, u(g, 6));
+        text(s->cmd.folder);
+        ImGui::EndTooltip();
     }
-    if (ImGui::BeginMenu("View")) {
-        if (ImGui::MenuItem("Other View", "Ctrl+F11", false, c.mark)) doswitch(g);
-        if (ImGui::MenuItem("Standard Input", "Ctrl+`", false, sessiontakes(s))) g->inputfocus = 1;
-        if (ImGui::MenuItem("Views Follow Each Other", 0, g->follow)) g->follow = !g->follow, savesoon(g);
-        if (ImGui::MenuItem("Where It Stopped", "Alt+Num *", false, s->stop.halt!=0)) {
-            sessionframe(s, s->stop.frame);
-        }
-        ImGui::Separator();
-        if (ImGui::BeginMenu("Theme")) {
-            if (ImGui::MenuItem("As Windows Has It", 0, g->theme==THEME_SYSTEM)) dotheme(g, THEME_SYSTEM);
-            if (ImGui::MenuItem("Dark",  0, g->theme==THEME_DARK))  dotheme(g, THEME_DARK);
-            if (ImGui::MenuItem("Light", 0, g->theme==THEME_LIGHT)) dotheme(g, THEME_LIGHT);
-            ImGui::EndMenu();
-        }
-        if (ImGui::MenuItem("Larger",   "Ctrl+="))  dozoom(g, g->zoom+0.1f);
-        if (ImGui::MenuItem("Smaller",  "Ctrl+-"))  dozoom(g, g->zoom-0.1f);
-        if (ImGui::MenuItem("As It Was", "Ctrl+0")) dozoom(g, 1);
-        ImGui::Separator();
-        if (ImGui::MenuItem("Reset the Panes")) g->relayout = 1;
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("Debug")) {
-        if (ImGui::MenuItem(s->stop.halt ? "Continue" : "Go", "F5", false, c.go)) dogo(g, GO_ON);
-        if (ImGui::MenuItem("Break", "F6", false, c.pause)) sessionpause(s);
-        if (ImGui::MenuItem("Stop", "Shift+F5", false, c.stop)) sessionstop(s);
-        if (ImGui::MenuItem("Restart", "Ctrl+Shift+F5", false, g->command[0]!=0)) dorestart(g);
-        ImGui::Separator();
-        if (ImGui::MenuItem("Step Into", "F11", false, c.step))      dogo(g, GO_INTO);
-        if (ImGui::MenuItem("Step Over", "F10", false, c.step))      dogo(g, GO_OVER);
-        if (ImGui::MenuItem("Step Out", "Shift+F11", false, c.out))  dogo(g, GO_OUT);
-        if (ImGui::MenuItem("Run to Cursor", "Ctrl+F10", false, c.step && c.mark)) dorunto(g);
-        if (ImGui::MenuItem("Step by Instruction", 0, g->byinstr)) g->byinstr = !g->byinstr;
-        ImGui::Separator();
-        Break *b = cursorbreak(g);
-        if (ImGui::MenuItem("Toggle Breakpoint", "F9", false, c.mark)) dotoggle(g);
-        if (ImGui::MenuItem(b && b->off ? "Enable Breakpoint" : "Disable Breakpoint", "Ctrl+F9", false, b!=0)) {
-            breakoff(s, b, !b->off);
-        }
-        if (ImGui::MenuItem("Remove All Breakpoints", "Ctrl+Shift+F9", false, s->breaks.len>0)) breaksclear(s);
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("Help")) {
-        if (ImGui::MenuItem("Keys", "F1")) g->popup = POP_KEYS;
-        if (ImGui::MenuItem("About"))      g->popup = POP_ABOUT;
-        ImGui::EndMenu();
-    }
-    ImGui::EndMainMenuBar();
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2);
 }
-
-
-// Bars
-
-static ImGuiWindowFlags const barflags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoNavInputs |
-                                         ImGuiWindowFlags_NoSavedSettings |
-                                         ImGuiWindowFlags_NoScrollWithMouse;
 
 static void drawtoolbar(Gui *g)
 {
     Palette *pal = g->pal;
-    Session *s   = g->s;
-    Can      c   = can(g);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, pal->menubar);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(u(g, 8), u(g, 3)));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, v2(u(g, 2), 0));
-    if (ImGui::BeginViewportSideBar("##toolbar", ImGui::GetMainViewport(), ImGuiDir_Up,
-                                    u(g, 31), barflags)) {
-        if (iconbutton(g, ICON_CONTINUE, s->stop.halt ? "Continue (F5)" : "Go (F5)", pal->green, c.go)) {
-            dogo(g, GO_ON);
-        }
-        ImGui::SameLine();
-        if (iconbutton(g, ICON_PAUSE, "Break (F6)", pal->accent, c.pause)) sessionpause(s);
-        ImGui::SameLine();
-        if (iconbutton(g, ICON_STOP, "Stop (Shift+F5)", pal->red, c.stop)) sessionstop(s);
-        ImGui::SameLine();
-        if (iconbutton(g, ICON_RESTART, "Restart (Ctrl+Shift+F5)\nLoads the module again if you rebuilt it",
-                       pal->green, g->command[0]!=0)) {
-            dorestart(g);
-        }
+    if (beginbar("##toolbar", ImGuiDir_Up, u(g, 31))) {
+        toolbutton(g, ACT_GO,      ICON_CONTINUE, pal->green);
+        toolbutton(g, ACT_BREAK,   ICON_PAUSE,    pal->accent);
+        toolbutton(g, ACT_STOP,    ICON_STOP,     pal->red);
+        toolbutton(g, ACT_RESTART, ICON_RESTART,  pal->green,
+                   "\nLoads the module again if it was rebuilt");
         toolgap(g);
-        if (iconbutton(g, ICON_STEPOVER, "Step over (F10)", pal->accent, c.step)) dogo(g, GO_OVER);
-        ImGui::SameLine();
-        if (iconbutton(g, ICON_STEPINTO, "Step into (F11)", pal->accent, c.step)) dogo(g, GO_INTO);
-        ImGui::SameLine();
-        if (iconbutton(g, ICON_STEPOUT, "Step out (Shift+F11)", pal->accent, c.out)) dogo(g, GO_OUT);
+        toolbutton(g, ACT_OVER, ICON_STEPOVER, pal->accent);
+        toolbutton(g, ACT_INTO, ICON_STEPINTO, pal->accent);
+        toolbutton(g, ACT_OUT,  ICON_STEPOUT,  pal->accent);
         toolgap(g);
-        if (toggle(g, "Line", !g->byinstr, "Step by line, as after a click in a source")) {
-            g->byinstr = 0;
-        }
-        ImGui::SameLine();
-        if (toggle(g, "Instruction", g->byinstr, "Step by instruction, as after a click in Disassembly")) {
-            g->byinstr = 1;
-        }
+        toolchoice(g, "Line",        0, "Step by line. Going to a source selects this");
+        toolchoice(g, "Instruction", 1, "Step by instruction. Going to Disassembly selects this");
         toolgap(g);
-        if (g->cmdfocus) {
-            ImGui::SetKeyboardFocusHere();
-            g->cmdfocus = 0;
-        }
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-        pushmono(g);
-        b32 enter = ImGui::InputTextWithHint("##command", "[OPTION]... FILE.wasm [ARG]... [<FILE]",
-                                             g->command, sizeof(g->command),
-                                             ImGuiInputTextFlags_EnterReturnsTrue);
-        ImGui::PopFont();
-        if (ImGui::IsItemDeactivatedAfterEdit() || enter) {
-            commit(g);
-        }
-        Module *m   = module(g);
-        Str     now = s->cmd.path;
-        if (enter && (!m || !equalfold(m->path, now)) && sessionstate(s)!=AT_STOPPED) {
-            sessionready(s);
-        }
-        if (ImGui::BeginItemTooltip()) {
-            text("What Go and Restart run, as a command for wasm-run:");
-            textcol(pal->dim, "-d DIR[::GUEST]  mount a folder      -r DIR  read-only\n"
-                              "-e NAME[=VALUE]  set a variable      -E      all of them\n"
-                              "-p N  most pages of memory           <FILE   standard input");
-            textcol(pal->dim, "Without a _start, the first ARG names an export, and the others\n"
-                              "are its arguments: numbers, or text, @FILE or [N] zeros in memory.");
-            ImGui::Spacing();
-            textcol(pal->dim, "It runs in");
-            ImGui::SameLine(0, u(g, 6));
-            text(s->folder);
-            ImGui::EndTooltip();
-        }
+        drawcommand(g);
     }
-    ImGui::End();
+    endbar(g);
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();
 }
 
-static void printimport(Buf *b, Module *m, iz i)
+static Str saystop(Session *s, Arena *a)  // why it's paused
 {
-    swashm_Port p = swashm_importinfo(m->dbg.module, i);
-    print(b, fromswashm(p.module));
-    print(b, ".");
-    print(b, fromswashm(p.name));
-}
-
-static Str saystop(Gui *g, Arena *a)  // why it's stopped
-{
-    Session    *s  = g->s;
-    GuestStatus st = sessionguest(s);
     switch (s->stop.halt) {
-    case HALT_BREAK: return s->stop.once ? Str("Stopped") : Str("Stopped at a breakpoint");
-    case HALT_PAUSE: return st.why==STOP_WAIT ? Str("Stopped, as it waited in a call of the system")
-                                              : Str("Stopped, where it was");
-    case HALT_THROW: return "An exception is thrown";
-    case HALT_EXIT:  return "It exits";
-    case HALT_TRAP: {
-        return s->stop.fault.len ? concat(a, "Trap: ", s->stop.fault)
-                                 : Str("An exception is thrown that nothing catches");
-    }
+    case HALT_BREAK: return s->stop.once ? Str("Paused") : Str("Paused at a breakpoint");
+    case HALT_THROW: return "Paused at a throw";
+    case HALT_TRAP:  return concat(a, "It ", s->stop.fault);
+    case HALT_PAUSE: return sessionguest(s).why==STOP_WAIT
+                          ? Str("Paused while waiting in a system call") : Str("Paused");
     case HALT_IMPORT: {
         Buf b(a, 128);
-        print(&b, "It calls ");
-        printimport(&b, module(g), st.import);
-        print(&b, ", which nothing defines");
+        print(&b, "Paused: nothing defines ");
+        printimport(&b, swashm_importinfo(s->mod->dbg.module, sessionguest(s).import));
         return finish(&b);
     }
     }
-    return "Stopped";
+    return "Paused";
 }
 
-static Str saystate(Gui *g, Arena *a)
+static Str saystate(Session *s, Arena *a)
 {
-    Session *s = g->s;
+    i32 waits = sessionguest(s).waits;
     switch (sessionstate(s)) {
     case AT_LOADING: return concat(a, concat(a, "Loading ", basename(s->loader.path)), " ...");
-    case AT_ENDING:  return "Ending it, as it's in a call of the system ...";
-    case AT_STOPPED: return saystop(g, a);
+    case AT_ENDING:  return "Stopping: waiting for a system call to return ...";
+    case AT_STOPPED: return saystop(s, a);
     case AT_READY:   return s->result.len ? s->result : Str("Ready");
     case AT_NOTHING: return "No module";
     }
-    i32 waits = sessionguest(s).waits;
-    return s->pausing          ? Str("Running, until its next instruction")
-         : waits==WAIT_INPUT   ? Str("Running: it waits for input")
-         : waits==WAIT_SLEEP   ? Str("Running: it sleeps") : Str("Running");
+    return s->pausing        ? Str("Pausing at its next instruction")
+         : waits==WAIT_INPUT ? Str("Running: waiting for input")
+         : waits==WAIT_SLEEP ? Str("Running: sleeping") : Str("Running");
 }
 
 static void drawstatus(Gui *g)
 {
-    Palette *pal     = g->pal;
-    Session *s       = g->s;
-    b32      stopped = sessionstate(s) == AT_STOPPED;
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, stopped ? pal->statusstop : pal->status);
-    ImGui::PushStyleColor(ImGuiCol_Text, stopped ? pal->statustext : pal->text);
+    static Str const dot = "  \xc2\xb7  ";
+    Palette *pal  = g->pal;
+    Session *s    = g->s;
+    b32      held = sessionstate(s) == AT_STOPPED;
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, held ? pal->statusstop : pal->status);
+    ImGui::PushStyleColor(ImGuiCol_Text, held ? pal->statustext : pal->text);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(u(g, 10), u(g, 3)));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, v2(u(g, 22), 0));
-    if (ImGui::BeginViewportSideBar("##status", ImGui::GetMainViewport(), ImGuiDir_Down,
-                                    u(g, 22), barflags)) {
-        Arena     a = g->frame;
-        DbgFrame *f = sessionlooks(s);
-        Buf       b(&a, 256);
-        Str       now = saystate(g, &a);
-        print(&b, now);
-        if (f && f->file>=0) {
-            print(&b, "  \xc2\xb7  ");
-            print(&b, basename(module(g)->dbg.src.files[f->file].path));
-            print(&b, ":");
-            print(&b, (i64)f->line);
-        }
-        if (f) {
-            i64 at = module(g)->dbg.frames[f->frame].frame.offset;
-            print(&b, at>0 ? Str("  \xc2\xb7  0x") : Str{});
-            if (at > 0) {
-                printhex(&b, (u64)at, 6);
+    if (beginbar("##status", ImGuiDir_Down, u(g, 22))) {
+        Arena a = g->frame;
+        Buf   b(&a, 256);
+        print(&b, saystate(s, &a));
+        if (held && s->stop.frames.len) {
+            DbgFrame *f = &s->stop.frames[s->stop.first];
+            print(&b, dot);
+            printframe(&b, s, f);
+            if (f->file>=0 && f->at>0) {
+                print(&b, dot);
+                printplace(&b, {}, 0, f->at);
             }
         }
         text(finish(&b));
 
-        Buf r(&a, 128);
-        Module *m = module(g);
-        if (m && m->nolines.len) {
-            print(&r, "No debug info: compile it with -g");
+        Str say = s->mod ? s->mod->nolines : Str{};
+        if (say.len) {
+            Str what = s->mod->dbg.places.len ? Str("No variables: ") : "No source: ";
+            say = concat(&a, what, say);
+            f32 w = ImGui::CalcTextSize(say.cdata, say.cdata+say.len).x;
+            f32 x = ImGui::GetWindowWidth() - w - u(g, 12);
+            if (x > ImGui::GetItemRectSize().x + u(g, 30)) {
+                ImGui::SameLine(x);
+                text(say);
+            }
         }
-        Str  say = finish(&r);
-        f32  w   = ImGui::CalcTextSize(say.cdata, say.cdata+say.len).x;
-        ImGui::SameLine(ImGui::GetWindowWidth() - w - u(g, 12));
-        text(say);
     }
-    ImGui::End();
-    ImGui::PopStyleVar(2);
+    endbar(g);
+    ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
 }
 
 // What the user is to be told, until they do something else.
 static void drawnotice(Gui *g)
 {
-    Session *s = g->s;
-    if (!s->notice.len) {
+    Str s = g->s->notice;
+    if (!s.len) {
         return;
     }
-    Palette *pal  = g->pal;
-    f32      wrap = ImGui::GetMainViewport()->WorkSize.x - u(g, 60);
-    f32      h    = ImGui::CalcTextSize(s->notice.cdata, s->notice.cdata+s->notice.len, 0, wrap).y;
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal->frameactive);
+    f32 wrap = ImGui::GetMainViewport()->WorkSize.x - u(g, 60);
+    f32 h    = ImGui::CalcTextSize(s.cdata, s.cdata+s.len, 0, wrap).y;
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, g->pal->frameactive);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(u(g, 10), u(g, 5)));
-    if (ImGui::BeginViewportSideBar("##notice", ImGui::GetMainViewport(), ImGuiDir_Up,
-                                    h + u(g, 12), barflags)) {
+    if (beginbar("##notice", ImGuiDir_Up, h + u(g, 12))) {
         ImGui::PushTextWrapPos(wrap);
-        text(s->notice);
+        text(s);
         ImGui::PopTextWrapPos();
         ImGui::SameLine(ImGui::GetWindowWidth() - u(g, 38));
         ImGui::SetCursorPosY(u(g, 1));
-        if (iconbutton(g, ICON_CLOSE, "Close", 0)) {
-            s->notice = {};
+        if (iconbutton(g, ICON_CLOSE, "Close")) {
+            g->s->notice = {};
         }
     }
-    ImGui::End();
+    endbar(g);
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
 }
 
-// Ask what an import that nothing defines is to give.
-static void drawanswer(Gui *g)
+// The fields for what an import is to return. 1 if Enter was pressed in one.
+static b32 drawanswers(Gui *g, swashm_Signature sig, i32 n)
 {
-    Session    *s  = g->s;
-    GuestStatus st = sessionguest(s);
-    if (sessionstate(s)!=AT_STOPPED || s->stop.halt!=HALT_IMPORT || st.why!=STOP_IMPORT) {
+    b32 enter = 0;
+    b32 none  = 1;  // no field
+    b32 focus = g->askfocus == 1;
+    if (g->askfocus) {
+        g->askfocus--;
+        scheddirty(&g->sched);
+    }
+    ImGui::PushID((i32)g->asked);  // others than at the last stop, though one is edited
+    for (i32 i = 0; i < n; i++) {
+        swashm_Type t = sig.results[i];
+        if (!isnumber(t)) {
+            continue;  // it's null, or zero
+        }
+        b32 ok = parsenumber(trim(strof(g->answers[i])), t).ok;
+        none = 0;
+        if (focus) {
+            ImGui::SetKeyboardFocusHere();
+            focus = 0;
+        }
+        ImGui::PushID(i);
+        ImGui::SetNextItemWidth(u(g, 90));
+        ImGui::PushStyleColor(ImGuiCol_Text, ok ? g->pal->text : g->pal->red);
+        pushmono(g);
+        b32 now = field(g, "##value", 0, g->answers[i], countof(g->answers[i]),
+                        ImGuiInputTextFlags_AutoSelectAll);
+        enter |= now;
+        if (now && !ok) {
+            ImGui::SetKeyboardFocusHere(-1);  // to correct it
+        }
+        ImGui::PopFont();
+        ImGui::PopStyleColor();
+        tooltip(typenameof(t));
+        ImGui::PopID();
+        ImGui::SameLine();
+    }
+    ImGui::PopID();
+    return enter || (none && ImGui::Shortcut(ImGuiKey_Enter, ImGuiInputFlags_RouteGlobal));
+}
+
+// Text in the code's font, cut to so many pixels, but whole under the mouse.
+static void cuttext(Gui *g, Arena scratch, Str s, f32 room)
+{
+    f32 one  = ImGui::CalcTextSize("0").x;  // of any character
+    iz  most = room>4*one ? (iz)(room/one) : 4;
+    Str is   = s.len>most ? concat(&scratch, utf8head(s, most-3), "...") : s;
+    text(is);
+    if (is.len!=s.len && ImGui::BeginItemTooltip()) {
+        ImGui::PushTextWrapPos(u(g, 700));
+        text(s);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
+
+static void drawanswer(Gui *g)  // to a call of an import that nothing defines
+{
+    Session *s      = g->s;
+    i32      import = sessionasks(s);
+    if (import < 0) {
         return;
     }
-    Palette         *pal = g->pal;
-    Module          *m   = module(g);
-    swashm_Signature sig = swashm_importinfo(m->dbg.module, st.import).type.sig;
-    if (g->answersof != s->stop.n) {
-        g->answersof = s->stop.n;
-        g->always    = 0;
-        for (i32 i = 0; i < countof(g->answers); i++) {
-            setfield(g->answers[i], countof(g->answers[i]), "0");
-        }
-    }
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal->frameactive);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, g->pal->frameactive);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(u(g, 10), u(g, 4)));
-    if (ImGui::BeginViewportSideBar("##answer", ImGui::GetMainViewport(), ImGuiDir_Up,
-                                    u(g, 34), barflags)) {
-        Arena a = g->frame;
-        Buf   b(&a, 256);
-        printimport(&b, m, st.import);
+    if (beginbar("##answer", ImGuiDir_Up, u(g, 34), 0)) {
+        Arena            a    = g->frame;
+        Results          r    = resultsof(s->mod, import, answerof(g, &a));
+        GuestStatus      st   = sessionguest(s);
+        swashm_Port      port = swashm_importinfo(s->mod->dbg.module, import);
+        swashm_Signature sig  = port.type.sig;
+        Buf b(&a, 256);
+        printimport(&b, port);
         print(&b, "(");
-        printvals(&b, st.args, st.nargs, 0);
+        printvals(&b, st.args, st.nargs, 1);
         print(&b, sig.nparams>st.nargs ? Str(", ...)") : Str(")"));
         ImGui::AlignTextToFramePadding();
-        text("It calls");
-        ImGui::SameLine();
         pushmono(g);
-        text(finish(&b));
+        cuttext(g, a, finish(&b), ImGui::GetContentRegionAvail().x/2);
         ImGui::PopFont();
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
-        text(sig.nresults ? Str("which nothing defines. It's to give") : Str("which nothing defines."));
-
-        swashm_Val vals[countof(g->answers)] = {};
-        b32        ok    = 1;
-        b32        enter = 0;
-        i32        n     = sig.nresults<=countof(vals) ? sig.nresults : 0;
-        for (i32 i = 0; i < n; i++) {
-            Number v = parsenumber(strof(g->answers[i]), sig.results[i]);
-            b32 num  = parsenumber("0", sig.results[i]).ok;
-            vals[i]  = numberval(sig.results[i], v.bits);
-            ok      &= v.ok || !num;
-            if (!num) {
-                continue;  // it's null
-            }
-            ImGui::SameLine();
-            ImGui::PushID(i);
-            ImGui::SetNextItemWidth(u(g, 90));
-            if (!v.ok) {
-                ImGui::PushStyleColor(ImGuiCol_Text, pal->red);
-            }
-            pushmono(g);
-            enter |= ImGui::InputText("##value", g->answers[i], sizeof(g->answers[i]),
-                                      ImGuiInputTextFlags_EnterReturnsTrue);
-            ImGui::PopFont();
-            if (!v.ok) {
-                ImGui::PopStyleColor();
-            }
-            ImGui::SetItemTooltip("%s", cstr(&a, typenameof(sig.results[i])));
-            ImGui::PopID();
-        }
+        text("isn't defined. Let it return");
         ImGui::SameLine();
-        ImGui::Checkbox("every time", &g->always);
-        ImGui::SetItemTooltip("Go on at each later call of it, without a stop");
+        b32 enter = drawanswers(g, sig, r.n);
+        checkbox(g, "every time", &g->always);
+        tooltip("At its later calls too, without a stop. The Breakpoints pane lists these");
         ImGui::SameLine();
-        ImGui::BeginDisabled(!ok);
-        if (toggle(g, "Go on", 1, "With this (Enter), while Continue gives zeros") || (enter && ok)) {
-            sessionanswer(s, vals, n, g->always);
+        ImGui::BeginDisabled(!r.ok);
+        ImGui::PushStyleColor(ImGuiCol_Button, g->pal->frame);
+        if (ImGui::Button("Go On", v2(0, u(g, 24))) || enter) {
+            goon(g, s->how);
         }
+        ImGui::PopStyleColor();
         ImGui::EndDisabled();
+        tooltip("Finish the step under way, else continue (Enter)");
     }
-    ImGui::End();
+    endbar(g);
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
+}
+
+
+// The panes' places
+
+// ImGui has the sources in the middle take all that the window gains, or
+// lose all that it loses. This shares it out among the panes instead.
+static void sharespace(Gui *g, ImGuiID dock)
+{
+    ImVec2        now   = ImGui::GetMainViewport()->Size;
+    ImVec2        was   = g->size;
+    ImGuiStorage *nodes = &GImGui->DockContext.Nodes;
+    if (now.x<=0 || now.y<=0) {
+        return;
+    }
+    g->size = now;
+    if (was.x<=0 || (was.x==now.x && was.y==now.y)) {
+        return;
+    }
+    for (i32 i = 0; i < nodes->Data.Size; i++) {
+        ImGuiDockNode *n = (ImGuiDockNode *)nodes->Data[i].val_p;
+        if (n && ImGui::DockNodeGetRootNode(n)->ID==dock) {
+            n->SizeRef.x *= now.x/was.x;
+            n->SizeRef.y *= now.y/was.y;
+        }
+    }
 }
 
 static void drawlayout(Gui *g, ImGuiID dock)  // the panes' first places
@@ -481,97 +542,81 @@ static void drawlayout(Gui *g, ImGuiID dock)  // the panes' first places
     ImGui::DockBuilderAddNode(dock, ImGuiDockNodeFlags_DockSpace);
     ImGui::DockBuilderSetNodeSize(dock, ImGui::GetMainViewport()->WorkSize);
     ImGuiID top, low, src, dis, vars, rest, stack, con;
-    ImGui::DockBuilderSplitNode(dock, ImGuiDir_Down, 0.34f, &low, &top);
-    ImGui::DockBuilderSplitNode(top, ImGuiDir_Right, 0.44f, &dis, &src);
-    ImGui::DockBuilderSplitNode(low, ImGuiDir_Left, 0.36f, &vars, &rest);
-    ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.48f, &con, &stack);
+    ImGui::DockBuilderSplitNode(dock, ImGuiDir_Down,  0.34f, &low,  &top);
+    ImGui::DockBuilderSplitNode(top,  ImGuiDir_Right, 0.44f, &dis,  &src);
+    ImGui::DockBuilderSplitNode(low,  ImGuiDir_Left,  0.36f, &vars, &rest);
+    ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.48f, &con,  &stack);
+    ImGui::DockBuilderDockWindow("Disassembly", dis);
+    ImGui::DockBuilderDockWindow("Locals",      vars);
+    ImGui::DockBuilderDockWindow("Call Stack",  stack);
+    ImGui::DockBuilderDockWindow("Breakpoints", stack);
+    ImGui::DockBuilderDockWindow("Console",     con);
+    ImGui::DockBuilderFinish(dock);
     for (iz i = 0; i < g->views.len; i++) {
         g->views[i]->docked = 0;
     }
-    ImGui::DockBuilderDockWindow("Disassembly", dis);
-    ImGui::DockBuilderDockWindow("Locals", vars);
-    ImGui::DockBuilderDockWindow("Call Stack", stack);
-    ImGui::DockBuilderDockWindow("Breakpoints", stack);
-    ImGui::DockBuilderDockWindow("Console", con);
-    ImGui::DockBuilderFinish(dock);
     savesoon(g);
 }
 
 
 // Code
 
-// The user moved a view's cursor: the other view follows.
-static void lead(Gui *g, View *v)
-{
-    if (v) {
-        g->byinstr = 0;
-        leadsource(g, v->file, (i32)v->list.cur+1);
-    } else {
-        g->byinstr = 1;
-        leaddis(g, module(g)->rows[g->dis.cur].at);
-    }
-}
-
-static void findnext(Gui *g, i32 dir)
-{
-    Listing *l   = viewlist(g);
-    Str      pat = strof(g->find);
-    if (l && pat.len) {
-        i64 row = listfind(l, g->frame, pat, l->cur, dir);
-        if (row >= 0) {
-            listgoto(l, row, 0);
-            listreveal(l, row, REVEAL_EDGE);
-            lead(g, l==&g->dis ? 0 : g->front);
-        }
-    }
-}
-
-static void findbar(Gui *g, Listing *l, b32 on)  // a row above a view's
+static void findbar(Gui *g, Arena scratch, Listing *l, b32 on)  // a row above a view's
 {
     if (!on) {
         l->find = {};
         return;
     }
     l->find = strof(g->find);
-    ImGui::SetCursorPos(v2(ImGui::GetCursorPosX() + u(g, 6), ImGui::GetCursorPosY() + u(g, 4)));
+    ImVec2 at = ImGui::GetCursorPos();
+    ImGui::SetCursorPos(v2(at.x + u(g, 6), at.y + u(g, 4)));
     if (g->findfocus) {
         ImGui::SetKeyboardFocusHere();
         g->findfocus = 0;
     }
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - u(g, 112));
-    if (ImGui::InputTextWithHint("##pat", "Find", g->find, sizeof(g->find),
-                                 ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_AutoSelectAll)) {
-        findnext(g, ImGui::GetIO().KeyShift ? -1 : 1);
+    ImGuiInputTextFlags flags = ImGuiInputTextFlags_AutoSelectAll;
+    char *was = cstr(&scratch, strof(g->find));
+    ImGui::PushStyleColor(ImGuiCol_Text, g->nomatch ? g->pal->red : g->pal->text);
+    b32 enter = field(g, "##pat", "Find", g->find, countof(g->find), flags);
+    ImGui::PopStyleColor();
+    g->nomatch &= !ImGui::IsItemEdited();
+    if (enter) {
+        findnext(g, scratch, ImGui::GetIO().KeyShift ? -1 : +1);
         ImGui::SetKeyboardFocusHere(-1);
     }
     b32 esc = ImGui::IsItemDeactivated() && ImGui::IsKeyPressed(ImGuiKey_Escape);
+    if (esc) {
+        setfield(g->find, countof(g->find), strof(was));  // as typed, for F3
+    }
     ImGui::SameLine(0, u(g, 2));
-    if (iconbutton(g, ICON_UP, "Previous (Shift+F3)", 0)) findnext(g, -1);
+    if (iconbutton(g, ICON_UP, "Previous (Shift+F3)")) {
+        findnext(g, scratch, -1);
+    }
     ImGui::SameLine(0, u(g, 2));
-    if (iconbutton(g, ICON_DOWN, "Next (F3)", 0)) findnext(g, 1);
+    if (iconbutton(g, ICON_DOWN, "Next (F3)")) {
+        findnext(g, scratch, +1);
+    }
     ImGui::SameLine(0, u(g, 2));
-    if (iconbutton(g, ICON_CLOSE, "Close (Esc)", 0) || esc) {
+    if (iconbutton(g, ICON_CLOSE, "Close (Esc)") || esc) {
         g->finding = 0;
+        refocus(g);
     }
 }
 
-static void rowmenu(Gui *g, Listing *l, b32 dis)
+static void rowmenu(Gui *g, Listing *l)
 {
     if (l->menu) {
         ImGui::OpenPopup("##rowmenu");
     }
     if (ImGui::BeginPopup("##rowmenu")) {
-        Can    c = can(g);
-        Break *b = cursorbreak(g);
-        if (ImGui::MenuItem(dis ? "Go to Source" : "Go to Disassembly", "Ctrl+F11", false, c.mark)) doswitch(g);
+        menuitem(g, ACT_SWITCH);
         ImGui::Separator();
-        if (ImGui::MenuItem("Toggle Breakpoint", "F9", false, c.mark)) dotoggle(g);
-        if (b && ImGui::MenuItem(b->off ? "Enable Breakpoint" : "Disable Breakpoint", "Ctrl+F9")) {
-            breakoff(g->s, b, !b->off);
-        }
-        if (ImGui::MenuItem("Run to Cursor", "Ctrl+F10", false, c.step && c.mark)) dorunto(g);
+        menuitem(g, ACT_TOGGLE);
+        menuitem(g, ACT_ENABLE);
+        menuitem(g, ACT_RUNTO);
         ImGui::Separator();
-        if (ImGui::MenuItem("Copy", "Ctrl+C", false, listselecting(l))) docopy(g);
+        menuitem(g, ACT_COPY);
         ImGui::EndPopup();
     }
 }
@@ -608,75 +653,97 @@ static Slice<ListMark> disruler(Gui *g, Arena *a)
     for (iz i = 0; g->lead!=LEAD_DIS && i<g->links.len; i++) {
         r = push(a, r, ListMark{coderow(m, g->links[i].lo), g->pal->accent});
     }
-    if (s->stop.halt && s->stop.frames.len) {
-        i64 at = m->dbg.frames[s->stop.frames[0].frame].frame.offset;
+    iz k = 0;
+    for (; k<s->stop.frames.len && s->stop.frames[k].at<=0; k++) {}  // the host's
+    if (s->stop.halt && k<s->stop.frames.len) {
+        i64 at = s->stop.frames[k].at;
         r = push(a, r, ListMark{coderow(m, at), g->pal->amber});
     }
     return r;
 }
 
-// The path whose last name is under the mouse: of a->b[i].c, a->b if it's
-// b. Null if it's no name.
+// Where the bracket is whose other one is the last before an offset, or -1.
+static iz bracketof(Str s, iz end)
+{
+    i32 depth = 0;
+    for (iz i = end-1; i >= 0; i--) {
+        depth += cpin(")]}", s[i]) ? 1 : cpin("([{", s[i]) ? -1 : 0;
+        if (!depth) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// The path whose last name is under the mouse: of a->b[i].c, a->b if it's b,
+// and of (*p)->b all that. Null if it's no name, or that of a member of what
+// has none, as of what a call returns.
 static Str hoverpath(Str s, i32 off)
 {
-    i32 beg = off;
-    i32 end = off;
     if (off<0 || off>=s.len || !hlidchar(s[off])) {
         return {};
     }
-    listword(s, &beg, &end);
+    ListWord w   = listword(s, off);
+    iz       beg = w.beg;
     if (!hlidstart(s[beg])) {
         return {};  // a number
     }
-    for (iz i = beg;;) {
-        iz k = i;
-        if (k>=2 && s[k-1]==':' && s[k-2]==':') {
-            k -= 2;
-        } else if (k>=2 && s[k-1]=='>' && s[k-2]=='-') {
-            k -= 2;
-        } else if (k>=1 && s[k-1]=='.') {
-            k -= 1;
-        } else {
+    for (;;) {
+        iz  k    = beg;
+        b32 name = k>=2 && s[k-1]==':' && s[k-2]==':';
+        b32 to   = k>=2 && s[k-1]=='>' && s[k-2]=='-';
+        b32 dot  = k>=1 && s[k-1]=='.';
+        if (!name && !to && !dot) {
             break;
         }
-        for (; k && s[k-1]==']';) {  // past its indexes
-            i32 depth = 0;
-            iz  j     = k;
-            do {
-                j--;
-                depth += s[j]==']' ? 1 : s[j]=='[' ? -1 : 0;
-            } while (j && depth);
-            if (depth) {
-                return span(s.data+beg, s.data+end);
+        k -= dot ? 1 : 2;
+        while (k && s[k-1]==']') {  // past its indexes
+            k = bracketof(s, k);
+            if (k < 0) {
+                return {};
             }
-            k = j;
+        }
+        if (k && s[k-1]==')') {
+            beg = bracketof(s, k);
+            b32 call = beg>0 && (hlidchar(s[beg-1]) || cpin(")]", s[beg-1]));
+            return beg<0 || call ? Str{} : span(s.data+beg, s.data+w.end);
         }
         iz n = k;
         for (; n && hlidchar(s[n-1]); n--) {}
-        if (n==k || !hlidstart(s[n])) {
-            break;
+        if ((n==k || !hlidstart(s[n])) && !name) {
+            return {};
+        } else if (n==k || !hlidstart(s[n])) {
+            break;  // ::x
         }
-        i   = n;
-        beg = (i32)n;
+        beg = n;
     }
-    return span(s.data+beg, s.data+end);
+    return span(s.data+beg, s.data+w.end);
 }
 
-static void hovervalue(Gui *g, Listing *l)  // of the name under the mouse
+static void hovervalue(Gui *g, Arena scratch, Listing *l)  // of the name under the mouse
 {
+    enum : i64 { REST_US = 150000 };  // before it shows, once the mouse rests at all
     Session *s  = g->s;
     Hover   *h  = &g->hover;
     ImVec2   by = ImGui::GetIO().MouseDelta;
     h->moved = (h->seen==s->stop.n && h->moved) || by.x!=0 || by.y!=0;
     h->seen  = s->stop.n;
     if (!l->hover || l->hoveroff<0 || !h->moved || sessionstate(s)!=AT_STOPPED ||
-            !ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows|ImGuiHoveredFlags_Stationary)) {
+            !ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows |
+                                    ImGuiHoveredFlags_Stationary)) {
         return;
     }
-    Arena  a    = g->frame;
-    Str    row  = l->row(l->ctx, &a, l->hover-1).text;
-    Str    path = hoverpath(row, l->hoveroff);
+    Str row  = l->row(l->ctx, &scratch, l->hover-1).text;
+    Str path = hoverpath(row, l->hoveroff);
     if (!path.len) {
+        h->name = {};
+        return;
+    } else if (h->name != path) {
+        h->name  = path;  // the row's text stays, as long as this is only compared
+        h->since = g->sched.now;
+    }
+    if (g->sched.now < h->since+REST_US) {
+        schedat(&g->sched, h->since+REST_US, DUE_HOVER);
         return;
     }
     if (h->stop!=s->stop.n || h->frame!=s->stop.frame || h->path!=path) {
@@ -694,7 +761,7 @@ static void hovervalue(Gui *g, Listing *l)  // of the name under the mouse
         ImGui::SameLine(0, 0);
         text(" = ");
         ImGui::SameLine(0, 0);
-        textcol(r->why.len ? g->pal->dim : g->pal->hl[HL_NUMBER], r->why.len ? r->why : r->value);
+        textcol(r->why.len ? g->pal->dim : g->pal->hl[HL_NUMBER], rowvalue(r));
         textcol(g->pal->dim, r->type);
         ImGui::PopFont();
         ImGui::PopTextWrapPos();
@@ -702,49 +769,84 @@ static void hovervalue(Gui *g, Listing *l)  // of the name under the mouse
     }
 }
 
-// Bring a source to the front. It takes the focus only from another source:
-// a step from the disassembly leaves the focus there. (A dock node also
-// selects the tab of the window with the focus, over this.)
-static void showtab(Gui *g, char const *title)
+// Bring a source to the front, by its next frame if its window is new. The
+// keyboard comes along if it's to, or if another source has it, but otherwise
+// stays: with the disassembly, say, as the user steps there. (A dock node
+// would also select the tab of the window with the focus, over this.)
+static void showtab(Gui *g, View *v, char const *title)
 {
-    ImGuiWindow *w = ImGui::FindWindowByName(title);
-    if (g->view==LEAD_SRC && !g->con.focused && !ImGui::GetIO().WantTextInput) {
+    b32 focus = v->focus;
+    for (iz i = 0; i < g->views.len; i++) {
+        focus |= g->views[i]->list.focused;
+    }
+    if (focus) {
         ImGui::SetNextWindowFocus();
     }
-    if (w && w->DockNode && w->DockNode->TabBar) {
+    ImGuiWindow *w = ImGui::FindWindowByName(title);
+    b32 there = w && w->WasActive && w->DockNode && w->DockNode->TabBar;
+    if (there) {
         w->DockNode->TabBar->NextSelectedTabId = w->TabId;
     }
+    v->front = !there;
+    v->focus = 0;
+}
+
+static void closesource(Gui *g, View *v)
+{
+    b32 any = 0;
+    v->open = v->docked = v->list.focused = 0;
+    g->front = g->front==v ? 0 : g->front;
+    for (iz i = 0; i < g->views.len; i++) {
+        any |= g->views[i]->open;
+    }
+    if (!any) {
+        focusview(g, 0);
+    }
+}
+
+// The name of a source's tab: its file's, after its folder's if there is
+// another with that.
+static Str tabname(Gui *g, Arena *a, View *v)
+{
+    Str name = basename(v->path);
+    for (iz i = 0; i < g->views.len; i++) {
+        View *w = g->views[i];
+        if (w!=v && w->open && equalfold(basename(w->path), name)) {
+            return join(a, basename(parentof(v->path)), name);
+        }
+    }
+    return name;
 }
 
 static void drawsource(Gui *g, iz i, ImGuiDockNode *mid)
 {
     View *v = g->views[i];
-    if (!v->open || v->file<0) {
-        v->docked = v->open = 0;
-        g->front  = g->front==v ? 0 : g->front;
+    if (!v->open) {
+        return;
+    } else if (v->file < 0) {
+        closesource(g, v);
         return;
     }
     if (!v->docked && mid) {
         ImGui::SetNextWindowDockID(mid->ID, ImGuiCond_Always);
         v->docked = 1;
     }
-    Arena   a = g->frame;
-    Source *s = sourceof(g, v->file);
+    Arena   a    = g->frame;
+    Source *s    = sourceof(g, a, v->file);
+    Str     name = tabname(g, &a, v);
     Buf     b(&a, 64);
-    print(&b, basename(v->path));
+    print(&b, name);
     print(&b, s->newer ? Str(" (newer)") : Str{});
-    print(&b, "###src");
-    print(&b, (i64)i);
+    printsrcid(&b, v);
     char *title = cstr(&a, finish(&b));
-    bool  open  = 1;
     if (v->front) {
-        v->front = 0;
-        g->front = v;
-        showtab(g, title);
+        showtab(g, v, title);
     }
+    bool open = 1;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(0, 0));
-    b32 on = ImGui::Begin(title, &open, ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoScrollbar|
-                          ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoSavedSettings);
+    b32 on = ImGui::Begin(title, &open, ImGuiWindowFlags_NoCollapse |
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoFocusOnAppearing |
+                          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNavInputs);
     ImGui::PopStyleVar();
     if (ImGui::BeginItemTooltip()) {
         text(s->path);
@@ -753,67 +855,79 @@ static void drawsource(Gui *g, iz i, ImGuiDockNode *mid)
         }
         ImGui::EndTooltip();
     }
+    Listing *l = &v->list;
+    l->focused = 0;
     if (on) {
-        Listing *l = &v->list;
-        l->nrows  = sourcelines(s);
+        if (!g->front) {  // the one before was closed
+            g->front = v;
+            v->front = v->focus = g->view == LEAD_SRC;
+        }
+        listrows(l, sourcelines(s));
         l->labelw = 4;
         for (i64 n = l->nrows; n >= 10000; n /= 10) {
             l->labelw++;
         }
         l->ruler = srcruler(g, &a, v->file);
-        if (l->cur >= l->nrows) {
-            listgoto(l, 0, 0);
-        }
-        findbar(g, l, g->finding==LEAD_SRC && g->front==v);
+        findbar(g, a, l, g->finding==LEAD_SRC && g->front==v);
         pushmono(g);
         i64 was = l->cur;
-        drawlisting(g->pal, a, l, "##rows", g->scale);
+        drawlisting(g->pal, a, l, g->scale);
         ImGui::PopFont();
-        hovervalue(g, l);
+        hovervalue(g, a, l);
         if (l->focused) {
             g->front = v;
-            g->view  = LEAD_SRC;
+            g->last  = l;
+            enterview(g, LEAD_SRC);
         }
         if (l->toggle) {
-            breaktoggle(g->s, v->file, (i32)l->toggle);
+            breaktoggle(g->s, {v->file, (i32)l->toggle, 0});
         }
         if (l->moved && (l->cur!=was || g->lead!=LEAD_SRC)) {
-            lead(g, v);
+            lead(g, a, v);
         }
-        rowmenu(g, l, 0);
+        rowmenu(g, l);
     }
     ImGui::End();
     if (!open) {
-        v->open = 0;
-        g->front = g->front==v ? 0 : g->front;
+        closesource(g, v);
     }
 }
 
 static void drawdisasm(Gui *g)
 {
+    if (g->disfocus) {
+        g->disfocus = 0;
+        ImGui::SetNextWindowFocus();
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(0, 0));
-    b32 on = ImGui::Begin("Disassembly", 0, ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoScrollbar);
+    b32 on = ImGui::Begin("Disassembly", 0, ImGuiWindowFlags_NoCollapse |
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoNavInputs);
     ImGui::PopStyleVar();
-    Module *m = module(g);
+    Module  *m = module(g);
+    Listing *l = &g->dis;
+    l->focused = 0;
     if (on && m) {
-        Arena    a = g->frame;
-        Listing *l = &g->dis;
-        l->nrows  = m->rows.len;
-        l->labelw = hexdigits((u64)m->dbg.wasm.len)>6 ? hexdigits((u64)m->dbg.wasm.len) : 6;
+        Arena a      = g->frame;
+        i32   digits = hexdigits((u64)m->dbg.wasm.len);
+        listrows(l, m->rows.len);
+        l->labelw = digits>6 ? digits : 6;
         l->ruler  = disruler(g, &a);
-        findbar(g, l, g->finding==LEAD_DIS);
+        findbar(g, a, l, g->finding==LEAD_DIS);
         pushmono(g);
         i64 was = l->cur;
-        drawlisting(g->pal, a, l, "##rows", g->scale);
+        drawlisting(g->pal, a, l, g->scale);
         ImGui::PopFont();
-        g->view = l->focused ? (i32)LEAD_DIS : g->view;
+        if (l->focused) {
+            g->last = l;
+            enterview(g, LEAD_DIS);
+        }
         if (l->toggle && m->rows[l->toggle-1].kind==CODE_INSN) {
-            breaktoggleat(g->s, m->rows[l->toggle-1].at);
+            breaktoggle(g->s, {-1, 0, m->rows[l->toggle-1].at});
         }
         if (l->moved && (l->cur!=was || g->lead!=LEAD_DIS)) {
-            lead(g, 0);
+            lead(g, a, 0);
         }
-        rowmenu(g, l, 1);
+        rowmenu(g, l);
     }
     ImGui::End();
 }
@@ -821,66 +935,143 @@ static void drawdisasm(Gui *g)
 
 // Lists
 
-static ImGuiTableFlags const tableflags = ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable |
-                                          ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY;
+static ImGuiTableFlags const tableflags = ImGuiTableFlags_SizingStretchProp |
+                                          ImGuiTableFlags_Resizable |
+                                          ImGuiTableFlags_BordersInnerV |
+                                          ImGuiTableFlags_ScrollY;
 
-// A cell's text, which shows whole under the mouse if it doesn't fit.
-static void cell(Gui *g, u32 color, Str s)
+// The context menu of a table's row, which has another font and color.
+static b32 beginrowmenu(Gui *g)
+{
+    if (!ImGui::BeginPopupContextItem("##menu")) {
+        return 0;
+    }
+    ImGui::PushFont(ImGui::GetDefaultFont(), UI_SIZE);
+    ImGui::PushStyleColor(ImGuiCol_Text, g->pal->text);
+    return 1;
+}
+
+static void endrowmenu()
+{
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::EndPopup();
+}
+
+static void drawmore(Gui *g, DwRow *r)  // the row for those that aren't shown
+{
+    Session *s    = g->s;
+    iz       most = 0;
+    for (iz i = 0; i < s->open.len; i++) {
+        most = s->open[i].path==r->path ? s->open[i].most : most;
+    }
+    if (!r->path.data) {
+        textcol(g->pal->dim, "More than fits here");
+    } else {
+        f32 in = ImGui::GetTreeNodeToLabelSpacing();  // as the rows that it goes on
+        ImGui::Indent(in);
+        if (ImGui::SmallButton("More...")) {
+            sessionexpand(s, r->path, most + 4*DW_LEVEL);
+        }
+        ImGui::Unindent(in);
+    }
+}
+
+static void emptytext(Gui *g, Str s)  // what a pane is for, that has nothing yet
+{
+    ImGui::PushTextWrapPos(0);
+    textcol(g->pal->dim, s);
+    ImGui::PopTextWrapPos();
+}
+
+// A row of a list to select. If it's cut, it shows whole under the mouse.
+static b32 rowitem(Gui *g, char *name, b32 on, ImGuiSelectableFlags flags)
 {
     f32 room = ImGui::GetContentRegionAvail().x;
-    textcol(color, s);
-    if (ImGui::GetItemRectSize().x>room && ImGui::BeginItemTooltip()) {
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, on ? g->pal->rowpress : g->pal->rowhover);
+    b32 r = ImGui::Selectable(name, on, flags|ImGuiSelectableFlags_SpanAllColumns);
+    ImGui::PopStyleColor();
+    f32 wide = ImGui::CalcTextSize(name, 0, 1).x;
+    f32 x    = ImGui::GetIO().MousePos.x - ImGui::GetCursorScreenPos().x;
+    if (wide>room && x<room && ImGui::BeginItemTooltip()) {
         ImGui::PushTextWrapPos(u(g, 700));
-        text(s);
+        ImGui::TextUnformatted(name, ImGui::FindRenderedTextEnd(name));
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
+    }
+    return r;
+}
+
+static void copystr(Gui *g, Str s)
+{
+    Arena a = g->frame;
+    ImGui::SetClipboardText(cstr(&a, s));
+}
+
+static b32 copies()  // the pane at hand is to, by the key
+{
+    return ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_C, ImGuiInputFlags_RouteFocused);
+}
+
+static void drawname(Gui *g, DwRow *r)  // with an arrow, if there is something within
+{
+    Arena              a = g->frame;
+    ImGuiTreeNodeFlags f = ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_FramePadding |
+                           ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    f |= r->kids ? ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick
+                 : ImGuiTreeNodeFlags_Leaf;
+    ImGui::SetNextItemOpen(r->open);
+    b32 open = ImGui::TreeNodeEx("##row", f, "%s", cstr(&a, r->name));
+    if (r->kids && open!=!!r->open) {
+        sessionexpand(g->s, r->path, open ? (iz)DW_LEVEL : 0);
+    }
+    if (beginrowmenu(g)) {
+        if (ImGui::MenuItem("Copy Value", "Ctrl+C")) {
+            copystr(g, rowvalue(r));
+        }
+        if (ImGui::MenuItem("Copy Name")) {
+            copystr(g, r->path.data ? r->path : r->name);
+        }
+        endrowmenu();
     }
 }
 
 static void drawvar(Gui *g, VarRows *v, iz i)
 {
     Palette *pal = g->pal;
-    Arena    a   = g->frame;
     DwRow   *r   = &v->rows[i];
+    f32      in  = (f32)r->depth*u(g, 16) + 1;
     ImGui::PushID((i32)i);
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
-    ImGuiTreeNodeFlags nf = ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_NoTreePushOnOpen |
-        ImGuiTreeNodeFlags_FramePadding |
-        (r->kids ? ImGuiTreeNodeFlags_OpenOnArrow|ImGuiTreeNodeFlags_OpenOnDoubleClick
-                 : ImGuiTreeNodeFlags_Leaf);
-    f32 in = (f32)r->depth*u(g, 16) + 1;
     ImGui::Indent(in);
     if (r->more) {
-        ImGui::BeginDisabled(!r->path.data);
-        if (ImGui::SmallButton(r->path.data ? "More..." : "There is more than fits here")) {
-            iz most = 0;
-            for (iz k = 0; k < g->s->open.len; k++) {
-                most = g->s->open[k].path==r->path ? g->s->open[k].most : most;
-            }
-            sessionexpand(g->s, r->path, most + 4*DW_LEVEL);
-        }
-        ImGui::EndDisabled();
-        ImGui::Unindent(in);
-        ImGui::PopID();
-        return;
-    }
-    ImGui::SetNextItemOpen(r->open);
-    b32 open = ImGui::TreeNodeEx("##row", nf, "%s", cstr(&a, r->name));
-    if (r->kids && open!=!!r->open) {
-        sessionexpand(g->s, r->path, open ? (iz)DW_LEVEL : 0);
-    }
-    if (ImGui::BeginPopupContextItem("##menu")) {
-        if (ImGui::MenuItem("Copy Value")) ImGui::SetClipboardText(cstr(&a, r->value));
-        if (ImGui::MenuItem("Copy Name"))  ImGui::SetClipboardText(cstr(&a, r->path.data ? r->path : r->name));
-        ImGui::EndPopup();
+        drawmore(g, r);
+    } else {
+        drawname(g, r);
+        g->varsel = ImGui::IsItemFocused() ? (i32)i+1 : g->varsel;
     }
     ImGui::Unindent(in);
-    ImGui::TableNextColumn();
-    cell(g, r->why.len ? pal->dim : v->changed[i] ? pal->changed : pal->text, r->why.len ? r->why : r->value);
-    ImGui::TableNextColumn();
-    cell(g, pal->dim, r->type);
+    if (!r->more) {
+        ImGui::TableNextColumn();
+        cell(g, r->why.len ? pal->dim : v->changed[i] ? pal->changed : pal->text, rowvalue(r));
+        ImGui::TableNextColumn();
+        cell(g, pal->dim, r->type);
+    }
     ImGui::PopID();
+}
+
+// Whether what is left of the last stop has to look like it: not at once as
+// the program goes on, so that a step changes no more than it has to.
+static b32 outdated(Gui *g)
+{
+    enum : i64 { SOON_US = 250000 };
+    i64 when = g->s->stop.since + SOON_US;
+    b32 runs = sessionstate(g->s) == AT_RUNNING;
+    if (runs && g->sched.now<when) {
+        schedat(&g->sched, when, DUE_APP);
+    }
+    return runs && g->sched.now>=when;
 }
 
 static void drawlocals(Gui *g)
@@ -889,12 +1080,12 @@ static void drawlocals(Gui *g)
         ImGui::End();
         return;
     }
-    VarRows  *v = sessionvars(g->s);
-    DbgFrame *f = sessionlooks(g->s);
-    if (!f) {
-        textcol(g->pal->dim, "The variables, once it's stopped");
+    VarRows *v = sessionvars(g->s);
+    ImGui::BeginDisabled(outdated(g));
+    if (!sessionshows(g->s) || v->stop!=g->s->stop.n) {
+        emptytext(g, "Local variables show here while the program is paused");
     } else if (!v->rows.len) {
-        textcol(g->pal->dim, f->call<0 && !f->name.len ? Str("No variables") : Str("No variables here"));
+        textcol(g->pal->dim, "No variables");
     } else if (ImGui::BeginTable("##vars", 3, tableflags|ImGuiTableFlags_RowBg)) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Name",  0, 0.32f);
@@ -913,8 +1104,65 @@ static void drawlocals(Gui *g)
         ImGui::PopFont();
         ImGui::PopStyleVar();
         ImGui::EndTable();
+        if (copies() && g->varsel && g->varsel<=v->rows.len) {
+            copystr(g, rowvalue(&v->rows[g->varsel-1]));
+        }
     }
+    ImGui::EndDisabled();
     ImGui::End();
+}
+
+static void copystack(Gui *g)  // a line for each frame
+{
+    Arena a = g->frame;
+    Stop *s = &g->s->stop;
+    Buf   b(&a, 1<<12);
+    for (iz i = 0; i < s->frames.len; i++) {
+        print(&b, s->names[i]);
+        print(&b, "  ");
+        printframe(&b, g->s, &s->frames[i]);
+        print(&b, "\n");
+    }
+    ImGui::SetClipboardText(cstr(&a, finish(&b)));
+}
+
+static void drawframe(Gui *g, i32 i, b32 old)
+{
+    Arena     a = g->frame;
+    Stop     *s = &g->s->stop;
+    DbgFrame *f = &s->frames[i];
+    ImGui::PushID(i);
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    if (!old && (!i || i==s->frame)) {
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        f32    h = ImGui::GetTextLineHeight();
+        listmarks(g->pal, ImGui::GetWindowDrawList(), p.x+h/2-1, p.y+h/2, h, g->scale,
+                  i ? (u32)MARK_CALLER : (u32)MARK_STOP, 0);
+    }
+    ImGui::TableNextColumn();
+    ImGui::PushStyleColor(ImGuiCol_Text, f->own ? g->pal->text : g->pal->dim);
+    Str name = concat(&a, s->names[i], "##f");
+    if (rowitem(g, cstr(&a, name), i==s->frame, 0)) {
+        sessionlook(g->s, i);
+    }
+    if (i==s->frame && (g->stackat!=s->n || g->stackframe!=i)) {
+        g->stackat    = s->n;
+        g->stackframe = i;
+        ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
+    }
+    if (beginrowmenu(g)) {
+        if (ImGui::MenuItem("Copy Call Stack", "Ctrl+C")) {
+            copystack(g);
+        }
+        endrowmenu();
+    }
+    ImGui::TableNextColumn();
+    Buf at(&a, 128);
+    printframe(&at, g->s, f);
+    text(finish(&at));
+    ImGui::PopStyleColor();
+    ImGui::PopID();
 }
 
 static void drawstack(Gui *g)
@@ -924,138 +1172,175 @@ static void drawstack(Gui *g)
         ImGui::End();
         return;
     }
-    if (!s->halt) {
-        textcol(g->pal->dim, "The functions that it's in, once it's stopped");
+    b32 old = outdated(g);
+    ImGui::BeginDisabled(old);
+    if (!sessionshows(g->s)) {
+        emptytext(g, "The call stack shows here while the program is paused");
     } else if (ImGui::BeginTable("##stack", 3, tableflags)) {
+        i32 fixed = ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize;
         ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("##at", ImGuiTableColumnFlags_WidthFixed|ImGuiTableColumnFlags_NoResize, u(g, 16));
+        ImGui::TableSetupColumn("##at",     fixed, u(g, 16));
         ImGui::TableSetupColumn("Function", 0, 0.62f);
-        ImGui::TableSetupColumn("Place", 0, 0.38f);
+        ImGui::TableSetupColumn("Location", 0, 0.38f);
         ImGui::TableHeadersRow();
         pushmono(g);
         ImGuiListClipper clip;
         clip.Begin((i32)s->frames.len);
+        clip.IncludeItemByIndex((i32)s->frame);
         while (clip.Step()) {
             for (i32 i = clip.DisplayStart; i < clip.DisplayEnd; i++) {
-                Arena             a  = g->frame;
-                DbgFrame         *f  = &s->frames[i];
-                swashm_DebugFrame *w = &module(g)->dbg.frames[f->frame];
-                ImGui::PushID(i);
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                if (!i || i==s->frame) {
-                    ImVec2 p = ImGui::GetCursorScreenPos();
-                    f32    h = ImGui::GetTextLineHeight();
-                    listmarks(g->pal, ImGui::GetWindowDrawList(), p.x+h/2-1, p.y+h/2, h, g->scale,
-                              i ? (u32)MARK_CALLER : (u32)MARK_STOP, 0);
-                }
-                ImGui::TableNextColumn();
-                ImGui::PushStyleColor(ImGuiCol_Text, f->own ? g->pal->text : g->pal->dim);
-                Str name = concat(&a, clone(&a, framename(g->s, &a, i)), "##f");
-                if (ImGui::Selectable(cstr(&a, name), i==s->frame, ImGuiSelectableFlags_SpanAllColumns)) {
-                    sessionframe(g->s, i);
-                }
-                ImGui::TableNextColumn();
-                Buf p(&a, 128);
-                if (f->file >= 0) {
-                    print(&p, basename(module(g)->dbg.src.files[f->file].path));
-                    print(&p, ":");
-                    print(&p, (i64)f->line);
-                } else if (w->frame.offset > 0) {
-                    print(&p, "0x");
-                    printhex(&p, (u64)w->frame.offset, 6);
-                }
-                text(finish(&p));
-                ImGui::PopStyleColor();
-                ImGui::PopID();
+                drawframe(g, i, old);
             }
         }
         ImGui::PopFont();
+        if (s->more > 0) {
+            Arena a = g->frame;
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(1);
+            textcol(g->pal->dim, concat(&a, decimal(&a, s->more), " more, not shown"));
+        }
         ImGui::EndTable();
+        if (copies()) {
+            copystack(g);
+        }
     }
+    ImGui::EndDisabled();
     ImGui::End();
+}
+
+static Str breaktext(Gui *g, Arena scratch, Break *b)  // what is there
+{
+    Module *m = module(g);
+    if (b->at && m->rows.len) {
+        return trim(fromswashm(guestline(m->guest, m->rows[coderow(m, b->at)].ref)));
+    } else if (b->at) {
+        return {};
+    } else if (!b->stop) {
+        return "There is no code here";
+    } else if (b->file < 0) {
+        return b->text;
+    }
+    return dbgtext(sourceline(sourceof(g, scratch, b->file), b->stop));
+}
+
+// Whether the row of a breakpoint or an answer is to go: by its key.
+static b32 rowdeleted(Gui *g, i32 id)
+{
+    return g->breaksel==id && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
+           ImGui::IsKeyPressed(ImGuiKey_Delete, false);
+}
+
+static b32 drawbreak(Gui *g, Break *b)  // 1 if it's to be removed
+{
+    Palette *pal    = g->pal;
+    Session *s      = g->s;
+    Arena    a      = g->frame;
+    b32      remove = 0;
+    bool     on     = !b->off;
+    ImGui::PushID(b->id);
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, v2(u(g, 1), u(g, 1)));
+    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, 1);  // the arrows go from row to row
+    if (checkbox(g, "##on", &on)) {
+        breakset(s, b, on);
+    }
+    ImGui::PopItemFlag();
+    ImGui::PopStyleVar();
+    ImGui::TableNextColumn();
+    Buf p(&a, 128);
+    printplace(&p, b->path, breakline(b), b->at);
+    print(&p, "##place");
+    pushmono(g);
+    ImGui::PushStyleColor(ImGuiCol_Text, b->off || (!b->at && !b->stop) ? pal->dim : pal->text);
+    if (rowitem(g, cstr(&a, finish(&p)), g->breaksel==b->id,
+                ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_SelectOnNav)) {
+        g->breaksel = b->id;
+        jump(g, a, {b->file, breakline(b), b->at}, 0);
+    }
+    if (b->path.data) {
+        tooltip(b->path);
+    }
+    if (beginrowmenu(g)) {
+        g->breaksel = b->id;
+        remove |= ImGui::MenuItem("Remove Breakpoint", "Delete");
+        if (ImGui::MenuItem(b->off ? "Enable Breakpoint" : "Disable Breakpoint")) {
+            breakset(s, b, b->off);
+        }
+        endrowmenu();
+    }
+    remove |= rowdeleted(g, b->id);
+    ImGui::TableNextColumn();
+    cell(g, b->off || (!b->at && !b->stop) ? pal->dim : pal->text, breaktext(g, a, b));
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::PopID();
+    return remove;
+}
+
+static b32 drawreturns(Gui *g, Answer *r)  // the row of an answer. 1 if it's to be removed
+{
+    Arena a      = g->frame;
+    b32   remove = 0;
+    ImGui::PushID(r->id);
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(1);
+    pushmono(g);
+    Buf p(&a, 128);
+    printimport(&p, r->module, r->name);
+    print(&p, "##import");
+    if (rowitem(g, cstr(&a, finish(&p)), g->breaksel==r->id, ImGuiSelectableFlags_SelectOnNav)) {
+        g->breaksel = r->id;
+    }
+    if (beginrowmenu(g)) {
+        g->breaksel = r->id;
+        remove |= ImGui::MenuItem("Stop at Its Calls Again", "Delete");
+        endrowmenu();
+    }
+    remove |= rowdeleted(g, r->id);
+    ImGui::TableNextColumn();
+    textcol(g->pal->dim, r->values.len ? Str("returns ") : "returns");
+    ImGui::SameLine(0, 0);
+    text(r->values);
+    ImGui::PopFont();
+    ImGui::PopID();
+    return remove;
 }
 
 static void drawbreaks(Gui *g)
 {
-    Palette *pal = g->pal;
-    Session *s   = g->s;
+    Session *s = g->s;
     if (!ImGui::Begin("Breakpoints", 0, ImGuiWindowFlags_NoCollapse)) {
         ImGui::End();
         return;
     }
-    if (!s->breaks.len) {
-        textcol(pal->dim, "F9, or a click beside a line, sets a breakpoint");
+    if (!s->breaks.len && !s->answers.len) {
+        emptytext(g, "F9, or a click beside a line, sets a breakpoint");
     } else if (ImGui::BeginTable("##breaks", 3, tableflags)) {
+        i32 fixed = ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize;
         ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("##on", ImGuiTableColumnFlags_WidthFixed|ImGuiTableColumnFlags_NoResize);
-        ImGui::TableSetupColumn("Place", 0, 0.35f);
-        ImGui::TableSetupColumn("Line", 0, 0.65f);
+        ImGui::TableSetupColumn("##on",     fixed);
+        ImGui::TableSetupColumn("Location", 0, 0.35f);
+        ImGui::TableSetupColumn("Code",     0, 0.65f);
         ImGui::TableHeadersRow();
         Break *remove = 0;
         for (iz i = 0; i < s->breaks.len; i++) {
-            Arena  a = g->frame;
             Break *b = &s->breaks[i];
-            ImGui::PushID(b->id);
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            bool on = !b->off;
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, v2(u(g, 1), u(g, 1)));
-            if (ImGui::Checkbox("##on", &on)) {
-                breakoff(s, b, !on);
-            }
-            ImGui::PopStyleVar();
-            ImGui::TableNextColumn();
-            Buf p(&a, 128);
-            if (b->at) {
-                print(&p, "0x");
-                printhex(&p, (u64)b->at, 6);
-            } else {
-                print(&p, basename(b->path));
-                print(&p, ":");
-                print(&p, (i64)breakline(b));
-            }
-            print(&p, "##place");
-            pushmono(g);
-            b32 dim = b->off || (!b->at && !b->stop);
-            ImGui::PushStyleColor(ImGuiCol_Text, dim ? pal->dim : pal->text);
-            if (ImGui::Selectable(cstr(&a, finish(&p)), g->breaksel==b->id,
-                                  ImGuiSelectableFlags_SpanAllColumns|ImGuiSelectableFlags_AllowOverlap)) {
-                g->breaksel = b->id;
-                if (b->at) {
-                    gotocode(g, b->at);
-                    lead(g, 0);
-                } else {
-                    gotosource(g, b->file, breakline(b));
-                    setlinks(g, b->file, breakline(b));
-                }
-            }
-            if (ImGui::BeginPopupContextItem("##menu")) {
-                if (ImGui::MenuItem("Remove", "Delete")) remove = b;
-                if (ImGui::MenuItem(b->off ? "Enable" : "Disable")) breakoff(s, b, !b->off);
-                ImGui::EndPopup();
-            }
-            if (g->breaksel==b->id && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
-                    ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-                remove = b;
-            }
-            ImGui::TableNextColumn();
-            if (b->at) {
-                text(trim(fromswashm(guestline(module(g)->guest,
-                     module(g)->rows[coderow(module(g), b->at)].ref))));
-            } else if (!b->stop) {
-                text("There is no code here");
-            } else {
-                Source *src = b->file<0 ? 0 : sourceof(g, b->file);
-                text(src ? dbgtext(sourceline(src, b->stop)) : b->text);
-            }
-            ImGui::PopStyleColor();
-            ImGui::PopFont();
-            ImGui::PopID();
+            remove = drawbreak(g, b) ? b : remove;
+        }
+        i32 again = 0;
+        for (iz i = 0; i < s->answers.len; i++) {
+            again = drawreturns(g, &s->answers[i]) ? s->answers[i].id : again;
         }
         ImGui::EndTable();
         if (remove) {
+            iz i = remove - s->breaks.data;
             breakremove(s, remove);
+            i = i<s->breaks.len ? i : s->breaks.len-1;
+            g->breaksel = i<0 ? 0 : s->breaks[i].id;  // the next one's turn
+        }
+        if (again) {
+            answerremove(s, again);
         }
     }
     ImGui::End();
@@ -1073,62 +1358,85 @@ static char const *clipboardtext(ImGuiContext *)
     Str         t = s ? strof(s) : Str{};
     iz          n = t.len;
     for (; n && t[n-1]!='\n'; n--) {}
-    if (g->infocus && n) {
-        Arena a = newarena(g->pastemem);
-        Buf   b(&a);
-        for (iz i = 0; i < n; i++) {
-            if (t[i] != '\r') {
-                putbyte(&b, t[i]);
-            }
-        }
-        g->pasted = finish(&b);
-        return s + n;
+    if (!g->infocus || !n) {
+        return s;
     }
-    return s;
+    Arena a = newarena(g->pastemem);
+    Buf   b(&a);
+    for (iz i = 0; i < n; i++) {
+        if (t[i] != '\r') {
+            putbyte(&b, t[i]);
+        }
+    }
+    g->pasted = finish(&b);
+    return s + n;
+}
+
+static char const *inputhint(Session *s)
+{
+    return sessiontakes(s)   ? "Standard input"
+         : !sessionruns(s)   ? "Standard input, once it runs"
+         : s->job.input.data ? "Its standard input is a file"
+                             : "Its standard input has ended";
 }
 
 static void coninput(Gui *g)  // the row below the text
 {
     Session *s    = g->s;
+    Arena    a    = g->frame;
     b32      take = sessiontakes(s);
     f32      w    = u(g, 44);
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 2*w - u(g, 14));
-    pushmono(g);
     ImGui::BeginDisabled(!take);
-    char const *hint = take                                      ? "Standard input"
-                     : s->phase==PHASE_NONE || s->phase==PHASE_OVER ? "Standard input, once it runs"
-                     : s->cmd.input.data ? "Its standard input is a file" : "Its standard input is at its end";
     if (g->inputfocus && take) {
         ImGui::SetKeyboardFocusHere();
     }
     g->inputfocus = 0;
-    Arena a    = g->frame;
-    Str   was  = clone(&a, strof(g->input));
-    b32  enter = ImGui::InputTextWithHint("##in", hint, g->input, sizeof(g->input),
-                                          ImGuiInputTextFlags_EnterReturnsTrue);
+    Str                  was   = clone(&a, strof(g->input));
+    ImGuiInputTextState *state = ImGui::GetInputTextState(ImGui::GetID("##in"));
+    if (state && g->infocus) {  // what a paste is to replace
+        b32 some = state->HasSelection();
+        i32 x    = some ? state->GetSelectionStart() : state->GetCursorPos();
+        i32 y    = some ? state->GetSelectionEnd()   : x;
+        g->pastebeg = x<y ? x : y;
+        g->pasteend = x<y ? y : x;
+    }
+    pushmono(g);
+    ImGui::GetIO().ConfigInputTextEnterKeepActive = 1;  // or what is typed next would be lost
+    b32 enter = field(g, "##in", inputhint(s), g->input, countof(g->input),
+                      ImGuiInputTextFlags_AllowTabInput);
+    ImGui::GetIO().ConfigInputTextEnterKeepActive = 0;
+    ImGui::PopFont();
     g->infocus = ImGui::IsItemActive();
-    ImGuiInputTextState *state = ImGui::GetInputTextState(ImGui::GetItemID());
     if (g->pasted.len) {
-        Str line = strof(g->input);  // what was there, and then the paste's rest
-        sessioninput(s, concat(&a, was, g->pasted));
-        setfield(g->input, countof(g->input), clone(&a, line.len>=was.len ? cuthead(line, was.len) : Str{}));
+        // What was before it goes with its first line. In the field are now
+        // that, its last line, and what was after it, but for an empty last
+        // line, when ImGui leaves the field as it was
+        Str now  = strof(g->input);
+        iz  head = g->pastebeg<was.len ? g->pastebeg : was.len;
+        iz  tail = now==was            ? g->pasteend : head;
+        Str rest = now.len>=tail ? clone(&a, cuthead(now, tail)) : Str{};
+        sessioninput(s, concat(&a, takehead(was, head), g->pasted));
+        setfield(g->input, countof(g->input), rest);
+        state = ImGui::GetInputTextState(ImGui::GetItemID());
         if (state) {
             state->ReloadUserBufAndMoveToEnd();
         }
         g->pasted = {};
     }
     if (enter) {
-        sessioninput(s, concat(&a, clone(&a, strof(g->input)), "\n"));
+        sessioninput(s, concat(&a, strof(g->input), "\n"));
         g->input[0] = 0;
-        ImGui::SetKeyboardFocusHere(-1);
     }
-    b32 end = g->infocus && !g->input[0] && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl|ImGuiKey_Z);
-    ImGui::PopFont();
+    b32 end = g->infocus && !g->input[0] && !was.len &&  // else it undid that
+              ImGui::IsKeyChordPressed(ImGuiMod_Ctrl|ImGuiKey_Z);
     ImGui::SameLine(0, u(g, 4));
     if (ImGui::Button("EOF", v2(w, 0)) || end) {
+        sessioninput(s, strof(g->input));  // without a line's end, as it is
+        g->input[0] = 0;
         sessioneof(s);
     }
-    ImGui::SetItemTooltip("%s", "End its standard input (Ctrl+Z)");
+    tooltip("End its standard input (Ctrl+Z)");
     ImGui::EndDisabled();
     ImGui::SameLine(0, u(g, 2));
     if (ImGui::Button("Clear", v2(w, 0))) {
@@ -1136,57 +1444,75 @@ static void coninput(Gui *g)  // the row below the text
     }
 }
 
+// Follow the console's changes: all of it may be gone, or its first rows, and
+// there are new ones, to show if the user hasn't scrolled away from the end.
+static void confollow(Gui *g)
+{
+    Console *c = &g->s->con;
+    Listing *l = &g->conlist;
+    i64      d = c->dropped - g->condropped;
+    i64      n = c->lines.len;
+    n -= n>1 && !conline(c, n-1).len;  // nothing is on the last one yet
+    if (g->concleared != c->cleared) {
+        g->constick = 1;
+        l->x        = 0;
+        l->widest   = 0;
+        listgoto(l, 0, 0);
+    } else if (d > 0) {
+        l->cur    = l->cur>d       ? l->cur-d       : 0;
+        l->anchor = l->anchor>d    ? l->anchor-d    : 0;
+        l->y      = l->y>d*l->rowh ? l->y-d*l->rowh : 0;
+    }
+    listrows(l, n);
+    if (g->constick && !l->dragging) {
+        listreveal(l, n-1, REVEAL_LAST);
+    }
+    g->condropped = c->dropped;
+    g->concleared = c->cleared;
+}
+
 static void drawconsole(Gui *g)
 {
+    if (g->inputfocus) {
+        ImGui::SetNextWindowFocus();  // which brings it to the front, too
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(0, 0));
-    b32 on = ImGui::Begin("Console", 0, ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoScrollbar);
+    b32 on = ImGui::Begin("Console", 0, ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoScrollbar|
+                                        ImGuiWindowFlags_NoNavInputs);
     ImGui::PopStyleVar();
+    Console *c = &g->s->con;
+    Listing *l = &g->conlist;
+    l->focused = 0;
     if (!on) {
         g->infocus = 0;
         ImGui::End();
         return;
     }
-    Listing *l = &g->con;
-    Console *c = &g->s->con;
-    i64      n = c->lines.len;
-    n -= n>1 && !conline(c, n-1).len;  // nothing is on the last one yet
-    if (c->dropped != g->condropped) {
-        i64 d = c->dropped - g->condropped;
-        g->condropped = c->dropped;
-        l->cur    = l->cur>d    ? l->cur-d    : 0;
-        l->anchor = l->anchor>d ? l->anchor-d : 0;
-        l->y      = l->y>d*l->rowh ? l->y-d*l->rowh : 0;
-    }
-    if (l->cur>=n || l->anchor>=n) {
-        listgoto(l, 0, 0);
-    }
-    if (g->conlines!=c->changes && (g->constick || n<g->con.end)) {
-        listreveal(l, n-1, REVEAL_LAST);
-    }
-    g->conlines = c->changes;
-    l->nrows  = n;
+    confollow(g);
     l->labelw = -1;  // no gutter
-    f32 foot = ImGui::GetFrameHeight() + u(g, 8);
+    f32 foot = ImGui::GetFrameHeight() + u(g, 10);
     ImGui::BeginChild("##out", v2(0, -foot));
     pushmono(g);
-    drawlisting(g->pal, g->frame, l, "##rows", g->scale);
+    drawlisting(g->pal, g->frame, l, g->scale);
     ImGui::PopFont();
     if (l->menu) {
         ImGui::OpenPopup("##conmenu");
     }
     if (ImGui::BeginPopup("##conmenu")) {
-        if (ImGui::MenuItem("Copy", "Ctrl+C", false, listselecting(l))) copyselected(g, l);
-        if (ImGui::MenuItem("Select All")) {
-            l->anchor    = 0;
-            l->anchoroff = 0;
-            l->cur       = n - 1;
-            l->off       = (i32)conline(c, n-1).len;
+        if (ImGui::MenuItem("Copy", "Ctrl+C")) {
+            copylines(g, l);
         }
-        if (ImGui::MenuItem("Clear")) conclear(c);
+        if (ImGui::MenuItem("Select All", "Ctrl+A")) {
+            listall(l, g->frame);
+        }
+        if (ImGui::MenuItem("Clear")) {
+            conclear(c);
+        }
         ImGui::EndPopup();
     }
     ImGui::EndChild();
-    g->constick = l->end >= l->nrows;
+    g->last     = l->focused  ? l : g->last;
+    g->constick = l->scrolled ? l->end>=l->nrows : g->constick;
     f32 y = ImGui::GetCursorPosY() + u(g, 4) - ImGui::GetStyle().ItemSpacing.y;
     ImGui::SetCursorPos(v2(u(g, 6), y));
     coninput(g);
@@ -1203,61 +1529,82 @@ static b32 beginpopup(Gui *g, char const *title, i32 which, f32 w, f32 h)
         ImGui::OpenPopup(title);
     }
     ImGuiViewport *vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(v2(vp->Pos.x+vp->Size.x/2, vp->Pos.y+u(g, 90)), ImGuiCond_Appearing, v2(0.5f, 0));
+    ImVec2         at = v2(vp->Pos.x + vp->Size.x/2, vp->Pos.y + u(g, 90));
+    ImGui::SetNextWindowPos(at, ImGuiCond_Appearing, v2(0.5f, 0));
     ImGui::SetNextWindowSize(v2(u(g, w), h>0 ? u(g, h) : 0));
     return ImGui::BeginPopup(title, ImGuiWindowFlags_NoSavedSettings);
 }
 
-static void popfiles(Gui *g)  // any of the module's sources
+static b32 popupfield(Gui *g, char const *hint)  // 1 for Enter
 {
-    if (!beginpopup(g, "##files", POP_FILES, 640, 420)) {
-        return;
-    }
-    Module *m = module(g);
     if (ImGui::IsWindowAppearing()) {
         ImGui::SetKeyboardFocusHere();
     }
     ImGui::SetNextItemWidth(-1);
-    b32 enter = ImGui::InputTextWithHint("##name", "Part of a source's name", g->wanted, sizeof(g->wanted),
-                                         ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::BeginChild("##list");
-    Str want = strof(g->wanted);
-    i32 pick = -1;
-    i32 seen = 0;
-    for (i32 pass = 0; m && pass<2; pass++) {  // the user's own come first
-        for (iz i = 0; i<m->dbg.src.files.len && seen<1000; i++) {
-            LineFile *f  = &m->dbg.src.files[i];
-            Arena     a  = g->frame;
-            b32       is = !want.len;
-            for (iz k = 0; k+want.len<=f->path.len && !is; k++) {
-                is = equalfold(takehead(cuthead(f->path, k), want.len), want);
+    b32 r = field(g, "##wanted", hint, g->wanted, countof(g->wanted), 0);
+    if (ImGui::IsItemDeactivated() && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        ImGui::CloseCurrentPopup();
+    }
+    return r;
+}
+
+static b32 drawfile(Gui *g, LineFile *f, i32 i)  // 1 if it was chosen
+{
+    ImGui::PushID(i);
+    b32 r = ImGui::Selectable("##file", false, ImGuiSelectableFlags_AllowOverlap);
+    ImGui::SameLine(0, 0);
+    textcol(f->own ? g->pal->text : g->pal->dim, basename(f->path));
+    ImGui::SameLine(u(g, 200));
+    Arena a    = g->frame;
+    Str   path = parentof(f->path);  // the folder's end tells it from others
+    f32   room = ImGui::GetContentRegionAvail().x;
+    b32   cut  = 0;
+    for (iz i; ImGui::CalcTextSize(path.cdata, path.cdata+path.len).x > room; cut = 1) {
+        i = find(cuthead(path, 1), "/");
+        if (i < 0) {
+            break;
+        }
+        path = cuthead(path, i+1);
+        room = cut ? room : room-u(g, 14);
+    }
+    textcol(g->pal->dim, cut ? concat(&a, "...", path) : path);
+    ImGui::PopID();
+    return r;
+}
+
+static void popfiles(Gui *g)  // any of the module's sources
+{
+    enum : i32 { MOST = 1000 };  // of them that show
+    if (!beginpopup(g, "##files", POP_FILES, 640, 420)) {
+        return;
+    }
+    Slice<LineFile> files = {};
+    if (module(g)) {
+        files = module(g)->dbg.src.files;
+    }
+    b32 enter = popupfield(g, "Part of a source's name");
+    Str want  = strof(g->wanted);
+    i32 pick  = -1;
+    i32 seen  = 0;
+    if (enter) {
+        ImGui::SetKeyboardFocusHere(-1);  // for another try, if there's none
+    }
+    ImGui::BeginChild("##list", v2(0, 0), ImGuiChildFlags_NavFlattened);
+    for (i32 own = 1; own >= 0; own--) {  // the user's own come first
+        for (i32 i = 0; i<files.len && seen<MOST; i++) {
+            if (!files[i].own==!own && findfold(files[i].path, want)>=0) {
+                b32 is = drawfile(g, &files[i], i) || (enter && !seen);  // the first
+                pick = is ? i : pick;
+                seen++;
             }
-            if (!is || f->own!=!pass) {
-                continue;
-            }
-            seen++;
-            pick = enter && pick<0 ? (i32)i : pick;
-            ImGui::PushID((i32)i);
-            ImGui::PushStyleColor(ImGuiCol_Text, f->own ? g->pal->text : g->pal->dim);
-            if (ImGui::Selectable("##file", false, ImGuiSelectableFlags_AllowOverlap)) {
-                pick = (i32)i;
-            }
-            ImGui::SameLine(0, 0);
-            text(basename(f->path));
-            ImGui::PopStyleColor();
-            ImGui::SameLine(u(g, 200));
-            textcol(g->pal->dim, f->path);
-            ImGui::PopID();
-            (void)a;
         }
     }
     if (!seen) {
-        textcol(g->pal->dim, m && !m->dbg.src.files.len ? Str("This module has no debug info") : Str("None"));
+        textcol(g->pal->dim, files.len ? Str("None") : Str("This module has no debug info"));
     }
     ImGui::EndChild();
     if (pick >= 0) {
-        View *v = opensource(g, pick, 1, 1);
-        g->view = v ? (i32)LEAD_SRC : g->view;
+        jump(g, g->frame, {pick, 0, 0}, 1);
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
@@ -1268,58 +1615,53 @@ static void popgoto(Gui *g)
     if (!beginpopup(g, "##goto", POP_GOTO, 320, 0)) {
         return;
     }
-    if (ImGui::IsWindowAppearing()) {
-        ImGui::SetKeyboardFocusHere();
-    }
-    ImGui::SetNextItemWidth(-1);
-    b32 dis = g->view == LEAD_DIS;
-    if (ImGui::InputTextWithHint("##where", dis ? "Offset in the module, in hex" : "Line, or 0x and an offset",
-                                 g->wanted, sizeof(g->wanted), ImGuiInputTextFlags_EnterReturnsTrue)) {
+    b32 dis = indisasm(g);
+    if (popupfield(g, dis ? "Offset in the module, in hex" : "Line, or 0x and an offset")) {
         Arena  a    = g->frame;
         Str    want = trim(strof(g->wanted));
         b32    hex  = want.len>2 && want[0]=='0' && lowercase(want[1])=='x';
         Number v    = parsewhole(dis && !hex ? concat(&a, "0x", want) : want, 32);
-        if (v.ok && (dis || hex)) {
-            gotocode(g, (i64)v.bits);
-            lead(g, 0);
-        } else if (v.ok && g->front && v.bits) {
-            i32 most = sourcelines(sourceof(g, g->front->file));
-            i32 line = v.bits<(u64)most ? (i32)v.bits : most;
-            gotosource(g, g->front->file, line);
-            leadsource(g, g->front->file, line);
+        if (v.ok && v.bits && module(g)) {
+            Spot to = {-1, 0, (i64)v.bits};
+            if (!dis && !hex) {
+                u64 most = (u64)sourcelines(sourceof(g, a, g->front->file));
+                to = {g->front->file, (i32)(v.bits<most ? v.bits : most), 0};
+            }
+            jump(g, a, to, 1);
         }
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
 }
 
+static void keyrow(Gui *g, Str key, Str what)
+{
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    text(key);
+    ImGui::TableNextColumn();
+    textcol(g->pal->dim, what);
+}
+
 static void popkeys(Gui *g)
 {
-    static struct { char const *key; char const *what; } keys[] = {
-        {"F5", "Go, or continue"},          {"F6, Ctrl+Break", "Break: stop where it is"},
-        {"Shift+F5", "Stop: end it"},       {"Ctrl+Shift+F5", "Restart, with the module as it is now"},
-        {"F10", "Step over"},               {"F11", "Step into"},
-        {"Shift+F11", "Step out"},          {"Ctrl+F10", "Run to the cursor"},
-        {"F9", "Set or remove a breakpoint"}, {"Ctrl+F9", "Switch it off or on"},
-        {"Ctrl+Shift+F9", "Remove them all"}, {"Ctrl+F11", "Go to the other view, at the same place"},
-        {"Ctrl+F, F3, Shift+F3", "Find, next, previous"}, {"Ctrl+G", "Go to a line or an offset"},
-        {"Ctrl+O, Ctrl+P", "Open a module, a source of it"}, {"Ctrl+L", "Edit the command"},
-        {"Ctrl+`", "Type into standard input"}, {"Ctrl+Z", "End it, in that field"},
-        {"Ctrl+=, Ctrl+-, Ctrl+0", "Larger, smaller, as it was"},
-    };
     if (!beginpopup(g, "##keys", POP_KEYS, 520, 0)) {
         return;
     }
     if (ImGui::BeginTable("##keys", 2, ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("##key", 0, 0.42f);
-        ImGui::TableSetupColumn("##what", 0, 0.58f);
-        for (iz i = 0; i < countof(keys); i++) {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            text(strof(keys[i].key));
-            ImGui::TableNextColumn();
-            textcol(g->pal->dim, strof(keys[i].what));
+        ImGui::TableSetupColumn("##key",  0, 0.35f);
+        ImGui::TableSetupColumn("##what", 0, 0.65f);
+        for (i32 id = 0; id < ACT_COUNT; id++) {
+            Action a = action(g, id);
+            if (a.key) {
+                keyrow(g, strof(a.key), strof(a.help ? a.help : a.name));
+            }
         }
+        for (iz i = 0; i < countof(morekeys); i++) {
+            keyrow(g, strof(morekeys[i].key), strof(action(g, morekeys[i].id).name));
+        }
+        keyrow(g, "Ctrl+Wheel", "Zoom");
+        keyrow(g, "Ctrl+Z",     "End Standard Input, in its field");
         ImGui::EndTable();
     }
     ImGui::EndPopup();
@@ -1350,80 +1692,49 @@ static void popabout(Gui *g)
 
 // All of it
 
-static void dokeys(Gui *g)
-{
-    ImGuiInputFlags all = ImGuiInputFlags_RouteGlobal | ImGuiInputFlags_RouteOverActive;
-    ImGuiInputFlags rep = all | ImGuiInputFlags_Repeat;
-    ImGuiInputFlags low = ImGuiInputFlags_RouteGlobal;
-    Session        *s   = g->s;
-    Can             c   = can(g);
-    if (ImGui::Shortcut(ImGuiKey_F5, all) && c.go) dogo(g, GO_ON);
-    if (ImGui::Shortcut(ImGuiMod_Shift|ImGuiKey_F5, all) && c.stop) sessionstop(s);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_F5, all) && g->command[0]) dorestart(g);
-    if (ImGui::Shortcut(ImGuiKey_F6, all) && c.pause) sessionpause(s);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_Pause, all) && c.pause) sessionpause(s);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiMod_Alt|ImGuiKey_Pause, all) && c.pause) sessionpause(s);
-    if (ImGui::Shortcut(ImGuiKey_F10, rep) && c.step) dogo(g, GO_OVER);
-    if (ImGui::Shortcut(ImGuiKey_F11, rep) && c.step) dogo(g, GO_INTO);
-    if (ImGui::Shortcut(ImGuiMod_Shift|ImGuiKey_F11, rep) && c.out) dogo(g, GO_OUT);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_F10, all) && c.step) dorunto(g);
-    if (ImGui::Shortcut(ImGuiKey_F9, all)) dotoggle(g);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_F9, all)) {
-        Break *b = cursorbreak(g);
-        if (b) {
-            breakoff(s, b, !b->off);
-        }
-    }
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_F9, all)) breaksclear(s);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_F11, all)) doswitch(g);
-    if (ImGui::Shortcut(ImGuiMod_Alt|ImGuiKey_KeypadMultiply, all)) sessionframe(s, s->stop.frame);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_O, all)) doopen(g);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_P, all) && module(g)) begintext(g, POP_FILES);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_G, all) && viewlist(g)) begintext(g, POP_GOTO);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_L, all)) g->cmdfocus = 1;
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_GraveAccent, all)) g->inputfocus = 1;
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_F, all) && viewlist(g)) beginfind(g);
-    if (ImGui::Shortcut(ImGuiKey_F1, all)) g->popup = POP_KEYS;
-    if (ImGui::Shortcut(ImGuiKey_F3, rep)) findnext(g, 1);
-    if (ImGui::Shortcut(ImGuiMod_Shift|ImGuiKey_F3, rep)) findnext(g, -1);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_C, low)) docopy(g);
-    f32 z = ImGui::GetIO().KeyCtrl ? ImGui::GetIO().MouseWheel : 0;
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_Equal, rep) || z>0) dozoom(g, g->zoom+0.1f);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_Minus, rep) || z<0) dozoom(g, g->zoom-0.1f);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_0, all)) dozoom(g, 1);
-}
-
 // What is where the sources go, while none is open.
 static void drawnothing(Gui *g, ImGuiDockNode *mid)
 {
-    i32 at = sessionstate(g->s);
+    Session *s = g->s;
     for (iz i = 0; i < g->views.len; i++) {
         if (g->views[i]->open) {
             return;
         }
     }
-    if (!mid || at==AT_LOADING) {
+    if (!mid || sessionstate(s)==AT_LOADING) {
         return;
     }
-    ImGui::SetNextWindowPos(v2(mid->Pos.x+mid->Size.x/2, mid->Pos.y+mid->Size.y/2), 0, v2(0.5f, 0.5f));
-    if (ImGui::Begin("##nothing", 0, ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoDocking|
-                     ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize|
-                     ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoBackground)) {
-        Session *s = g->s;
-        Module  *m = module(g);
-        if (m) {
-            textcol(g->pal->dim, m->nolines.len ? Str("This module has no debug info. Compile it and link it with -g\n"
-                                                      "to see its source here.")
-                                                : Str("Ctrl+P opens one of the module's sources."));
-        } else {
-            textcol(g->pal->dim, "Open a module (Ctrl+O), drop one here, or type its command above.");
+    f32 wide = mid->Size.x - u(g, 24);
+    if (wide < u(g, 100)) {
+        return;
+    }
+    ImVec2 at = v2(mid->Pos.x + mid->Size.x/2, mid->Pos.y + mid->Size.y/2);
+    ImGui::SetNextWindowPos(at, 0, v2(0.5f, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(v2(0, 0), v2(wide, mid->Size.y));
+    if (ImGui::Begin("##nothing", 0, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoBackground |
+                     ImGuiWindowFlags_NoNavFocus)) {
+        Arena b   = g->frame;
+        Str   say = "Open a module (Ctrl+O), drop one here, or type its command above.";
+        if (s->mod && s->mod->dbg.src.rows.len) {
+            say = "Ctrl+P opens one of the module's sources, if they are here.";
+        } else if (s->mod) {
+            say = concat(&b, "This module's source can't be shown: ", s->mod->nolines);
         }
-        for (iz i = 0; i<s->recent.len && !m; i++) {
+        f32 most = u(g, 440);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + (most<wide ? most : wide-u(g, 16)));
+        textcol(g->pal->dim, say);
+        ImGui::PopTextWrapPos();
+        for (iz i = 0; i<s->recent.len && !s->mod; i++) {
             Arena a = g->frame;
+            ImGui::PushID((i32)i);
             if (ImGui::TextLink(cstr(&a, s->recent[i]))) {
                 sessionchoose(s, s->recent[i]);
+                ImGui::PopID();
                 break;
             }
+            ImGui::PopID();
         }
     }
     ImGui::End();
@@ -1432,6 +1743,7 @@ static void drawnothing(Gui *g, ImGuiDockNode *mid)
 static void drawui(Gui *g)
 {
     catchup(g);
+    confollow(g);  // a key may be for what isn't there anymore
     dokeys(g);
     catchup(g);
     drawmenus(g);
@@ -1441,6 +1753,7 @@ static void drawui(Gui *g)
     drawstatus(g);
     ImGuiID dock = ImGui::GetID("dock");
     drawlayout(g, dock);
+    sharespace(g, dock);
     ImGui::DockSpaceOverViewport(dock, ImGui::GetMainViewport());
     catchup(g);
     ImGuiDockNode *mid = ImGui::DockBuilderGetCentralNode(dock);

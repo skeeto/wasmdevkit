@@ -1,0 +1,8 @@
+# It begins, whatever was saved and wherever that is
+# command: hello.wasm
+wait ready
+expect notice
+expect cursor hello.c:8
+key F5
+wait ready
+expect state Exited with 0

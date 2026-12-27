@@ -6,7 +6,7 @@
 // what the two share.
 //
 // Two threads. One owns a guest, the window's, and makes all of the calls
-// here. None waits for the guest but guestkill and guestclose, and those no
+// here. Only guestkill, guestclose and guestwait wait for the guest, and no
 // longer than they're told. The guest's code runs on a thread of its own,
 // which each guestcall starts, and there it calls the debugger's functions
 // (GuestConfig).
@@ -25,7 +25,7 @@
 struct Guest;
 
 struct GuestMount {
-    swashm_Str host;                // an absolute path
+    swashm_Str host;                // by the current folder, if not absolute
     swashm_Str guest;
     int        ro;
 };
@@ -33,8 +33,7 @@ struct GuestMount {
 enum {                              // functions that nothing defines
     STUB_STOP,                      // stop at a call of one, then give what
                                     //   guestanswer said, or zeros
-    STUB_ZERO,                      // give zeros
-    STUB_TRAP,
+    STUB_ZERO,                      // give zeros: for tests
 };
 
 // What to run it with. guestconfig copies it all, for the next instance.
@@ -45,12 +44,13 @@ struct GuestConfig {
     int                nenvs;
     GuestMount        *mounts;
     int                nmounts;
+    swashm_Str         input;       // a file for its stdin, or null: then
+                                    //   that is a terminal (guestwrite)
     int                allenv;      // the host's environment as well
     swashm_Size        region;      // the store's bytes, or 0: 64 MiB
     swashm_Size        stack;       // the exec's, or 0: 1 MiB
     unsigned long long pages;       // cap on each memory, or 0: 65536
     int                stubs;       // STUB_*
-    int                stopexit;    // stop where the program calls exit
 
     // The debugger's functions, all of them set but onimport. The guest's
     // thread calls them, one at a time, and once guestclose has returned no
@@ -62,7 +62,7 @@ struct GuestConfig {
     // onevent   The debug hook's event: whether to stop there. With pause
     //           the owner wants that (guestpause), at a site if not before.
     //           Whatever step is under way, Swashm has forgotten it.
-    // onhost    It stops in a host function: STOP_WAIT, _IMPORT or _EXIT.
+    // onhost    It stops in a host function: STOP_WAIT or STOP_IMPORT.
     // onend     The call, or the making of the instance, is over.
     // onchange  Something to look at: gueststatus, guestread. PostMessage,
     //           say, not SendMessage.
@@ -72,8 +72,9 @@ struct GuestConfig {
     void (*onhost)(void *ctx, int why);
     void (*onend)(void *ctx);
     void (*onchange)(void *ctx);
-    // A call of a function that nothing defines, by the index of the
-    // import, in place of what stubs says: a host function's status.
+    // For tests, whose guests have a host of their own: a call of a function
+    // that nothing defines, by the index of the import, in place of what
+    // stubs says. It gives a host function's status.
     int  (*onimport)(void *ctx, swashm_Size import, swashm_Call *);
     void  *ctx;
 };
@@ -90,7 +91,6 @@ enum {                              // GuestStatus.why, as it's stopped
     STOP_WAIT,                      // paused in a host call that waited, to
                                     //   be made again
     STOP_IMPORT,                    // a call of an import that is a stub
-    STOP_EXIT,                      // the program called exit
 };
 
 enum {                              //   and as it's idle
@@ -135,9 +135,9 @@ struct GuestOpen {
     swashm_Load load;
 };
 swashm_Str     guestfile(swashm_Str path);          // null data: can't read
-swashm_Str     guestbytes(swashm_Str);              // a copy
+swashm_Str     guestbytes(swashm_Str);              // a copy, for tests
 void           guestfree(swashm_Str);               // what guestopen didn't take
-GuestOpen      guestopen(swashm_Str wasm, int flags);
+GuestOpen      guestopen(swashm_Str wasm);
 swashm_Module *guestmodule(Guest *);
 
 // The export to begin with: _start, or -1 for the user to choose one.
@@ -170,8 +170,7 @@ int guestconfig(Guest *, GuestConfig *);
 struct GuestListing {
     swashm_Size  nlines;
     swashm_Size *offsets;           // of each instruction, in the file,
-    swashm_Size *lines;             //   its line, from 0,
-    int         *funcs;             //   and its function
+    swashm_Size *lines;             //   and its line, from 0
     swashm_Size  ninsts;
 };
 GuestListing guestlisting(Guest *);
@@ -200,6 +199,10 @@ int guestanswer(Guest *, swashm_Size import, swashm_Val *, int n, int always);
 // End what runs, and drop the instance: it's loaded again. 0 if the guest
 // is still in a system call after so many ms, to try again or close it.
 int guestkill(Guest *, int ms);
+
+// Wait for as long as the guest runs and doesn't wait itself, but no more
+// than so many ms.
+void guestwait(Guest *, int ms);
 
 // The streams. guestread takes some of the output, all of one stream (1 or
 // 2), and guestwrite gives input, all of it or none (0), or its end.
@@ -313,7 +316,8 @@ struct Ring {
 #if _WIN32
 struct Sync {
     uz lock;                        // an SRWLOCK
-    uz event;                       // auto-reset: something changed
+    uz event;                       // auto-reset: something changed,
+    uz told;                        //   and for the owner, in guestwait
     uz timer;
     uz thread;                      // the guest's, or 0
 };
@@ -371,6 +375,7 @@ struct Guest {
     i32                state;
     i32                why;
     i32                waits;
+    iz                 written;     // of the write that was paused amid it
     b32                go;
     b32                pause;
     b32                kill;
@@ -397,8 +402,8 @@ static void guestmain(Guest *);
 #ifdef GUESTTEST
 int  gueststale;                    // pauses that came up unasked
 int  guestrace;                     // guestpause: as if it hadn't waited yet
-void guestjitter();                 // a while that differs, to mix the
-#else                               //   threads' steps up
+void guestjitter();                 // a while, of any length, that differs
+#else
 enum { guestrace = 0 };
 static void guestjitter() {}
 #endif
@@ -423,6 +428,20 @@ static void gunlock(Guest *g)
 static void gwake(Guest *g)
 {
     SetEvent(g->sync.event);
+}
+
+static void otell(Guest *g)  // the same for owait
+{
+    SetEvent(g->sync.told);
+}
+
+// On the owner's thread, wait for that or a deadline, as await.
+static void owait(Guest *g, i64 deadline)
+{
+    i64 left = deadline - os_clock(g->os, CLK_MONOTONIC);
+    gunlock(g);
+    WaitForMultipleObjects(1, &g->sync.told, 0, left<0 ? 0 : (u32)(left/1000000) + 1);
+    glock(g);
 }
 
 // On the guest's thread, wait for that or a deadline (monotonic ns, or -1),
@@ -485,6 +504,7 @@ static void newsync(Guest *g)
     Sync *s = &g->sync;
     QueryPerformanceFrequency(&g->os->qpf);
     s->event = CreateEventW(0, 0, 0, 0);
+    s->told  = CreateEventW(0, 0, 0, 0);
     s->timer = CreateWaitableTimerExW(0, 0, TIMER_HIGH_RESOLUTION,
                                       TIMER_ALL_ACCESS);
     if (!s->timer) {                // before Windows 10 1803
@@ -495,10 +515,18 @@ static void newsync(Guest *g)
 static void freesync(Guest *g)      // on its own thread, if there's one
 {
     CloseHandle(g->sync.event);
+    CloseHandle(g->sync.told);
     CloseHandle(g->sync.timer);
     if (g->sync.thread) {
         CloseHandle(g->sync.thread);
     }
+}
+
+// A file to read, by any path: a handle for the host, or -1.
+static iz openfile(Arena a, Str path)
+{
+    return (iz)CreateFileW(widepath(&a, path).data, GENERIC_READ, FILE_SHARE_ALL, 0,
+                           OPEN_EXISTING, 0, 0);
 }
 
 #else // POSIX, for the tests, whose system calls don't block
@@ -519,6 +547,11 @@ static void gwake(Guest *g)
     pthread_cond_broadcast(&g->sync.cond);
 }
 
+static void otell(Guest *g)
+{
+    pthread_cond_broadcast(&g->sync.cond);
+}
+
 static void await(Guest *g, i64 deadline)
 {
     Sync *s = &g->sync;
@@ -530,6 +563,16 @@ static void await(Guest *g, i64 deadline)
         t.tv_nsec = (long)(deadline % 1000000000);
         pthread_cond_timedwait(&s->cond, &s->lock, &t);
     }
+}
+
+static void owait(Guest *g, i64 deadline)
+{
+    await(g, deadline);
+}
+
+static iz openfile(Arena a, Str path)
+{
+    return open(cstr(&a, path), O_RDONLY|O_CLOEXEC);
 }
 
 static void *guestthread(void *arg)
@@ -619,6 +662,7 @@ static void leavectx(Guest *g)
 
 static void changed(Guest *g)
 {
+    otell(g);
     if (enterctx(g, 1).ok) {
         g->conf.onchange(g->conf.ctx);
         leavectx(g);
@@ -683,7 +727,8 @@ static void ringget(Ring *r, u8 *p, iz len)
     r->beg += len;
 }
 
-// Whether a run of the stream has room, and the ring for a byte of it.
+// How many bytes of a stream there is room for: none if there is no run left
+// for them either.
 static iz outroom(Guest *g, i32 stream)
 {
     iz last = g->runend - 1;
@@ -695,13 +740,47 @@ static iz outroom(Guest *g, i32 stream)
     return g->out[stream].cap - (g->out[stream].end - g->out[stream].beg);
 }
 
-// The host's Stdio: input (stream 0), output (1 and 2) and sleeps (-1).
+// Move bytes from or into a ring, past the first so many of the guest's, as
+// far as there is room: how many. The lock is held.
+static iz ringmove(Ring *r, Iov *v, i32 n, iz skip, iz have, b32 put)
+{
+    iz moved = 0;
+    for (i32 i = 0; i<n && have; i++) {
+        iz pass = skip<v[i].len ? skip : v[i].len;
+        iz len  = v[i].len-pass<have ? v[i].len-pass : have;
+        if (put) {
+            ringput(r, v[i].buf+pass, len);
+        } else {
+            ringget(r, v[i].buf+pass, len);
+        }
+        skip  -= pass;
+        have  -= len;
+        moved += len;
+    }
+    return moved;
+}
+
+static void outran(Guest *g, i32 stream, iz len)  // it wrote so much more
+{
+    iz last = (g->runend - 1) & (countof(g->order)-1);
+    if (g->runend==g->runbeg || g->order[last]!=stream) {
+        last           = g->runend++ & (countof(g->order)-1);
+        g->order[last] = (u8)stream;
+        g->runs[last]  = 0;
+    }
+    g->runs[last] += len;
+}
+
+// The host's Stdio: input (stream 0), output (1 and 2) and sleeps (-1). A
+// write that may wait does until all of it is written, as to a terminal or
+// a pipe, since many a program takes that for granted. A pause amid it has
+// it made again, from where it was (written).
 static Count guestio(void *ctx, i32 stream, Iov *v, i32 n, i64 timeout)
 {
     Guest *g     = (Guest *)ctx;
     Count  c     = {};
     b32    put   = stream > 0;
-    b32    was0  = 0;               // the owner had taken it all
+    b32    tell  = 0;               // the owner is to know of it
     iz     total = 0;
     for (i32 i = 0; i < n; i++) {
         total += v[i].len;
@@ -712,25 +791,31 @@ static Count guestio(void *ctx, i32 stream, Iov *v, i32 n, i64 timeout)
     i64 now   = os_clock(g->os, CLK_MONOTONIC);
     i64 until = timeout<0 ? -1 : addsat(now, (u64)timeout);
     glock(g);
+    c.n = put ? g->written : 0;
+    g->written = 0;
     for (;;) {
         iz have = stream<0 ? 0 : put ? outroom(g, stream)
                                      : g->in.end - g->in.beg;
         if (g->kill || g->pause) {
+            g->written = c.n;
+            c.n   = 0;
             c.err = E_INTR;
             break;
         } else if (have) {
-            was0 = g->runbeg == g->runend;
-            for (i32 i = 0; i<n && have; i++) {
-                iz len = v[i].len<have ? v[i].len : have;
-                if (put) {
-                    ringput(g->out+stream, v[i].buf, len);
-                } else {
-                    ringget(&g->in, v[i].buf, len);
-                }
-                c.n  += len;
-                have -= len;
+            b32 none  = g->runbeg == g->runend;
+            iz  moved = ringmove(put ? g->out+stream : &g->in, v, n, c.n, have, put);
+            c.n += moved;
+            if (put) {
+                outran(g, stream, moved);
+                tell |= none;       // the owner had taken it all
+            } else {
+                tell = g->in.beg==g->in.end && !g->ineof;   // it may have more
             }
-            break;
+            if (!put || c.n>=total || until>=0) {
+                break;
+            }
+            g->waits = 0;           // the next wait for room is another, to tell of
+            continue;
         } else if (!stream && g->ineof) {
             break;
         } else if (until>=0 && now>=until) {
@@ -744,18 +829,10 @@ static Count guestio(void *ctx, i32 stream, Iov *v, i32 n, i64 timeout)
         await(g, until);
         now = os_clock(g->os, CLK_MONOTONIC);
     }
+    tell    |= g->waits != 0;       // it's over
     g->waits = 0;
-    if (put && c.n) {
-        iz last = (g->runend - 1) & (countof(g->order)-1);
-        if (g->runend==g->runbeg || g->order[last]!=stream) {
-            last           = g->runend++ & (countof(g->order)-1);
-            g->order[last] = (u8)stream;
-            g->runs[last]  = 0;
-        }
-        g->runs[last] += c.n;
-    }
     gunlock(g);
-    if (put && was0) {
+    if (tell) {
         changed(g);
     }
     return c;
@@ -772,10 +849,7 @@ static int guesthook(void *ctx, swashm_DebugEvent *e)
     if (!in.ok) {
         return SWASHM_DEBUG_ABORT;
     } else if (e->event==SWASHM_EV_FAULT && g->w && g->w->exited) {
-        if (g->conf.stopexit) {     // proc_exit's trap
-            why = STOP_EXIT;
-            g->conf.onhost(g->conf.ctx, why);
-        }
+        why = 0;                    // proc_exit's trap: it's no fault
     } else if (g->conf.onevent(g->conf.ctx, e, in.pause)) {
         why = STOP_EVENT;
     }
@@ -870,11 +944,9 @@ static int stub(swashm_Call *c)
         if (!enterctx(g).ok) {
             return SWASHM_INTERRUPTED;
         }
-        int r = conf->onimport(conf->ctx, s->import, c);
+        int status = conf->onimport(conf->ctx, s->import, c);
         leavectx(g);
-        return r;
-    } else if (conf->stubs == STUB_TRAP) {
-        return swashm_trap(c, swashm_str("unknown import"));
+        return status;
     } else if (conf->stubs==STUB_STOP && !c->resumed && !r->always) {
         takeargs(g, s->import, c);
         return SWASHM_YIELDED;
@@ -928,6 +1000,31 @@ static void saymessage(void *ctx, Str s)
     g->nwords += len;
 }
 
+// Put a file in the place of the guest's stdin, as a shell does. 0 if it
+// can't be read.
+static b32 openinput(Guest *g, Arena scratch)
+{
+    Str  path = fromswashm(g->conf.input);
+    iz   h    = openfile(scratch, path);
+    Stat st   = {};
+    if (h != -1) {
+        st = os_stat(g->os, scratch, h, {});
+    }
+    if (h==-1 || st.err || st.type==FT_DIR) {
+        if (h != -1) os_close(g->os, h);
+        fail(g->err, "cannot read ", path);
+        return 0;
+    }
+    Fd *f = g->w->fds;
+    *f      = {};
+    f->h    = h;
+    f->type = st.type;
+    f->base = typerights(st.type, 0) & R_STDIO;
+    f->pos  = -1;
+    f->open = 1;
+    return 1;
+}
+
 // Make the instance and get it ready to call. 0 if that failed, or ended.
 static b32 instantiate(Guest *g)
 {
@@ -944,6 +1041,8 @@ static b32 instantiate(Guest *g)
                        g->err, {guestio, g});
         if (!g->w) {
             return 0;               // a mount: it said so
+        } else if (g->conf.input.data && !openinput(g, g->w->scratch)) {
+            return 0;
         }
     }
 
@@ -1035,6 +1134,9 @@ static void guestmain(Guest *g)
         g->result = callexport(g, g->exp, g->args, g->nargs, g->results,
                                g->nresults);
         ok = !g->result.status;
+        if (g->w && g->exp==g->entry) {
+            closewasi(g->w);        // as when its process ends
+        }
     }
     if (g->begun && enterctx(g, 1).ok) {
         g->conf.onend(g->conf.ctx);
@@ -1130,7 +1232,7 @@ static iz loadperm(Str wasm)
            (wasm.len - custom)*SWASHM_LOAD_PERM_PER_BYTE_DEBUG;
 }
 
-GuestOpen guestopen(swashm_Str wasm, int flags)
+GuestOpen guestopen(swashm_Str wasm)
 {
     GuestOpen r = {};
     r.load.status = SWASHM_OOM;
@@ -1145,8 +1247,8 @@ GuestOpen guestopen(swashm_Str wasm, int flags)
         swashm_Arena      perm    = {permmem, permmem+permlen};
         swashm_Arena      scratch = {loadmem, loadmem+scratchlen};
         swashm_LoadConfig lc      = {};
-        lc.flags = SWASHM_LOAD_NAMES | SWASHM_LOAD_CUSTOM |
-                   SWASHM_LOAD_BORROW | (unsigned)flags;
+        lc.flags = SWASHM_LOAD_NAMES | SWASHM_LOAD_CUSTOM | SWASHM_LOAD_BORROW |
+                   SWASHM_LOAD_DEBUG;
         r.load = swashm_load(&perm, scratch, wasm, &lc);
         byte *tail = (byte *)(((uz)perm.beg + 0xffff) & ~(uz)0xffff);
         if (r.load.module && tail<permmem+permlen) {
@@ -1255,7 +1357,6 @@ GuestListing guestlisting(Guest *g)
         r.nlines  = l->nlines;
         r.offsets = l->ioff;
         r.lines   = l->iline;
-        r.funcs   = l->ifunc;
         r.ninsts  = l->ninsts;
     }
     return r;
@@ -1361,7 +1462,7 @@ static Str keep(Arena *a, swashm_Str s)
 
 int guestconfig(Guest *g, GuestConfig *c)
 {
-    iz need = 0;
+    iz need = c->input.len;
     for (i32 i = 0; i < c->nargs; i++) {
         need += c->args[i].len + (iz)sizeof(Str);
     }
@@ -1395,6 +1496,9 @@ int guestconfig(Guest *g, GuestConfig *c)
     for (i32 i = 0; i < c->nmounts; i++) {
         GuestMount m = c->mounts[i];
         g->opt.mounts[i] = {keep(&a, m.host), keep(&a, m.guest), m.ro};
+    }
+    if (c->input.data) {
+        g->conf.input = toswashm(keep(&a, c->input));
     }
     g->conftop = a;
     return 1;
@@ -1467,8 +1571,9 @@ int guestcall(Guest *g, swashm_Size exp, swashm_Val *args, int nargs)
     for (i32 i = 0; i < nargs; i++) {
         g->args[i] = args[i];
     }
-    g->pause = 0;
-    g->state = GUEST_RUNNING;       // from here on ctx is the guest's
+    g->pause   = 0;
+    g->written = 0;
+    g->state   = GUEST_RUNNING;     // from here on ctx is the guest's
     b32 ok   = startthread(g);
     if (!ok) {
         g->state = state;
@@ -1487,6 +1592,16 @@ void guestgo(Guest *g)
     }
     gunlock(g);
     gwake(g);
+}
+
+void guestwait(Guest *g, int ms)
+{
+    i64 end = os_clock(g->os, CLK_MONOTONIC) + (i64)ms*1000000;
+    glock(g);
+    while (g->state==GUEST_RUNNING && !g->waits && os_clock(g->os, CLK_MONOTONIC)<end) {
+        owait(g, end);
+    }
+    gunlock(g);
 }
 
 void guestpause(Guest *g)

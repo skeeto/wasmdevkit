@@ -1,0 +1,58 @@
+# Find, and what is copied, by a clipboard that isn't the user's
+# command: session-O0.wasm
+wait ready
+key Ctrl+F
+type SCANF
+key F3
+expect cursor session.cpp:63
+# Escape leaves the pattern as it was typed, and the keys with the source
+key Escape
+frames 3
+expect find SCANF
+key Ctrl+Home
+expect cursor session.cpp:1
+key F3
+expect cursor session.cpp:63
+# Without a selection it's the line
+key Ctrl+C
+expect clip     if (scanf("%d", &n) != 1) {|
+key Home
+key Shift+Down
+key Ctrl+C
+expect clip     if (scanf("%d", &n) != 1) {|
+key Down
+key Shift+End
+key Ctrl+C
+expect clip     }
+# From the console, by the key and by the menu, though that takes the focus
+key F5
+wait input
+click 1010 611
+click 1010 611
+key Ctrl+Home
+key Shift+End
+key Ctrl+C
+expect clip limit 7, sum 68
+clip none
+click 60 13
+frames 3
+click 80 36
+frames 3
+expect clip limit 7, sum 68
+key Shift+F5
+wait ready
+# All of the disassembly, whose rows quote sources that weren't read yet
+drop app-O2.wasm
+wait ready
+key Ctrl+F11
+frames 2
+key Ctrl+Home
+key Ctrl+Shift+End
+key Ctrl+C
+key Ctrl+Home
+key Ctrl+F
+type (func $main
+key Enter
+key Escape
+frames 2
+expect steps instruction

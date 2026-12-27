@@ -25,22 +25,18 @@ enum : i64 {
 
 enum : i32 {              // an instance's marks, past Swashm's
     MARK_POINT = 1 << 2,  // a breakpoint on a line
-    MARK_ONCE  = 1 << 3,  // the line the guest is to run to
-    MARK_STEP  = 1 << 4,  // where a step may end, or learns where it is
-    MARK_ADDR  = 1 << 5,  // a breakpoint on an instruction
+    MARK_STEP  = 1 << 3,  // where a step may end, or learns where it is
+    MARK_ADDR  = 1 << 4,  // a breakpoint on an instruction
 };
 
 enum : i32 {      // why the guest stopped
     HALT_NONE,
     HALT_BREAK,   // at a breakpoint
-    HALT_LINE,    // at the line it was to run to
     HALT_STEP,    // its step ended
     HALT_PAUSE,   // as asked, wherever it was: its step may still go on
-    HALT_ENTRY,   // at its first line
     HALT_TRAP,    // it trapped, or threw what nothing catches
     HALT_THROW,   // it threw what something catches
     HALT_IMPORT,  // it called what nothing defines
-    HALT_EXIT,    // it called exit
 };
 
 enum : i32 {   // how it goes on
@@ -48,7 +44,6 @@ enum : i32 {   // how it goes on
     GO_OVER,   // by line
     GO_INTO,
     GO_OUT,
-    GO_LINE,   // to a line
     GO_OVER1,  // by instruction
     GO_INTO1,
     GO_OUT1,
@@ -81,16 +76,15 @@ struct Dbg {
 
     // What stops the guest
     Slice<DbgPoint>   points;    // by dbgpoints
+    u64               lines[64]; // which lines those may be on, a bit for a hash
     DbgWhen          *when;      // null: each one does
     void             *whenctx;
-    b32               entry;     // its first line, once
     b32               throws;    // what it throws, though that is caught
 
     // Its run
     swashm_Exec      *exec;
     swashm_Instance  *inst;      // once its sites are marked
     b32               starting;  // it has run no code yet
-    DbgPoint          once;      // the line to run to
     iz                depth;     // its frames, at this event or stop,
     b32               hosted;    // the innermost a host function's
 
@@ -107,8 +101,6 @@ struct Dbg {
     i32               haltcall;  // which of the calls there, its first frame's
     i32               haltpoint; // HALT_BREAK: the breakpoint's id
     i32               haltmarks; // the site's marks as it came to that
-    i64               stops;
-    i64               events;    // the hook's calls
     Slice<swashm_DebugFrame> frames;  // the innermost DBG_FRAMES
 };
 
@@ -186,42 +178,52 @@ static void dbgstepmark(Dbg *d, b32 on)
     }
 }
 
-// Which breakpoints a place is of: MARK_POINT for one of the user's,
-// MARK_ONCE for the line that the guest is to run to.
-static i32 dbgbreaks(Dbg *d, DbgPlace *l)
+static u32 dbglinehash(i32 file, i32 line)  // of 12 bits
 {
-    i32 r = 0;
-    for (iz k = 0; k<d->points.len && l->flags&PLACE_BREAK; k++) {
-        DbgPoint *b = &d->points[k];
-        r |= !b->off && !b->at && b->line==l->line && b->file==l->file ? (i32)MARK_POINT : 0;
-    }
-    b32 once = l->flags&PLACE_BREAK && d->once.line==l->line && d->once.file==l->file;
-    return r | (once ? (i32)MARK_ONCE : 0);
+    return ((u32)file*31 + (u32)line)*0x9e3779b1 >> 20;
 }
 
-// Mark the instance's sites, for breakpoints, the line to run to, and
-// steps: before it runs, and each time that those change (dbgpoints).
+static b32 dbgbreaks(Dbg *d, DbgPlace *l)  // whether a breakpoint is on a place's line
+{
+    u32 h     = dbglinehash(l->file, l->line);
+    b32 maybe = l->flags&PLACE_BREAK && d->lines[h/64]>>(h%64) & 1;
+    for (iz k = 0; k<d->points.len && maybe; k++) {
+        DbgPoint *b = &d->points[k];
+        if (!b->off && !b->at && b->line==l->line && b->file==l->file) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Mark the instance's sites, for breakpoints and steps: before it runs, and
+// each time that those change (dbgpoints).
 static void dbgmark(Dbg *d)
 {
     if (!d->inst) {
         return;
     }
+    for (iz i = 0; i < countof(d->lines); i++) {
+        d->lines[i] = 0;
+    }
+    for (iz i = 0; i < d->points.len; i++) {
+        u32 h = dbglinehash(d->points[i].file, d->points[i].line);
+        d->lines[h/64] |= (u64)(!d->points[i].at) << (h%64);
+    }
     for (iz i = 0; i < d->places.len;) {
         u32 at = d->places[i].at;
-        i32 m  = SWASHM_MARK_STMT;
+        b32 is = 0;
         for (; i<d->places.len && d->places[i].at==at; i++) {
-            m |= dbgbreaks(d, &d->places[i]);
+            is |= dbgbreaks(d, &d->places[i]);
         }
-        m |= m & (MARK_POINT|MARK_ONCE) ? (i32)SWASHM_MARK_BREAK : 0;
-        swashm_debugmark(d->inst, at, m);
+        i32 more = is ? MARK_POINT | (i32)SWASHM_MARK_BREAK : 0;
+        swashm_debugmark(d->inst, at, SWASHM_MARK_STMT | more);
     }
     for (iz i = 0; i < d->points.len; i++) {
         iz at = (iz)d->points[i].at;
-        if (at) {
-            i32 had = swashm_debugmark(d->inst, at, -1) & ~((i32)MARK_ADDR | (i32)SWASHM_MARK_BREAK);
-            had |= had & (MARK_POINT|MARK_ONCE) ? (i32)SWASHM_MARK_BREAK : 0;
-            had |= d->points[i].off ? 0 : (i32)MARK_ADDR | (i32)SWASHM_MARK_BREAK;
-            swashm_debugmark(d->inst, at, had);
+        if (at && !d->points[i].off) {
+            i32 had = swashm_debugmark(d->inst, at, -1);
+            swashm_debugmark(d->inst, at, had | MARK_ADDR | SWASHM_MARK_BREAK);
         }
     }
     if (d->step.how) {
@@ -239,7 +241,7 @@ static void dbgpoints(Dbg *d, Slice<DbgPoint> points)
         i32 had = at ? swashm_debugmark(d->inst, at, -1) : -1;
         if (had >= 0) {
             had &= ~(i32)MARK_ADDR;
-            had &= had & (MARK_POINT|MARK_ONCE) ? -1 : ~(i32)SWASHM_MARK_BREAK;
+            had &= had & MARK_POINT ? -1 : ~(i32)SWASHM_MARK_BREAK;
             swashm_debugmark(d->inst, at, had);
         }
     }
@@ -250,18 +252,13 @@ static void dbgpoints(Dbg *d, Slice<DbgPoint> points)
 
 // Stops
 
-// The step under way is over, and so is the run to a line.
-static void dbgstepend(Dbg *d)
+static void dbgstepend(Dbg *d)  // the step under way is over
 {
     if (d->step.how) {
         dbgstepmark(d, 0);
         d->step = {};
         d->stepsites[0] = d->stepsites[1] = 0;
         d->stepleft = 0;
-    }
-    if (d->once.line) {
-        d->once = {};
-        dbgmark(d);
     }
     dbgarm(d, SWASHM_STEP_NONE, 0);
 }
@@ -281,10 +278,8 @@ static void dbglook(Dbg *d, i32 call = DBG_INNER)
 static void dbghalt(Dbg *d, i32 kind, i32 call = DBG_INNER)
 {
     d->halt = kind;
-    d->stops++;
     dbglook(d, call);
     if (kind != HALT_PAUSE) {
-        d->entry = 0;
         dbgstepend(d);
     }
 }
@@ -314,7 +309,7 @@ static void dbgstepgo(Dbg *d, i32 how)
 {
     b32 few = d->step.how && d->step.how!=SWASHM_STEP_INTO;
     if (few && !d->stepleft && d->step.up.depth && d->step.how==SWASHM_STEP_OUT &&
-            d->step.in.at==I64MAX) {
+            d->step.in.at==I64MAX && !d->step.in.was) {
         d->stepleft = 1;  // its line is done, so the rest of the call is nothing to it
         dbgstepmark(d, 1);
     }
@@ -330,6 +325,7 @@ static i32 dbgstepin(Dbg *d, i32 how, b32 rest, swashm_DebugFrame *f, iz n, DbgL
     d->step.how  = how;
     d->step.rest = rest;
     d->step.in   = in;
+    d->step.in.was = dbgturning(&d->src, d->places, in) ? in.at : 0;
     d->step.up   = dbgcaller(&d->src, &d->vars, in);
     d->step.out  = c<0 ? DbgLine{} : dbgframeline(d, f+c, in.depth-c, f[c].frame.offset);
     d->stepsites[0] = swashm_debugfunc(d->module, in.func).start;
@@ -422,13 +418,12 @@ static DbgCome dbgcome(Dbg *d, i32 func, i64 at, i32 marks, DbgPlace *place, b32
             t->back = amid && !t->rest;
         }
         b32 more = dbgmore(t, depth, func, place);
-        i32 here = more || !place || !(marks & (MARK_POINT|MARK_ONCE)) ? 0 : dbgbreaks(d, place);
-        r.kind = here&MARK_POINT && dbghit(d, at, place) ? HALT_BREAK
-               : here&MARK_ONCE                          ? HALT_LINE : HALT_NONE;
+        b32 here = place && !more && marks&MARK_POINT && dbgbreaks(d, place);
+        r.kind = here && dbghit(d, at, place) ? HALT_BREAK : HALT_NONE;
         if (!r.kind && t->how && ask) {
             r.how  = dbgmove(t, &d->vars, depth, func, r.call, place, more);
             r.how  = r.how || place ? r.how : dbgstepback(d, at, r.call);
-            r.kind = r.how ? HALT_NONE : d->entry ? HALT_ENTRY : HALT_STEP;
+            r.kind = r.how ? HALT_NONE : HALT_STEP;
         }
         place = place ? dbgdeeper(d->places, place) : 0;
     } while (!r.kind && place);
@@ -449,7 +444,7 @@ static DbgCome dbgarrive(Dbg *d, swashm_Frame *f, i32 marks, b32 ends)
         return r;
     }
     b32 ask = ends && d->step.how;
-    if (ask || marks&(MARK_POINT|MARK_ONCE)) {
+    if (ask || marks&MARK_POINT) {
         DbgStep was = d->step;
         dbgsited(&d->step, d->depth, f->funcidx,
                  f->offset == swashm_debugfunc(d->module, f->funcidx).start);
@@ -473,7 +468,6 @@ static void dbgbegin(Dbg *d, swashm_Exec *x)
     d->exec     = x;
     d->inst     = 0;
     d->starting = 1;
-    d->once     = {};
     d->step     = {};
     d->halt     = HALT_NONE;
     d->stepsites[0] = d->stepsites[1] = 0;
@@ -481,8 +475,7 @@ static void dbgbegin(Dbg *d, swashm_Exec *x)
     dbgarm(d, SWASHM_STEP_INTO, 0);  // to mark it before a start function runs
 }
 
-// Its instance is made, or an export of that is about to be called. If the
-// guest is to stop at its first line, it has yet to come to one.
+// Its instance is made, or an export of that is about to be called.
 static void dbgcalling(Dbg *d, swashm_Instance *inst)
 {
     if (d->starting) {
@@ -490,9 +483,8 @@ static void dbgcalling(Dbg *d, swashm_Instance *inst)
         d->inst     = inst;
         dbgmark(d);
     }
-    d->step     = {};
-    d->step.how = d->entry ? SWASHM_STEP_INTO : SWASHM_STEP_NONE;  // from no frame
-    dbgarm(d, d->step.how, SWASHM_MARK_STMT);
+    d->step = {};
+    dbgarm(d, SWASHM_STEP_NONE, SWASHM_MARK_STMT);
 }
 
 // That call is over, however it ended, and its step with it.
@@ -517,7 +509,6 @@ static void dbgdropped(Dbg *d)
 static i32 dbgevent(Dbg *d, swashm_DebugEvent *e, b32 pause)
 {
     swashm_DebugFrame f = {};
-    d->events++;
     d->depth  = swashm_debugframes(e->exec, &f, 1);
     d->hosted = d->depth && f.frame.funcidx<0;
     if (e->event==SWASHM_EV_FAULT || e->event==SWASHM_EV_THROW) {
@@ -550,8 +541,7 @@ static i32 dbgevent(Dbg *d, swashm_DebugEvent *e, b32 pause)
     return r.kind;
 }
 
-// It stopped in a host function, not by an event (HALT_PAUSE, HALT_IMPORT,
-// HALT_EXIT).
+// It stopped in a host function, not by an event (HALT_PAUSE, HALT_IMPORT).
 static void dbghost(Dbg *d, i32 kind)
 {
     d->haltmarks = 0;
@@ -596,11 +586,11 @@ static DbgCome dbgstepbegin(Dbg *d, Arena scratch, i32 how, b32 rest)
 
 // How the guest is to go on from its stop (GO_*), which it then may, unless
 // this gives a HALT_*: then it is at another stop at once, without running.
-static i32 dbggo(Dbg *d, Arena scratch, i32 how, i32 file = 0, i32 line = 0)
+static i32 dbggo(Dbg *d, Arena scratch, i32 how)
 {
     i32 was = d->halt;
     d->halt = HALT_NONE;
-    if (!was || was==HALT_TRAP || was==HALT_EXIT) {
+    if (!was || was==HALT_TRAP) {
         return HALT_NONE;  // it isn't stopped, or only ends
     } else if (how==GO_ASWAS && was==HALT_PAUSE) {
         // Its step is as dbgevent left it. But a breakpoint may have been
@@ -618,16 +608,11 @@ static i32 dbggo(Dbg *d, Arena scratch, i32 how, i32 file = 0, i32 line = 0)
         return r.kind;
     }
 
-    d->entry = 0;
     dbgstepend(d);
     if (how>=GO_OVER1 && how<=GO_OUT1) {
         dbgarm(d, how==GO_OVER1 ? SWASHM_STEP_OVER
                 : how==GO_INTO1 ? SWASHM_STEP_INTO : SWASHM_STEP_OUT, 0);
         return HALT_NONE;
-    } else if (how == GO_LINE) {
-        d->once.file = file;
-        d->once.line = line;
-        dbgmark(d);
     }
     i32 step = how==GO_OVER ? SWASHM_STEP_OVER
              : how==GO_INTO ? SWASHM_STEP_INTO : SWASHM_STEP_OUT;

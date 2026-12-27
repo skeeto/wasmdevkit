@@ -5,31 +5,31 @@ expect state Ready
 expect title session-O0.wasm - wasm-debug
 expect cursor session.cpp:53
 key F10
-wait stopped
+wait paused
 expect place session.cpp:53 main
-expect state Stopped
-expect title session-O0.wasm (stopped) - wasm-debug
+expect state Paused
+expect title session-O0.wasm (paused) - wasm-debug
 key F10
-wait stopped
+wait paused
 key F11
-wait stopped
+wait paused
 expect place session.cpp:55 main
 expect vars argc=2|limit=7|sum=0|g=0|n=0|w=0|i=0
 key F11
-wait stopped
+wait paused
 key F11
-wait stopped
+wait paused
 expect place session.cpp:17 mix
 key Shift+F11
-wait stopped
+wait paused
 expect place session.cpp:56 main
 key F5
 wait input
-expect state Running: it waits for input
+expect state Running: waiting for input
 expect output limit 7, sum 68|guarded -796|
 key F6
-wait stopped
-expect state Stopped, as it waited in a call of the system
+wait paused
+expect state Paused while waiting in a system call
 expect place session.cpp:63 main
 key F5
 wait input
@@ -48,3 +48,16 @@ key Shift+F5
 wait ready
 expect state Stopped
 expect notice
+# Another module takes the command's place, though that is being edited
+key Ctrl+L
+type z
+drop hello.wasm
+wait ready
+expect command hello.wasm
+expect title hello.wasm - wasm-debug
+key F5
+wait ready
+expect state Exited with 0
+drop session-O0.wasm
+wait ready
+expect command session-O0.wasm

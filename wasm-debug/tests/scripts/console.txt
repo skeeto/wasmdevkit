@@ -1,0 +1,163 @@
+# The console: it follows its end until the user scrolls, and takes input
+# command: talk.wasm
+wait ready
+key F5
+wait input
+key Ctrl+`
+type m 40
+key Enter
+wait input
+frames 3
+expect console 33-43 of 43 end
+# Though a line is too wide for it, and is zoomed
+type w 200
+key Enter
+wait input
+frames 3
+type m 3
+key Enter
+wait input
+frames 3
+expect console 42-51 of 51 end
+key Ctrl+=
+frames 3
+type m 1
+key Enter
+wait input
+frames 3
+expect console 46-54 of 54 end
+key Ctrl+0
+frames 3
+# Scrolled away it stays there, and at its end again it follows
+move 1100 700
+wheel 3
+frames 3
+expect console 36-45 of 54
+type m 5
+key Enter
+wait input
+frames 3
+expect console 36-45 of 61
+wheel -20
+frames 3
+expect console 52-61 of 61 end
+type m 1
+key Enter
+wait input
+frames 3
+expect console 55-64 of 64 end
+# Undo isn't the end of the input
+type x
+key Ctrl+Z
+frames 3
+expect input
+expect state Running: waiting for input
+# A paste of lines takes the place of what is selected
+type tail
+key Ctrl+A
+clip m 1|m 2|m
+key Ctrl+V
+wait input
+frames 3
+expect input m
+expect console 62-71 of 71 end
+key Home
+clip w 5|
+key Ctrl+V
+wait input
+frames 3
+expect input m
+# With nothing after its last line, what was selected is gone all the same
+key Ctrl+A
+clip w 5|
+key Ctrl+V
+wait input
+frames 3
+expect input
+# Nothing is left of it to the next run, nor how far it was scrolled aside
+key Ctrl+Shift+F5
+wait input
+frames 3
+expect console 1-1 of 1 end
+click 1283 824
+wait ready
+expect state Exited with 0
+key F5
+wait input
+key Ctrl+`
+type q
+key Enter
+wait ready
+expect state Exited with 0
+# As in a terminal, Ctrl+Z ends it, if there's nothing to undo
+key F5
+wait input
+key Ctrl+L
+key Ctrl+`
+type m 2
+key Enter
+wait input
+key Ctrl+Z
+wait ready
+expect state Exited with 2
+# What was copied from is gone by the time of the key
+key F5
+wait input
+type m 300
+key Enter
+wait input
+click 1100 700
+key Ctrl+Shift+F5
+key Ctrl+C
+key Ctrl+C
+wait input
+key Ctrl+C
+expect clip ready|
+key Shift+F5
+wait ready
+# Its keys work as it's gone to by its tab, from what shows
+key F5
+wait input
+key Ctrl+`
+type m 60
+key Enter
+wait input
+frames 3
+expect console 53-63 of 63 end
+click 980 584
+frames 3
+key PageUp
+frames 2
+expect console 44-54 of 63
+key Ctrl+A
+key Ctrl+C
+key Ctrl+End
+frames 2
+expect console 53-63 of 63 end
+# A tab is input like any other
+key Ctrl+`
+type q
+key Tab
+type 1
+expect input q	1
+key Enter
+wait ready
+expect state Exited with 60
+# A command that is mistaken ends nothing
+key F5
+wait input
+key Ctrl+L
+key End
+type  <
+key Enter
+frames 5
+expect state Running: waiting for input
+key Ctrl+L
+key Ctrl+A
+type nosuch.wasm
+key Enter
+frames 5
+expect state Running: waiting for input
+expect title talk.wasm (running) - wasm-debug
+key Shift+F5
+wait ready

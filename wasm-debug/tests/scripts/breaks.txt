@@ -21,22 +21,22 @@ key Ctrl+G
 type 53
 key Enter
 key Ctrl+F11
-expect cursor @1012
+expect cursor 0x0003f4
 key Down
-expect cursor @1014
+expect cursor 0x0003f6
 key F9
-expect breaks session.cpp:53|session.cpp:48|@1014
+expect breaks session.cpp:53|session.cpp:48|0x0003f6
 key F5
-wait stopped
-expect state Stopped at a breakpoint
+wait paused
+expect state Paused at a breakpoint
 expect place session.cpp:53 main
 key F5
-wait stopped
-expect state Stopped at a breakpoint
+wait paused
+expect state Paused at a breakpoint
 # By instruction, as the focus is there
 key F10
-wait stopped
-expect cursor @1016
+wait paused
+expect cursor 0x0003f8
 key Ctrl+Shift+F9
 expect breaks
 # To the cursor
@@ -46,9 +46,9 @@ key Ctrl+G
 type 60
 key Enter
 key Ctrl+F10
-wait stopped
+wait paused
 expect place session.cpp:60 main
-expect state Stopped
+expect state Paused
 # Find
 key Ctrl+F
 type SCANF

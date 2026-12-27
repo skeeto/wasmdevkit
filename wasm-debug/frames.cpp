@@ -1,8 +1,8 @@
 // frames.cpp: the frames of a stop, and what their variables hold
 //
 // From Prospero's plugin.cpp (plugframes to plugwasm), for whichever thread
-// has the Dbg: the window's at a stop, or the guest's as it asks about a
-// breakpoint's condition (DbgWhen).
+// has the Dbg: the window's at a stop. As a breakpoint is asked whether it
+// stops the guest (DbgWhen), that's the guest's.
 //
 // This is free and unencumbered software released into the public domain.
 
@@ -10,6 +10,7 @@
 // the compiler put inline there, in the frame after it.
 struct DbgFrame {
     iz  frame;  // in Dbg.frames
+    i64 at;     // the offset where it is, or not above 0 for a host function
     i32 call;   // in DwInfo.calls, -1 if it isn't known
     Str name;
     i32 file;   // where it is, in LineInfo.files, or -1,
@@ -17,16 +18,23 @@ struct DbgFrame {
     b32 own;    // in the user's own code
 };
 
-static Str fromswashm(swashm_Str s)
+// Whether a trap has no line, as clang merged it with others of its function.
+// Then the line before is of any code, not of what failed.
+static b32 dbgmerged(Dbg *g)
 {
-    return {(u8 *)s.data, (iz)s.len};
+    i64 at = g->frames.len ? g->frames[0].frame.offset : -1;
+    if (g->halt!=HALT_TRAP || at<0 || g->wasm[(iz)at]!=WASM_UNREACHABLE) {
+        return 0;
+    }
+    LineRow *r = linerowat(&g->src, (iz)at);
+    return r && !r->line && !dbgtrapmsg(&g->vars, dwcallat(&g->vars, (iz)at));
 }
 
 // The frames of the stop, the innermost first.
 static Slice<DbgFrame> dbgframes(Dbg *g, Arena *a)
 {
     Slice<DbgFrame> r = {};
-    DwInfo      *d = &g->vars;
+    DwInfo         *d = &g->vars;
     d->work = DW_LOOK;
     for (iz i = 0; i<g->frames.len && r.len<DBG_FRAMES; i++) {
         swashm_Frame *f  = &g->frames[i].frame;
@@ -34,9 +42,14 @@ static Slice<DbgFrame> dbgframes(Dbg *g, Arena *a)
         if (f->offset >= 0) {
             at = dbgline(&g->src, d, g->places, f->offset);
         }
-        i32   call = f->offset<0 ? -1 : at.call;
+        if (!i && dbgmerged(g)) {
+            at.file = -1;
+            at.line = 0;
+        }
+        i32      call = f->offset<0 ? -1 : at.call;
         DbgFrame t    = {};
         t.frame = i;
+        t.at    = f->offset;
         t.file  = f->offset<0 ? -1 : at.file;
         t.line  = at.line;
         t.own   = f->offset>=0 && dbgmine(&g->src, d, g->places, f->offset);
@@ -49,7 +62,7 @@ static Slice<DbgFrame> dbgframes(Dbg *g, Arena *a)
             t.call = call;
             t.name = dwname(d, dwcalldie(d, call));
             t.own  = t.file>=0 && g->src.files[t.file].own;
-            r = push(a, r, t);
+            r = dbgtrapmsg(d, call) ? r : push(a, r, t);
             t.file = c->file;
             t.line = c->line;
             t.own  = t.file>=0 && g->src.files[t.file].own;
@@ -215,7 +228,8 @@ static Str framestore(DwView *v, Arena scratch, Str path, u64 value)
     DwDie t   = dwbare(v->d, o.type);
     i64   n   = dwbytesof(v, o.type, o.dim);
     i64   as  = t.tag==DW_TAG_base ? dwnum(dwattr(v->d, &t, DW_AT_encoding), 0) : 0;
-    b32   is  = t.tag==DW_TAG_enum || dwispointer(t.tag) || (t.tag==DW_TAG_base && as!=DW_ATE_float);
+    b32   is  = t.tag==DW_TAG_enum || dwispointer(t.tag) ||
+                (t.tag==DW_TAG_base && as!=DW_ATE_float);
     Str   why = o.why;
     if (why.len) {
         return why;

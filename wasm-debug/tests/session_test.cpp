@@ -9,12 +9,11 @@
 #include "engine.cpp"
 #include "tests/testos.cpp"
 #include "tests/harness.cpp"
-#include <stdlib.h>
 #include <sys/stat.h>
 #if _WIN32
 #  include <direct.h>
 #  define mkdir(path, mode) _mkdir(path)
-#  define chdir _chdir
+#  define rmdir _rmdir
 extern "C" __declspec(dllimport) void *__stdcall CreateThread(
     void *, uz, unsigned long (__stdcall *)(void *), void *, unsigned long, void *) noexcept;
 #else
@@ -40,26 +39,24 @@ static Os          os_;
 
 // The platform, by C's library
 
-static char *cpath(Arena *a, Str s)
-{
-    char *r = alloc<char>(a, s.len+1);
-    copybytes(r, s.data, s.len);
-    return r;
-}
-
 static Stamp os_stamp(Os *, Arena a, Str path)
 {
     struct stat st = {};
     Stamp       r  = {-1, 0};
-    if (!stat(cpath(&a, path), &st) && (st.st_mode&S_IFMT)==S_IFREG) {
+    if (!stat(cstr(&a, path), &st) && (st.st_mode&S_IFMT)==S_IFREG) {
         r.size = st.st_size;
         r.time = (i64)st.st_mtime;
     }
     return r;
 }
 
-static Str os_readfile(Os *, Arena *a, Str path)
+static Str held;  // a file that another program has, so that it can't be read
+
+static Str os_readfile(Os *, Arena *a, Str path, iz most)
 {
+    if (held.len && path==held) {
+        return {};
+    }
     static char name[1<<12];
     snprintf(name, sizeof(name), "%.*s", (int)path.len, (char *)path.data);
     FILE *f = fopen(name, "rb");
@@ -69,12 +66,13 @@ static Str os_readfile(Os *, Arena *a, Str path)
     fclose(f);
     Str r = readfile(a, name);
     r.data = r.data ? r.data : allocbytes(a, 1);
+    r.len  = r.len<most ? r.len : most;
     return r;
 }
 
 static b32 os_writefile(Os *, Arena a, Str path, Str data)
 {
-    char *name = cpath(&a, path);
+    char *name = cstr(&a, path);
     for (iz i = 3; i < path.len; i++) {
         if (name[i] == '/') {
             name[i] = 0;
@@ -90,16 +88,15 @@ static b32 os_writefile(Os *, Arena a, Str path, Str data)
     return !fclose(f) && ok;
 }
 
+static b32 os_isfolder(Os *, Arena a, Str path)
+{
+    struct stat st = {};
+    return !stat(cstr(&a, path), &st) && (st.st_mode&S_IFMT)==S_IFDIR;
+}
+
 static Str os_folder(Os *os, Arena *)
 {
     return os->folder;
-}
-
-static b32 os_gofolder(Os *os, Arena a, Str path)
-{
-    static Arena keep = newarena(os_reserve((iz)1<<30));
-    os->folder = clone(&keep, path);
-    return !chdir(cpath(&a, path));
 }
 
 static Str os_env(Os *, Arena *a, Str name)
@@ -156,17 +153,12 @@ static void os_thread(Os *, void (*fn)(void *), void *arg)
 
 // The window's part
 
-static Str str(char const *s)
-{
-    return {(u8 *)s, (iz)strlen(s)};
-}
-
-// Go on until it isn't at any of these states, or for so long.
+// Go on until it's done with what it's at, or for so long.
 static i32 settle(Session *s, i32 ms = 10000)
 {
     f64 end = msnow() + ms;
     for (;;) {
-        sessionlook(s);
+        sessionpoll(s);
         i32 at = sessionstate(s);
         i64 now = os_ticks(s->os);
         sessiontick(s, now);
@@ -182,7 +174,7 @@ static i32 settleinput(Session *s)  // or until it waits for input
 {
     f64 end = msnow() + 10000;
     while (msnow() < end) {
-        sessionlook(s);
+        sessionpoll(s);
         i32 at = sessionstate(s);
         if (at==AT_STOPPED || at==AT_READY || sessionguest(s).waits==WAIT_INPUT) {
             return at;
@@ -202,18 +194,24 @@ static Str statename(Session *s)
 // Where it is stopped: FILE:LINE FUNCTION, of the frame that's looked at.
 static Str place(Arena *a, Session *s)
 {
-    DbgFrame *f = sessionlooks(s);
+    DbgFrame *f = sessionframe(s);
     if (!f) {
         return s->notice.len ? s->notice : s->result.len ? s->result : statename(s);
     }
     Buf b(a);
-    if (f->file >= 0) {
-        print(&b, basename(s->mod->dbg.src.files[f->file].path));
-        print(&b, ":");
-        print(&b, (i64)f->line);
-        print(&b, " ");
-    }
+    printframe(&b, s, f);
+    print(&b, " ");
     print(&b, f->name);
+    return finish(&b);
+}
+
+static Str front(Arena *a, Session *s)  // what shows of it before it runs
+{
+    DbgPlace *p = dbgplaceat(s->mod->dbg.places, sessionfront(s));
+    Buf       b(a);
+    if (p) {
+        printplace(&b, s->mod->dbg.src.files[p->file].path, p->line, 0);
+    }
     return finish(&b);
 }
 
@@ -230,7 +228,7 @@ static Str output(Arena *a, Session *s)  // the console's lines, by a | each
 static Str variable(Arena *a, Session *s, Str path)
 {
     Slice<DwRow> r = sessioneval(s, a, path);
-    return !r.len ? Str("(none)") : r[0].why.len ? r[0].why : r[0].value;
+    return r.len ? rowvalue(&r[0]) : Str("(none)");
 }
 
 static i32 filenamed(Session *s, Str name)
@@ -250,7 +248,7 @@ static void toggle(Session *s, Str file, Str text, i32 more = 0)
     Source *src = modulesource(s->os, s->mod, newarena(s->work), f);
     for (i32 i = 1; i <= sourcelines(src); i++) {
         if (find(sourceline(src, i), text) >= 0) {
-            breaktoggle(s, f, i+more);
+            breaktoggle(s, {f, i+more, 0});
             return;
         }
     }
@@ -259,11 +257,12 @@ static void toggle(Session *s, Str file, Str text, i32 more = 0)
 
 static Session *start(Str command)  // in the guests' folder
 {
-    os_.folder = str(guests);
+    os_.folder = strof(guests);
     Session *s = newsession(&os_);
-    sessioncommand(s, command);
-    sessionready(s);
+    sessioncommand(s, s->cmd.folder, command);
+    sessionopen(s);
     settle(s);
+    sessioncommand(s, strof(guests), command);  // not one that an earlier test ran
     return s;
 }
 
@@ -276,7 +275,7 @@ static void copyfile(Arena a, char const *from, char const *to, char const *name
         printf("cannot read %s\n", p);
     }
     snprintf(p, sizeof(p), "%s/%s/%s", scratch, to, name);
-    os_writefile(&os_, a, str(p), s);
+    os_writefile(&os_, a, strof(p), s);
 }
 
 
@@ -297,8 +296,8 @@ static void testwords(Test *t)
         {"p.wasm a<b",                 "p.wasm|a<b", {}, {}},
         {"p.wasm \"<b\"",              "p.wasm|<b", {}, {}},
         {"p.wasm <",                   {}, {}, "A file is missing after <."},
-        {"p.wasm >out",                {}, {}, "This isn't a shell, but for < and a file. To "
-                                               "pass it on, quote this: >"},
+        {"p.wasm >out",                {}, {}, "This isn't a shell, so only <FILE works here. "
+                                               "To pass it on, put this in quotes: >"},
         {"",                           {}, {}, {}},
     };
     for (iz i = 0; i < countof(all); i++) {
@@ -307,7 +306,7 @@ static void testwords(Test *t)
         Buf   b(&a);
         for (iz k = 0; k<w.words.len && !w.err.len; k++) {
             print(&b, k ? Str("|") : Str{});
-            print(&b, w.words[k]);
+            print(&b, w.words[k].text);
         }
         expect(t, all[i].text, finish(&b), all[i].words);
         expect(t, "words.input", w.input, all[i].input);
@@ -316,13 +315,13 @@ static void testwords(Test *t)
         Buf c(&a);
         for (iz k = 0; k<w.words.len && !w.err.len; k++) {
             print(&c, k ? Str(" ") : Str{});
-            printword(&c, w.words[k]);
+            printword(&c, w.words[k].text);
         }
         Words again = commandwords(&a, finish(&c));
         Buf   d(&a);
         for (iz k = 0; k<again.words.len && !w.err.len; k++) {
             print(&d, k ? Str("|") : Str{});
-            print(&d, again.words[k]);
+            print(&d, again.words[k].text);
         }
         expect(t, "words.again", finish(&d), all[i].words);
     }
@@ -353,6 +352,47 @@ static void testnumbers(Test *t)
         printhex(&b, n.bits, hexdigits(n.bits));
         expect(t, all[i].text, n.ok ? finish(&b) : Str("no"), all[i].hex);
     }
+
+    // Floats: what one is printed as is read as that one again
+    static struct { Str text; u64 bits; } wide[] = {
+        {".5", 0x3fe0000000000000}, {"5.", 0x4014000000000000}, {"-0", 0x8000000000000000},
+        {"1e100", 0x54b249ad2594c37d}, {"0.9452706955539223", 0x3fee3fa85468ae3c},
+        {"4.9406564584124654e-324", 1}, {"2.4703282292062327e-324", 0},
+        {"2.4703282292062328e-324", 1},
+        {"4.94065645841246544176568792868221372365059802614e-324", 1},
+        {"2.2250738585072011e-308", 0x000fffffffffffff},
+        {"1.7976931348623157e308",  0x7fefffffffffffff},
+        {"1.7976931348623159e308", 0x7ff0000000000000}, {"1e999999999", 0x7ff0000000000000},
+        {"1e-999999999", 0}, {"9007199254740993", 0x4340000000000000},
+        {"9007199254740993.00000000000000000000000000000000000000000001", 0x4340000000000001},
+        {"0.000000000000000000000000000000000000000000000000001", 0x3557f1fb6f10934c},
+    };
+    for (iz i = 0; i < countof(wide); i++) {
+        Number n = parsenumber(wide[i].text, SWASHM_F64);
+        expect(t, wide[i].text, istr(&t->room, (i64)(n.ok && n.bits==wide[i].bits)), "1");
+    }
+    static Str bad[] = {".", "e5", "1e", "1e+", "1.2.3", "0x1p3", "1 ", "--1", ""};
+    for (iz i = 0; i < countof(bad); i++) {
+        expect(t, bad[i], istr(&t->room, parsenumber(bad[i], SWASHM_F64).ok), "0");
+    }
+    u64 rng   = 1;
+    i64 wrong = 0;
+    for (i32 i = 0; i < 20000; i++) {
+        Arena a    = t->perm;
+        rng = rng*0x3243f6a8885a308d + 1;
+        u64   bits = rng ^ rng>>29;
+        u32   half = (u32)(bits >> 32);
+        f64   v    = 0;
+        f32   w    = 0;
+        __builtin_memcpy(&v, &bits, 8);
+        __builtin_memcpy(&w, &half, 4);
+        Buf b(&a, 64), c(&a, 64);
+        dwfloat(&b, v, 8);
+        dwfloat(&c, w, 4);
+        wrong += v==v && parsenumber(finish(&b), SWASHM_F64).bits!=bits;
+        wrong += w==w && (u32)parsenumber(finish(&c), SWASHM_F32).bits!=half;
+    }
+    expect(t, "numbers.again", istr(&t->room, wrong), "0");
 }
 
 static void testconsole(Test *t)
@@ -413,7 +453,7 @@ static void testconsole(Test *t)
     conclear(&c);
     static u8 big[1<<20];
     for (iz i = 0; i < countof(big); i++) {
-        big[i] = i%50==49 ? '\n' : (u8)('a' + i%26);
+        big[i] = (u8)(i%50==49 ? '\n' : 'a' + i%26);
     }
     for (i32 i = 0; i < 100; i++) {
         conput(&c, i%2 ? CON_ERR : CON_OUT, {big, countof(big)});
@@ -422,7 +462,8 @@ static void testconsole(Test *t)
     expect(t, "console.kept", istr(&a, kept), "1");
     Str last = conline(&c, c.lines.len-2);
     expect(t, "console.last", istr(&a, last.len), "49");
-    expect(t, "console.last.run", istr(&a, c.runs[conrun(&c, c.lines[c.lines.len-2].beg)].stream), "2");
+    iz run = conrun(&c, c.lines[c.lines.len-2].beg);
+    expect(t, "console.last.run", istr(&a, c.runs[run].stream), "2");
     b32 order = c.runs.len>0 && !c.runs[0].beg && !c.lines[0].beg;
     for (iz i = 1; i < c.runs.len; i++) {
         order &= c.runs[i].beg>c.runs[i-1].beg;
@@ -436,13 +477,126 @@ static void testconsole(Test *t)
     expect(t, "console.empty", istr(&a, c.lines.len<=CON_LINES && c.lines.len>=CON_LINES/2), "1");
 }
 
+// The class of the token that a word of some code begins, as a letter.
+static Str colorof(Slice<HlTok> toks, Str code, Str word)
+{
+    static Str const names[] = {"plain", "comment", "keyword", "type", "string", "number",
+                                "directive", "variable", "function", "input", "error"};
+    iz at = find(code, word);
+    for (iz i = 0; i < toks.len; i++) {
+        if (at>=toks[i].beg && at<toks[i].end) {
+            return names[toks[i].cls];
+        }
+    }
+    return "nothing";
+}
+
+// Whether tokens cover all of some code, one after another.
+static b32 hlcovers(Slice<HlTok> toks, Str code)
+{
+    i32 at = 0;
+    for (iz i = 0; i < toks.len; i++) {
+        HlTok t = toks[i];
+        if (t.beg!=at || t.end<=t.beg || t.cls<0 || t.cls>=HL_COUNT) {
+            return 0;
+        }
+        at = t.end;
+    }
+    return at == code.len;
+}
+
+static void testcolors(Test *t)
+{
+    static struct { Str code; Str word; Str want; } source[] = {
+        {"int main(void) { return 0; }",         "int",     "type"},
+        {"int main(void) { return 0; }",         "main",    "function"},
+        {"int main(void) { return 0; }",         "return",  "keyword"},
+        {"int main(void) { return 0; }",         "0",       "number"},
+        {"#include <stdio.h>\nint x;",           "#",       "directive"},
+        {"#include <stdio.h>\nint x;",           "<stdio",  "string"},
+        {"#define F(x) x",                       "F",       "function"},
+        {"x = \"a // b\"; // c",                 "a //",    "string"},
+        {"x = \"a // b\"; // c",                 "// c",    "comment"},
+        {"/* one\ntwo */ int x;",                "two",     "comment"},
+        {"/* one\ntwo */ int x;",                "int",     "type"},
+        {"auto s = R\"x(a\"b)x\"; int y;",       "b)",      "string"},
+        {"auto s = R\"x(a\"b)x\"; int y;",       "int",     "type"},
+        {"i64 n = 1'000'000 + 0x1p-3;",          "000",     "number"},
+        {"i64 n = 1'000'000 + 0x1p-3;",          "p-3",     "number"},
+        {"static Str takehead(Str s, iz n)\n{",  "Str",     "type"},
+        {"static Str takehead(Str s, iz n)\n{",  "takeh",   "function"},
+        {"struct node { struct node *next; };",  "node",    "type"},
+        {"char c = '\\''; int x;",               "int",     "type"},
+        {"x = 'a",                               "'a",      "string"},
+    };
+    static struct { Str code; Str word; Str want; } listing[] = {
+        {"  local.get 2",                        "local",   "type"},
+        {"  local.get 2",                        "2",       "number"},
+        {"    br_if 0",                          "br_if",   "keyword"},
+        {"  call $std::f(int, char const*) const", "char",  "function"},
+        {"  global.set $__stack_pointer",        "$",       "variable"},
+        {"(func $a::b(int) (;13;) (param i32) (result i64)", "b(int)",  "function"},
+        {"(func $a::b(int) (;13;) (param i32) (result i64)", "13",      "comment"},
+        {"(func $a::b(int) (;13;) (param i32) (result i64)", "i64",     "keyword"},
+        {"(import \"env\" \"f\" (func $f (;0;)))", "env",                 "string"},
+        {"(import \"env\" \"f\" (func $f (;0;)))", "$f",                  "function"},
+        {"  f64.const -2.5e-292 (;0x03;)",       "-292",    "number"},
+        {"  i32.store offset=12 align=1",        "12",      "number"},
+        {"end)",                                 "end",     "keyword"},
+        {"",                                     "",        "nothing"},
+    };
+    for (iz i = 0; i < countof(source); i++) {
+        Arena        a = t->perm;
+        Slice<HlTok> r = hlsource(&a, source[i].code, 1);
+        expect(t, source[i].code, colorof(r, source[i].code, source[i].word), source[i].want);
+        expect(t, "colors.cover", istr(&a, hlcovers(r, source[i].code)), "1");
+    }
+    for (iz i = 0; i < countof(listing); i++) {
+        Arena        a = t->perm;
+        Slice<HlTok> r = hlinstr(&a, listing[i].code);
+        expect(t, listing[i].code, colorof(r, listing[i].code, listing[i].word), listing[i].want);
+        expect(t, "colors.cover", istr(&a, hlcovers(r, listing[i].code)), "1");
+    }
+
+    // Whatever the bytes, the tokens are all of them, in order
+    u64 rng = 1;
+    i32 bad = 0;
+    for (i32 i = 0; i < 20000; i++) {
+        static Str const some = "\"'/*\\\n#<>R(){};x0.e+$ ;\x80\xff_i";
+        Arena a = t->perm;
+        Str   s = {allocbytes(&a, 40), 0};
+        for (rng = rng*0x3243f6a8885a308d + 1; s.len < (iz)(rng>>59)+1; s.len++) {
+            rng = rng*0x3243f6a8885a308d + 1;
+            s.data[s.len] = ((Str)some)[(iz)((rng>>33) % (u64)some.len)];
+        }
+        bad += !hlcovers(hlsource(&a, s, i%2), s) + !hlcovers(hlinstr(&a, s), s);
+    }
+    expect(t, "colors.random", istr(&t->perm, bad), "0");
+}
+
+static void testtexts(Test *t)
+{
+    static struct { Str in; Str out; } all[] = {
+        {"plain",                          "plain"},
+        {"\xef\xbb\xbfint x;",             "int x;"},
+        {"caf\xc3\xa9",                    "caf\xc3\xa9"},
+        {"caf\xe9 \xfc",                   "caf\xc3\xa9 \xc3\xbc"},
+        {"\xe2\x82 cut",                   "\xc3\xa2\xc2\x82 cut"},
+        {"\xc3\xa9 and \xe9",              "\xc3\xa9 and \xc3\xa9"},
+        {"",                               ""},
+    };
+    for (iz i = 0; i < countof(all); i++) {
+        Arena a = t->perm;
+        expect(t, all[i].in, sourcetext(&a, all[i].in), all[i].out);
+    }
+}
+
 static void testprogram(Test *t)
 {
     Arena    a = t->perm;
     Session *s = start("session-O0.wasm");
     expect(t, "program.ready", statename(s), "ready");
-    DbgPlace *front = sessionfront(s);
-    expect(t, "program.front", istr(&a, front ? front->line : 0), "53");
+    expect(t, "program.front", front(&a, s), "session.cpp:53");
     toggle(s, "session.cpp", "int r = n * by;");
     sessiongo(s, GO_ON);
     settle(s);
@@ -460,7 +614,7 @@ static void testprogram(Test *t)
     v = sessionvars(s);
     expect(t, "program.changed",
            istr(&a, v->rows.len==3 && v->changed[2] && !v->changed[0] && !v->changed[1]), "1");
-    sessionframe(s, 1);
+    sessionlook(s, 1);
     expect(t, "program.up", place(&a, s), "session.cpp:18 mix");
     expect(t, "program.up.value", variable(&a, s, "v.y"), "1");
     v = sessionvars(s);
@@ -476,7 +630,7 @@ static void testprogram(Test *t)
     expect(t, "program.out", place(&a, s), "session.cpp:18 mix");
     toggle(s, "session.cpp", "int r = n * by;");
     expect(t, "program.gone", istr(&a, s->breaks.len), "0");
-    sessiongoto(s, filenamed(s, "session.cpp"), 57, 0);
+    sessiongoto(s, {filenamed(s, "session.cpp"), 57, 0});
     settle(s);
     expect(t, "program.goto", place(&a, s), "session.cpp:58 main");
     sessiongo(s, GO_ON);
@@ -501,13 +655,13 @@ static void testprogram(Test *t)
     sessiongo(s, GO_OVER1);
     settle(s);
     expect(t, "program.insn", istr(&a, s->stop.halt==HALT_STEP && !s->stop.frame), "1");
-    sessionstop(s);
+    sessionend(s);
     settle(s);
     expect(t, "program.stop", place(&a, s), "Stopped");
     sessionrestart(s);
     settleinput(s);
     expect(t, "program.restart", statename(s), "running");
-    sessionstop(s);
+    sessionend(s);
     settle(s);
     expect(t, "program.stopped", place(&a, s), "Stopped");
     expect(t, "program.output.kept", output(&a, s), "limit 7, sum 68|guarded -796|");
@@ -536,16 +690,16 @@ static void testinput(Test *t)
     for (i32 i = 0; i < 30000; i++) {
         print(&big, "line\n");
     }
-    os_writefile(&os_, t->room, str(path), finish(&big));
-    Str cmd = concat(&a, concat(&a, "echo.wasm <\"", str(path)), "\"");
-    sessioncommand(s, cmd);
+    os_writefile(&os_, t->room, strof(path), finish(&big));
+    Str cmd = concat(&a, concat(&a, "echo.wasm <\"", strof(path)), "\"");
+    sessioncommand(s, s->cmd.folder, cmd);
     sessiongo(s, GO_ON);
     settle(s, 60000);
     expect(t, "input.file", place(&a, s), "Exited with 30000");
-    sessioncommand(s, "echo.wasm <nosuch.txt");
+    sessioncommand(s, s->cmd.folder, "echo.wasm <nosuch.txt");
     sessiongo(s, GO_ON);
     settle(s);
-    expect(t, "input.nofile", takehead(s->notice, 18), "This can't be read");
+    expect(t, "input.nofile", takehead(s->result, 31), "It couldn't begin: cannot read ");
     sessionclose(s, 1000);
 }
 
@@ -559,19 +713,39 @@ static void testarguments(Test *t)
     expect(t, "arguments.output", output(&a, s),
            "argv[0] = hello.wasm|argv[1] = 5|argv[2] = b c|NAME = x|file: some text in a file|"
            "to stderr|count = 1|");
-    sessioncommand(s, "-d nowhere hello.wasm");
+    sessioncommand(s, s->cmd.folder, "-d nowhere hello.wasm");
     sessiongo(s, GO_ON);
     settle(s);
-    expect(t, "arguments.mount", s->notice, "It couldn't begin: cannot mount nowhere");
-    sessioncommand(s, "-q hello.wasm");
+    expect(t, "arguments.mount", s->notice,
+           concat(&a, concat(&a, "It couldn't begin: cannot mount ", strof(guests)), "/nowhere"));
+    sessioncommand(s, s->cmd.folder, "-q hello.wasm");
     sessiongo(s, GO_ON);
     settle(s);
     expect(t, "arguments.option", s->notice, "No such option: -q");
-    sessioncommand(s, "");
+    sessioncommand(s, s->cmd.folder, "");
     sessiongo(s, GO_ON);
     settle(s);
     expect(t, "arguments.none", s->notice, "No FILE.wasm to run");
     sessionclose(s, 1000);
+}
+
+static i32 parselast(Str place)  // the line of a FILE:LINE
+{
+    return (i32)parseint(cuthead(place, find(place, ":")+1)).val;
+}
+
+static Str textplace(Arena *a, Session *s, Str file, Str text)  // as place has it
+{
+    i32     f   = filenamed(s, file);
+    Source *src = f<0 ? 0 : modulesource(s->os, s->mod, newarena(s->work), f);
+    for (i32 i = 1; src && i<=sourcelines(src); i++) {
+        if (find(sourceline(src, i), text) >= 0) {
+            Buf b(a);
+            printplace(&b, file, i, 0);
+            return finish(&b);
+        }
+    }
+    return "no such line";
 }
 
 static void testexports(Test *t)
@@ -580,13 +754,21 @@ static void testexports(Test *t)
         {"free32.wasm addi32 2 -3",       "addi32 returned -1"},
         {"free32.wasm addi64 0x100 1",    "addi64 returned 257 (0x101)"},
         {"free32.wasm mulf32 0.5 3",      "mulf32 returned 1.5"},
-        {"free32.wasm spin2",             "It exports no function spin2, but addi32, addi64, "
+        {"free32.wasm addi32 1.5 2",      "Argument 1 must be of type i32, which this isn't: "
+                                          "1.5. In quotes it's text."},
+        {"free32.wasm addi32 \"1.5\" 2 3", "addi32 takes 2 arguments: i32, i32."},
+        {"free32.wasm addi32 4294967296 2", "Argument 1 must be of type i32, which this isn't: "
+                                          "4294967296. In quotes it's text."},
+        {"free32.wasm spin2",             "It exports no function spin2. It has addi32, addi64, "
                                           "mulf32, divf64, mixed, count, fail, spin, useask, "
                                           "sizeofptr, poke."},
+        {"mute.wasm add 1 2",             "This module exports no function at all."},
         {"free32.wasm addi32 2",          "addi32 takes 2 arguments: i32, i32."},
-        {"free32.wasm mulf32 a 1",        "Argument 1 is to be an f32, which this isn't: a"},
-        {"free32.wasm",                   "This module has no _start. To call one of its exports, "
-                                          "name it after the module, and then what it's to be given."},
+        {"free32.wasm mulf32 a 1",        "Argument 1 must be of type f32, which this isn't: a"},
+        {"free32.wasm",                   "This module has no _start. To call an export, add its "
+                                          "name and arguments to the command. It has addi32, "
+                                          "addi64, mulf32, divf64, mixed, count, fail, spin, "
+                                          "useask, sizeofptr, poke."},
         {"free64.wasm sizeofptr",         "sizeofptr returned 8"},
         {"bytes32.wasm length hello",     "length returned 5"},
         {"bytes32.wasm length \"a b\"",   "length returned 3"},
@@ -595,38 +777,64 @@ static void testexports(Test *t)
         {"bytes32.wasm sum abc 3",        "sum returned 294 (0x126)"},
         {"bytes32.wasm fill [6] secret 6", "fill returned 0"},
         {"bytes32.wasm length @mnt/input.txt", "length returned 20"},
-        {"bytes32.wasm length @nosuch",   "This can't be read: "},
+        {"bytes32.wasm length @nosuch",   "Can't read "},
+        {"bytes32.wasm length \"1234\"",   "length returned 4"},
+        {"bytes32.wasm length \"[9]\"",    "length returned 3"},
+        {"free32.wasm mulf32 \"0.5\" 3",   "mulf32 returned 1.5"},
         {"bytes64.wasm length hello",     "length returned 5"},
         {"bytes64.wasm sum [100000] 100000", "sum returned 0"},
         {"bytes32.wasm both 1.5 2.25 -4", "both returned -0.25"},
         {"reactor.wasm check 40",         "check returned 42"},
-        {"free32.wasm fail 0",            "integer divide by zero"},
+        // On its stack, not where its allocator has what it wants
+        {"bump32.wasm letters \"the quick brown fox jumps over the lazy dog, the quick brown fox\" 65",
+                                          "letters returned 51"},
+        {"bump64.wasm letters \"the quick brown fox jumps over the lazy dog, the quick brown fox\" 65",
+                                          "letters returned 51"},
+        {"ctor.wasm room 100",            "room returned 555 (0x22b)"},
+        {"free32.wasm fail 0",            "It trapped: integer division by zero"},
     };
     Session *s = start("free32.wasm");
     for (iz i = 0; i < countof(all); i++) {
-        Arena a = t->perm;
-        sessioncommand(s, all[i].command);
+        sessioncommand(s, s->cmd.folder, all[i].command);
         sessiongo(s, GO_ON);
         settle(s);
         if (sessionstate(s) == AT_STOPPED) {
-            expect(t, "exports.fault", s->stop.fault, "division by zero");
+            expect(t, "exports.fault", s->stop.fault, "trapped: integer division by zero");
             sessiongo(s, GO_ON);
             settle(s);
         }
         Str got = s->notice.len ? s->notice : s->result;
         b32 is  = find(got, all[i].end)>=0;
         expect(t, all[i].command, is ? all[i].end : got, all[i].end);
-        (void)a;
     }
     // Its first line
     Arena a = t->perm;
-    sessioncommand(s, "bytes32.wasm sum abc 3");
+    sessioncommand(s, s->cmd.folder, "ctor.wasm room 100");
+    sessiongo(s, GO_OVER);
+    settle(s);
+    expect(t, "exports.ctor", place(&a, s),
+           concat(&a, textplace(&a, s, "ctor.cpp", "// the export's first line"), " room"));
+    expect(t, "exports.ctor.arg", variable(&a, s, "want"), "100");
+    sessionend(s);
+    settle(s);
+    sessioncommand(s, s->cmd.folder, "bytes32.wasm sum abc 3");
     sessiongo(s, GO_INTO);
     settle(s);
     expect(t, "exports.first", place(&a, s), "bytes.c:15 sum");
     expect(t, "exports.arg", variable(&a, s, "n"), "3");
     expect(t, "exports.bytes", variable(&a, s, "p[1]"), "98 'b'");
     sessionclose(s, 1000);
+}
+
+static Str guestpath(Arena *a, Str name)
+{
+    return concat(a, concat(a, strof(guests), "/"), name);
+}
+
+static Str asked(Session *s)  // the import's name that it's stopped at
+{
+    i32 i = sessionasks(s);
+    return i<0 ? Str{} : fromswashm(swashm_importinfo(s->mod->dbg.module, i).name);
 }
 
 static void testimports(Test *t)
@@ -639,29 +847,75 @@ static void testimports(Test *t)
     expect(t, "imports.stop", istr(&a, s->stop.halt), istr(&a, HALT_IMPORT));
     expect(t, "imports.args", istr(&a, st.nargs*1000 + st.args[1].as.i32), "2006");
     expect(t, "imports.frame", place(&a, s), "free.c:31 useask");
-    expect(t, "imports.name", framename(s, &a, 0), "env.note");
-    expect(t, "imports.name.up", framename(s, &a, 1), "useask");
-    expect(t, "imports.front", istr(&a, sessionfront(s)->line), "31");
-    sessionanswer(s, 0, 0, 1);  // note, always
+    expect(t, "imports.name", s->stop.names[0], "env.note");
+    expect(t, "imports.name.up", s->stop.names[1], "useask");
+    expect(t, "imports.front", front(&a, s), "free.c:31");
+    sessionanswer(s, "", 1);    // note, always
+    sessiongo(s, GO_ON);
     settle(s);
-    st = sessionguest(s);
-    expect(t, "imports.ask", fromswashm(swashm_importinfo(s->mod->dbg.module, st.import).name), "ask");
-    swashm_Val v = numberval(SWASHM_I32, 37);
-    sessionanswer(s, &v, 1, 0);
+    expect(t, "imports.ask", asked(s), "ask");
+    expect(t, "imports.odd", istr(&a, sessionanswer(s, "x", 0)), "0");
+    sessionanswer(s, "37", 0);
+    sessiongo(s, GO_OVER);      // a step over the call has it too
+    settle(s);
+    expect(t, "imports.over", variable(&a, s, "r"), "37");
+    sessiongo(s, GO_ON);
     settle(s);
     expect(t, "imports.end", place(&a, s), "useask returned 42");
     sessionrestart(s);
     settle(s);
-    st = sessionguest(s);
-    expect(t, "imports.again", fromswashm(swashm_importinfo(s->mod->dbg.module, st.import).name), "ask");
+    expect(t, "imports.again", asked(s), "ask");
+
+    // One that is given always goes on from build to build and day to day,
+    // until the user takes it back
+    sessionanswer(s, "30", 1);
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "imports.always", place(&a, s), "useask returned 35");
+    sessionrestart(s);
+    settle(s);
+    expect(t, "imports.unasked", place(&a, s), "useask returned 35");
+    sessionclose(s, 1000);
+    s = start("hello.wasm");
+    sessionchoose(s, guestpath(&a, "free32.wasm"));
+    settle(s);
+    expect(t, "imports.saved", istr(&a, s->answers.len), "2");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "imports.another", place(&a, s), "useask returned 35");
+    answerremove(s, s->answers[1].id);
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "imports.back", asked(s), "ask");
+    answerremove(s, s->answers[0].id);
+    sessionend(s);
+    settle(s);
+
+    // A step over a line that calls one is still a step, and a run to a line
+    // still gets there
+    i32 f = filenamed(s, "free.c");
+    sessiongo(s, GO_OVER);
+    settle(s);
+    sessiongo(s, GO_OVER);
+    settle(s);
+    expect(t, "imports.step.asks", asked(s), "note");
+    sessiongo(s, s->how);
+    settle(s);
+    expect(t, "imports.step", place(&a, s), "free.c:32 useask");
+    sessiongoto(s, {f, 33, 0});
+    settle(s);
+    expect(t, "imports.goal.asks", asked(s), "ask");
+    sessiongo(s, s->how);
+    settle(s);
+    expect(t, "imports.goal", place(&a, s), "free.c:33 useask");
     sessionclose(s, 1000);
 }
 
 static void testerrors(Test *t)
 {
     static struct { char const *name; Str bytes; Str say; } all[] = {
-        {"text.wasm",      "not a module", "It isn't a WebAssembly module."},
-        {"empty.wasm",     "", "It isn't a WebAssembly module."},
+        {"text.wasm",      "not a module", "text.wasm isn't a WebAssembly module."},
+        {"empty.wasm",     "", "empty.wasm isn't a WebAssembly module."},
         {"component.wasm", "\0asm\x0d\0\1\0", "It's a component."},
         {"cut.wasm",       "\0asm\1\0\0\0\x0a\x7f", "Swashm says: "},
     };
@@ -669,15 +923,15 @@ static void testerrors(Test *t)
     expect(t, "errors.first", statename(s), "ready");
     for (iz i = 0; i < countof(all); i++) {
         Arena a = t->perm;
-        Str path = concat(&a, concat(&a, str(scratch), "/"), str(all[i].name));
+        Str path = concat(&a, concat(&a, strof(scratch), "/"), strof(all[i].name));
         os_writefile(&os_, t->room, path, all[i].bytes);
         sessionchoose(s, path);
         settle(s);
         b32 is = find(s->notice, all[i].say) >= 0;
-        expect(t, str(all[i].name), is ? all[i].say : s->notice, all[i].say);
+        expect(t, strof(all[i].name), is ? all[i].say : s->notice, all[i].say);
         expect(t, "errors.still", statename(s), "ready");  // the last one
     }
-    sessioncommand(s, "nosuch.wasm");
+    sessioncommand(s, s->cmd.folder, "nosuch.wasm");
     sessiongo(s, GO_ON);
     settle(s);
     expect(t, "errors.none", s->notice, "nosuch.wasm can't be loaded. There is no such file.");
@@ -689,7 +943,7 @@ static void testerrors(Test *t)
     };
     for (iz i = 0; i < countof(others); i++) {
         Arena a = t->perm;
-        sessionchoose(s, concat(&a, concat(&a, str(guests), "/"), others[i][0]));
+        sessionchoose(s, concat(&a, concat(&a, strof(guests), "/"), others[i][0]));
         settle(s);
         b32 is = find(s->notice, others[i][1])>=0;
         expect(t, others[i][0], is ? others[i][1] : s->notice, others[i][1]);
@@ -710,22 +964,25 @@ static void testedits(Test *t)
     char path[1<<10];
     snprintf(path, sizeof(path), "%s/work/edit.wasm", scratch);
     Session *s = start("hello.wasm");
-    sessionchoose(s, str(path));
+    sessionchoose(s, strof(path));
     settle(s);
     expect(t, "edits.ready", statename(s), "ready");
     breaksclear(s);  // of an earlier test
-    sessioncommand(s, "edit.wasm one two");
+    sessioncommand(s, s->cmd.folder, "edit.wasm one two");
     toggle(s, "edit.c", "total += triple(i);");
-    toggle(s, "edit.c", "int r = n * 3;");
+    toggle(s, "edit.c", "static int triple");  // on the next line that has code
+    expect(t, "edits.head", istr(&a, s->breaks.len*10 + s->breaks[1].line), "26");
+    toggle(s, "edit.c", "static int triple");
+    expect(t, "edits.head.off", istr(&a, s->breaks.len), "1");
     toggle(s, "edit.c", "static int triple");
     toggle(s, "edit.c", "first build");
     expect(t, "edits.breaks", istr(&a, s->breaks.len), "3");
     expect(t, "edits.settled", istr(&a, s->breaks[2].stop), "0");
-    breakoff(s, &s->breaks[1], 1);
+    breakset(s, &s->breaks[1], 0);
     sessiongo(s, GO_ON);
     settle(s);
     expect(t, "edits.first", place(&a, s), "edit.c:14 main");
-    breaktoggleat(s, s->mod->dbg.frames[0].frame.offset);
+    breaktoggle(s, {-1, 0, s->mod->dbg.frames[0].frame.offset});
     expect(t, "edits.insn", istr(&a, s->breaks.len), "4");
 
     nap(1100);                  // so that its time is another
@@ -744,7 +1001,7 @@ static void testedits(Test *t)
     sessionclose(s, 1000);
 
     s = start("hello.wasm");    // as it's begun another day
-    sessionchoose(s, str(path));
+    sessionchoose(s, strof(path));
     settle(s);
     expect(t, "edits.saved", s->cmd.text, "edit.wasm one two");
     expect(t, "edits.saved.breaks", istr(&a, s->breaks.len), "3");
@@ -756,8 +1013,710 @@ static void testedits(Test *t)
     sessionclose(s, 1000);
 }
 
-// No debug info at all
-static void testbare(Test *t)
+// What a module's settings have for a key, first.
+static Str setting(Session *s, Arena *a, Str module, Str key)
+{
+    Str t = os_readfile(&os_, a, settingsfile(s, a, module));
+    while (t.len) {
+        Cut line = cut(t, '\n');
+        Cut pair = cut(line.head, '=');
+        if (pair.head == key) {
+            return pair.tail;
+        }
+        t = line.tail;
+    }
+    return {};
+}
+
+static void testfolders(Test *t)
+{
+    Arena a = t->perm;
+    // Two modules of one name, in two folders
+    Str      one = guestpath(&a, "edit1/edit.wasm");
+    Str      two = guestpath(&a, "edit2/edit.wasm");
+    Session *s   = start("hello.wasm");
+    sessionchoose(s, one);
+    settle(s);
+    expect(t, "folders.one", s->mod->path, one);
+    sessionchoose(s, two);
+    settle(s);
+    expect(t, "folders.two", s->mod->path, two);
+    expect(t, "folders.command", s->cmd.text, "edit.wasm");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "folders.run", output(&a, s), "second|total 12|");
+    sessionchoose(s, one);
+    settle(s);
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "folders.again", output(&a, s), "total 9|");
+
+    // The command is edited while its module loads: it isn't this module's
+    Str hello = guestpath(&a, "hello.wasm");
+    Str loop  = guestpath(&a, "loop.wasm");
+    sessioncommand(s, strof(guests), "loop.wasm one");
+    sessionopen(s);
+    sessioncommand(s, s->cmd.folder, "hello.wasm of another module");
+    settle(s);
+    expect(t, "folders.late", s->mod->path, loop);
+    toggle(s, "loop.c", "main");
+    expect(t, "folders.late.own", setting(s, &a, loop, "command"), "loop.wasm one");
+    sessioncommand(s, s->cmd.folder, "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz.wasm");
+    breaksclear(s);
+    expect(t, "folders.later.own", setting(s, &a, loop, "command"), "loop.wasm one");
+
+    // Its folder is gone, which is told if it's to have that. Chosen again,
+    // it's as if it never had one
+    char dir[1<<10];
+    snprintf(dir, sizeof(dir), "%s/gone", scratch);
+    mkdir(dir, 0777);
+    sessioncommand(s, strof(dir), concat(&a, concat(&a, "-d . \"", hello), "\" x"));
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "folders.there", s->result, "Exited with 0");
+    rmdir(dir);
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "folders.gone", takehead(s->result, 32), "It couldn't begin: cannot mount ");
+    sessionchoose(s, loop);
+    settle(s);
+    sessionchoose(s, hello);
+    settle(s);
+    expect(t, "folders.new", s->cmd.folder, strof(guests));
+    expect(t, "folders.new.command", s->cmd.text, "hello.wasm");
+
+    // A file that is no module ends nothing, nor does a mistaken command
+    sessiongo(s, GO_OVER);
+    settle(s);
+    sessionchoose(s, guestpath(&a, "edit1/edit.c"));
+    settle(s);
+    expect(t, "folders.wrong", s->notice, "edit.c isn't a WebAssembly module.");
+    expect(t, "folders.wrong.state", statename(s), "stopped");
+    sessioncommand(s, s->cmd.folder, "hello.wasm <");
+    sessionrestart(s);
+    settle(s);
+    expect(t, "folders.wrong.command", statename(s), "stopped");
+    sessioncommand(s, s->cmd.folder, "hello.wasm");
+
+    // A name that could be an option
+    char dash[1<<10];
+    snprintf(dash, sizeof(dash), "%s/work/-s.wasm", scratch);
+    copyfile(t->room, "", "work", "hello.wasm");
+    snprintf(dir, sizeof(dir), "%s/work/hello.wasm", scratch);
+    remove(dash);
+    rename(dir, dash);
+    sessionchoose(s, strof(dash));
+    settle(s);
+    expect(t, "folders.dash", s->notice, "");
+    expect(t, "folders.dash.command", s->cmd.text, "./-s.wasm");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "folders.dash.run", s->result, "Exited with 0");
+
+    // One is chosen while another loads, which then can't be
+    sessionchoose(s, guestpath(&a, "legacy.wasm"));
+    sessionchoose(s, guestpath(&a, "free32.wasm"));
+    settle(s);
+    expect(t, "folders.next", basename(s->mod->path), "free32.wasm");
+    expect(t, "folders.next.notice", s->notice, "");
+    sessionclose(s, 1000);
+}
+
+// What runs is the command as it was when the user said so, whatever they
+// make of it meanwhile.
+static void testedited(Test *t)
+{
+    Arena    a = t->perm;
+    Session *s = start("");
+    sessioncommand(s, s->cmd.folder, "free32.wasm addi32 1 2");
+    sessiongo(s, GO_ON);
+    sessioncommand(s, s->cmd.folder, "free32.wasm >out");
+    settle(s);
+    expect(t, "edited.loading", s->result, "addi32 returned 3");
+    sessioncommand(s, s->cmd.folder, "free32.wasm useask 5");
+    sessiongo(s, GO_ON);
+    settle(s);
+    sessioncommand(s, s->cmd.folder, "free32.wasm addi32 3 4");
+    sessiongo(s, GO_ON);
+    settle(s);
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "edited.running", s->result, "useask returned 5");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "edited.next", s->result, "addi32 returned 7");
+
+    // In its constructor, before the export is called
+    sessioncommand(s, s->cmd.folder, "reactor.wasm check 1");
+    sessionopen(s);
+    settle(s);
+    toggle(s, "reactor.c", "strdup");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "edited.make", istr(&a, s->phase==PHASE_MAKE && s->stop.halt), "1");
+    breaksclear(s);
+    sessioncommand(s, s->cmd.folder, "hello.wasm 1");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "edited.call", s->result, "check returned 3");
+    sessionclose(s, 1000);
+}
+
+static void testfirst(Test *t)  // a program's first step
+{
+    static Str names[] = {"first-O0.wasm", "first-Og.wasm", "first-O2.wasm"};
+    for (iz i = 0; i < countof(names); i++) {
+        Arena    a = t->perm;
+        Session *s = start(names[i]);
+        Str      want = textplace(&a, s, "first.cpp", "// main's first line");
+        expect(t, concat(&a, names[i], " shows"), front(&a, s), want);
+        sessiongo(s, GO_OVER);
+        settle(s);
+        expect(t, concat(&a, names[i], " step"), place(&a, s), concat(&a, want, " main"));
+        expect(t, concat(&a, names[i], " output"), output(&a, s), "");
+        sessiongo(s, GO_ON);
+        settle(s);
+        expect(t, concat(&a, names[i], " end"), s->result, "Exited with 0");
+        sessionclose(s, 1000);
+    }
+}
+
+// It writes faster than the console takes it: the window has its turn all
+// the same.
+static void testfloods(Test *t)
+{
+    static Str all[] = {"blocks.wasm 100", "blocks.wasm 4096", "blocks.wasm 1000000"};
+    for (iz i = 0; i < countof(all); i++) {
+        Arena    a     = t->perm;
+        Session *s     = start(all[i]);
+        f64      worst = 0;
+        f64      end   = msnow() + 300;
+        sessiongo(s, GO_ON);
+        while (msnow() < end) {
+            f64 was = msnow();
+            sessionpoll(s);
+            worst = msnow()-was>worst ? msnow()-was : worst;
+        }
+        sessionpause(s);
+        expect(t, concat(&a, all[i], " turns"), istr(&a, worst < 100), "1");
+        expect(t, concat(&a, all[i], " stops"), states[settle(s)], "stopped");
+        expect(t, concat(&a, all[i], " wrote"), istr(&a, s->con.dropped+s->con.lines.len>100), "1");
+        sessionclose(s, 1000);
+    }
+    // One that ends: all of it is there then
+    Arena    a = t->perm;
+    Session *s = start("blocks.wasm 6400 300");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "floods.end", s->result, "Exited with 0");
+    expect(t, "floods.lines", istr(&a, s->con.dropped+s->con.lines.len), "30001");
+    sessionclose(s, 1000);
+}
+
+static void testasks(Test *t)  // for input, without a wait
+{
+    Arena    a = t->perm;
+    Session *s = start("asks.wasm");
+    Buf      b(&t->room);
+    for (i32 i = 0; i < 40000; i++) {
+        print(&b, "line\n");
+    }
+    Str text = finish(&b);
+    sessiongo(s, GO_ON);
+    settle(s, 100);
+    sessioninput(s, text);
+    sessioneof(s);
+    settle(s);
+    Str last = conline(&s->con, s->con.lines.len-2);
+    expect(t, "asks.terminal", conline(&s->con, 0), "terminal, -1");
+    expect(t, "asks.all", last, "200000 bytes");
+
+    // And of a file, which is one to it
+    char path[1<<10];
+    snprintf(path, sizeof(path), "%s/asks.txt", scratch);
+    os_writefile(&os_, a, strof(path), text);
+    sessioncommand(s, s->cmd.folder, concat(&a, concat(&a, "asks.wasm <\"", strof(path)), "\""));
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "asks.file", output(&a, s), "file, 200000|200000 bytes|");
+    sessionclose(s, 1000);
+}
+
+static Str marks(Arena *a, Session *s)  // the variables, with a * for those that changed
+{
+    VarRows *v = sessionvars(s);
+    Buf      b(a);
+    for (iz i = 0; i < v->rows.len; i++) {
+        print(&b, i ? Str(" ") : Str{});
+        print(&b, v->rows[i].name);
+        print(&b, v->changed[i] ? Str("*=") : Str("="));
+        print(&b, rowvalue(&v->rows[i]));
+    }
+    return finish(&b);
+}
+
+static void testmarks(Test *t)
+{
+    Arena    a = t->perm;
+    Session *s = start("marks.wasm");
+    i32      f = filenamed(s, "marks.c");
+    breaksclear(s);
+    toggle(s, "marks.c", "// both change");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "marks.begin", marks(&a, s), "x=1 y=2 f=0 s=0");
+    sessiongo(s, GO_INTO);
+    settle(s);
+    expect(t, "marks.in", place(&a, s), concat(&a, textplace(&a, s, "marks.c", "int t = *a;"), " swap"));
+    marks(&a, s);
+    sessiongo(s, GO_OUT);
+    settle(s);
+    Str out = marks(&a, s);
+    expect(t, "marks.out", takehead(out, 9), "x*=2 y*=1");
+    sessiongo(s, GO_OVER);
+    settle(s);
+    expect(t, "marks.over", takehead(marks(&a, s), 7), "x=2 y=1");
+
+    // The calls of a recursion are each a call of its own
+    sessionrestart(s);
+    settle(s);
+    breaksclear(s);
+    toggle(s, "marks.c", "if (n < 2)");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "marks.fact4", takehead(marks(&a, s), 4), "n=4 ");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "marks.fact3", takehead(marks(&a, s), 4), "n=3 ");
+
+    // The inner of two names, and then the outer, which was so all along
+    breaksclear(s);
+    sessiongoto(s, {f, parselast(textplace(&a, s, "marks.c", "// the inner one")), 0});
+    settle(s);
+    expect(t, "marks.inner", marks(&a, s), "x=1 r=0 x=100");
+    sessiongoto(s, {f, parselast(textplace(&a, s, "marks.c", "// the outer one")), 0});
+    settle(s);
+    expect(t, "marks.outer", marks(&a, s), "x=1 r*=201");
+    sessionclose(s, 1000);
+}
+
+static void testagain(Test *t)  // a breakpoint on one of the lines that are alike
+{
+    Arena a = t->perm;
+    char  path[1<<10];
+    snprintf(path, sizeof(path), "%s/work/again.wasm", scratch);
+    copyfile(t->room, "again1", "work", "again.c");
+    copyfile(t->room, "again1", "work", "again.wasm");
+    Session *s = start("hello.wasm");
+    sessionchoose(s, strof(path));
+    settle(s);
+    breaksclear(s);
+    toggle(s, "again.c", "seven", 1);
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "again.first", variable(&a, s, "i"), "7");
+    nap(1100);
+    copyfile(t->room, "again2", "work", "again.c");
+    copyfile(t->room, "again2", "work", "again.wasm");
+    sessionrestart(s);
+    settle(s);
+    expect(t, "again.second", variable(&a, s, "i"), "7");
+    expect(t, "again.place", place(&a, s), "again.c:21 main");
+    sessionclose(s, 1000);
+
+    copyfile(t->room, "again1", "work", "again.c");  // and back, another day
+    copyfile(t->room, "again1", "work", "again.wasm");
+    s = start("hello.wasm");
+    sessionchoose(s, strof(path));
+    settle(s);
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "again.saved", place(&a, s), "again.c:17 main");
+    sessionclose(s, 1000);
+}
+
+static void testgoals(Test *t)
+{
+    Arena    a = t->perm;
+    Session *s = start("session-O0.wasm x");
+    i32      f = filenamed(s, "session.cpp");
+    breaksclear(s);
+    sessiongoto(s, {f, 60, 0});  // before it runs
+    settle(s);
+    expect(t, "goals.line", place(&a, s), "session.cpp:60 main");
+    i64 at = sessionframe(s)->at;
+    sessionend(s);
+    settle(s);
+    sessiongoto(s, {f, 100000, 0});
+    settle(s);
+    expect(t, "goals.nocode", s->notice, "There is no code on that line, nor soon after it.");
+    expect(t, "goals.nocode.state", statename(s), "ready");
+    expect(t, "goals.nocode.output", output(&a, s), "");
+    sessiongoto(s, {-1, 0, at});
+    settle(s);
+    expect(t, "goals.insn", istr(&a, sessionframe(s)->at==at), "1");
+    sessiongoto(s, {f, 100000, 0});  // stopped, it stays there
+    settle(s);
+    expect(t, "goals.stay", istr(&a, s->stop.halt && sessionframe(s)->at==at), "1");
+    sessionend(s);
+    settle(s);
+
+    // One that couldn't begin leaves none behind
+    sessioncommand(s, s->cmd.folder, "session-O0.wasm x <nosuch.txt");
+    sessiongoto(s, {f, 60, 0});
+    settle(s);
+    expect(t, "goals.nofile", takehead(s->result, 31), "It couldn't begin: cannot read ");
+    sessioncommand(s, s->cmd.folder, "session-O0.wasm x");
+    sessiongo(s, GO_ON);
+    expect(t, "goals.none", settleinput(s)==AT_STOPPED ? place(&a, s) : statename(s), "running");
+
+    // The frame that a stop shows first, whichever the user looks at then
+    sessionend(s);
+    settle(s);
+    toggle(s, "session.cpp", "int r = n * by;");
+    sessiongo(s, GO_ON);
+    settle(s);
+    sessionlook(s, 2);
+    expect(t, "goals.up", place(&a, s), "session.cpp:56 main");
+    sessionlook(s, s->stop.first);
+    expect(t, "goals.first", place(&a, s), "session.cpp:11 scale");
+    breaksclear(s);
+    sessionclose(s, 1000);
+}
+
+static Source sourceof(Arena *a, Str text)  // as modulesource has it, but for the colors
+{
+    Source s = {};
+    s.text  = text;
+    s.start = push(a, s.start, 0);
+    for (iz i = 0; i < text.len; i++) {
+        if (text[i] == '\n') {
+            s.start = push(a, s.start, (i32)i+1);
+        }
+    }
+    s.start = push(a, s.start, (i32)text.len+1);
+    return s;
+}
+
+// Lines are followed through edits, though many are alike.
+static void testmoves(Test *t)
+{
+    static struct { Str was; Str is; i32 line; i32 lo; i32 hi; } all[] = {
+        {"a\nb\nc",             "a\nb\nc",                 2, 2, 2},
+        {"a\nb\nc",             "x\na\nb\nc",              2, 3, 3},
+        {"a\nb\nc",             "a\nc",                    2, 2, 1},
+        {"a\nb\nc",             "a\nB\nc",                 2, 2, 2},
+        {"a\nb\nc",             "a\nB\nB2\nc",             2, 2, 3},
+        {"f\nr\n}\ng\nr\n}",    "f\nr\n}\ng\nn\nn\nn\nn\nr\n}",  5, 9, 9},
+        {"f\nr\n}\ng\nr\n}",    "h\nr\n}\nf\nr\n}\ng\nn\nr\n}",  5, 9, 9},
+        {"f\nr\n}\ng\nr\n}",    "h\nr\n}\nf\nr\n}\ng\nn\nr\n}",  2, 5, 5},
+        {"f\nr\n}\ng\nr\n}\nk", "f\nr\n}\nk",             5, 4, 3},
+    };
+    for (iz i = 0; i < countof(all); i++) {
+        Arena    a   = t->perm;
+        Source   was = sourceof(&a, all[i].was);
+        Source   is  = sourceof(&a, all[i].is);
+        LineSpan r   = linemoved(&was, &is, all[i].line, t->room);
+        i32      n   = r.lo>r.hi ? 0 : r.lo*100 + r.hi;
+        i32      m   = all[i].lo>all[i].hi ? 0 : all[i].lo*100 + all[i].hi;
+        expect(t, concat(&a, "moves.", istr(&a, i)), istr(&a, n), istr(&a, m));
+    }
+
+    // Any number of edits, each of lines that are nowhere else: every line
+    // that has no other like it is found
+    u64 rng = 1;
+    i32 bad = 0;
+    for (i32 n = 0; n < 2000; n++) {
+        Arena a = t->perm;
+        Buf   b(&a, 1<<14);
+        Buf   c(&a, 1<<14);
+        i32   to[64]  = {};
+        i32   lines   = 0;
+        i32   fresh   = 0;
+        i32   often   = 1 + (i32)((rng>>33) % 10);
+        for (i32 i = 0; i < 60; i++) {
+            rng = rng*0x3243f6a8885a308d + 1;
+            b32 same = (rng>>33)%3 == 0;  // as many others
+            Str line = same ? Str("return r;") : concat(&a, "line ", istr(&a, i));
+            print(&b, line);
+            print(&b, "\n");
+            rng = rng*0x3243f6a8885a308d + 1;
+            for (i32 k = (i32)((rng>>40)%5); (rng>>33)%20<(u64)often && k; k--) {
+                print(&c, "new ");
+                print(&c, (i64)fresh++);
+                print(&c, "\n");
+                lines++;
+            }
+            rng = rng*0x3243f6a8885a308d + 1;
+            if ((rng>>33)%20 >= (u64)often/2) {
+                print(&c, line);
+                print(&c, "\n");
+                to[i] = same ? -1 : ++lines;
+                lines += same;
+            }
+        }
+        Source was = sourceof(&a, finish(&b));
+        Source is  = sourceof(&a, finish(&c));
+        for (i32 i = 0; i < 60; i++) {
+            LineSpan r = linemoved(&was, &is, i+1, t->room);
+            b32 inside = r.lo>=1 && r.hi<=sourcelines(&is);
+            bad += !inside || (to[i]>0 && (r.lo!=to[i] || r.hi!=to[i]));
+        }
+    }
+    expect(t, "moves.random", istr(&t->perm, bad), "0");
+}
+
+// The first of two modules that are chosen one right after the other, with a
+// command of its own. Neither's becomes the other's.
+static void testhurry(Test *t)
+{
+    Arena    a = t->perm;
+    Session *s = start("free32.wasm addi32 1 2");
+    Str      free32 = clone(&a, s->mod->path);
+    sessionclose(s, 1000);
+    s = start("loop.wasm");
+    sessionchoose(s, free32);
+    sessionchoose(s, guestpath(&a, "echo.wasm"));
+    settle(s);
+    expect(t, "hurry.module", basename(s->mod->path), "echo.wasm");
+    expect(t, "hurry.command", takehead(s->cmd.text, 9), "echo.wasm");
+    expect(t, "hurry.saved", setting(s, &a, free32, "command"), "free32.wasm addi32 1 2");
+    sessionclose(s, 1000);
+
+    // Named alone, and run at once: by its last command
+    s = newsession(&os_);
+    sessioncommand(s, strof(guests), "free32.wasm");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "hurry.alone", s->result, "addi32 returned 3");
+    expect(t, "hurry.alone.command", s->cmd.text, "free32.wasm addi32 1 2");
+    sessionclose(s, 1000);
+}
+
+// Settings that can't be read for a while aren't taken for none.
+static void testheld(Test *t)
+{
+    Arena    a = t->perm;
+    Session *s = start("marks.wasm");
+    breaksclear(s);
+    toggle(s, "marks.c", "int t = *a;");
+    Str file = settingsfile(s, &a, s->mod->path);
+    sessionclose(s, 1000);
+    held = file;
+    s    = start("marks.wasm");
+    expect(t, "held.none", istr(&a, s->breaks.len), "0");
+    toggle(s, "marks.c", "// the inner one");
+    held = {};
+    expect(t, "held.kept", istr(&a, find(os_readfile(&os_, &a, file, I64MAX), "text=int t = *a;")>=0),
+           "1");
+    for (f64 end = msnow()+3000; s->unread && msnow()<end;) {
+        nap(20);
+        sessiontick(s, os_ticks(s->os));
+    }
+    expect(t, "held.read", istr(&a, s->breaks.len), "2");
+    Str now = os_readfile(&os_, &a, file, I64MAX);
+    expect(t, "held.both", istr(&a, find(now, "int t = *a;")>=0 && find(now, "the inner one")>=0),
+           "1");
+    breaksclear(s);
+    sessionclose(s, 1000);
+
+    held = file;  // for good: it's told, and nothing is written over it
+    s    = start("marks.wasm");
+    for (f64 end = msnow()+4000; !s->notice.len && msnow()<end;) {
+        nap(20);
+        sessiontick(s, os_ticks(s->os));
+    }
+    expect(t, "held.told", istr(&a, find(s->notice, "can't be read, and won't be saved")>=0), "1");
+    toggle(s, "marks.c", "int t = *a;");
+    held = {};
+    now  = os_readfile(&os_, &a, file, I64MAX);
+    expect(t, "held.safe", istr(&a, find(now, "int t = *a;")), "-1");
+    sessionclose(s, 1000);
+}
+
+// What is asked for at a moment when something else is under way.
+static void testamid(Test *t)
+{
+    // An answer for good is taken back as it runs: the next run asks again
+    Arena    a = t->perm;
+    Session *s = start("asker.wasm");
+    sessiongo(s, GO_ON);
+    settle(s);
+    sessionanswer(s, "3", 1);
+    sessiongo(s, GO_ON);
+    settleinput(s);
+    expect(t, "amid.answer", output(&a, s), "sum 18|");
+    answerremove(s, s->answers[0].id);
+    sessioneof(s);
+    settle(s);
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "amid.asks", istr(&a, s->stop.halt==HALT_IMPORT), "1");
+    sessionend(s);
+    settle(s);
+
+    // A goal that was given up for one without code stops nothing later
+    i32 f = filenamed(s, "asker.c");
+    sessiongoto(s, {f, parselast(textplace(&a, s, "asker.c", "// the goal")), 0});
+    settle(s);
+    sessiongoto(s, {f, 100000, 0});
+    settle(s);
+    expect(t, "amid.goal", s->notice, "There is no code on that line, nor soon after it.");
+    sessionanswer(s, "1", 1);
+    sessiongo(s, GO_ON);
+    settleinput(s);
+    expect(t, "amid.goal.gone", statename(s), "running");
+    answerremove(s, s->answers[0].id);
+    sessionend(s);
+    settle(s);
+    sessionclose(s, 1000);
+
+    // A pause as the instance has just been made is for what comes then
+    s = start("free32.wasm spin");
+    sessiongo(s, GO_ON);
+    sessionpause(s);
+    settle(s);
+    expect(t, "amid.pause", istr(&a, endswith(place(&a, s), " spin")), "1");
+    sessionend(s);
+    settle(s);
+    sessionclose(s, 1000);
+
+    // A step that begins it is over at a stop on the way
+    s = start("reactor.wasm check 1");
+    breaksclear(s);
+    toggle(s, "reactor.c", "strdup");
+    sessiongo(s, GO_OVER);
+    settle(s);
+    expect(t, "amid.first", istr(&a, s->stop.halt==HALT_BREAK), "1");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "amid.first.on", statename(s), "ready");
+    breaksclear(s);
+    sessionclose(s, 1000);
+}
+
+static i32 stopsof(Session *s)  // how often a run stops
+{
+    i32 n = 0;
+    sessiongo(s, GO_ON);
+    for (; settle(s)==AT_STOPPED && n<100; n++) {
+        sessiongo(s, GO_ON);
+    }
+    return n;
+}
+
+// The lines of a library's, which breakpoints have by instruction, and places
+// to run to that are no lines of code or have a breakpoint that is off.
+static void testlibrary(Test *t)
+{
+    static struct { Str line; Str stops; } lines[] = {
+        {"while (n > 0) {",  "4"}, {"n--;", "3"}, {"n++;", "5"}, {"} while (n < 5);", "5"},
+    };
+    Arena    a = t->perm;
+    Session *s = start("visits-O0.wasm");
+    i32      f = filenamed(s, "shelf.h");
+    expect(t, "library.own", istr(&a, s->mod->dbg.src.files[f].own), "0");
+    for (iz i = 0; i < countof(lines); i++) {
+        breaksclear(s);
+        toggle(s, "shelf.h", lines[i].line);
+        expect(t, lines[i].line, istr(&a, stopsof(s)), lines[i].stops);
+    }
+    breaksclear(s);
+
+    // To where there is a breakpoint that is off
+    toggle(s, "shelf.h", "n++;");
+    breakset(s, &s->breaks[0], 0);
+    Str at = textplace(&a, s, "shelf.h", "n++;");
+    sessiongoto(s, {f, parselast(at), 0});
+    settle(s);
+    expect(t, "library.off", takehead(place(&a, s), at.len), at);
+    sessionend(s);
+    settle(s);
+    expect(t, "library.off.again", istr(&a, stopsof(s)), "0");
+    breaksclear(s);
+
+    // To an else, which only ends the arm before it, and to a function's head
+    f = filenamed(s, "visits.cpp");
+    static struct { Str from; i32 more; Str at; } tos[] = {
+        {"puts(\"none\");",               -1, "puts(\"none\");"},
+        {"static int count(int k)",       0, "int r = 1;"},
+    };
+    for (iz i = 0; i < countof(tos); i++) {
+        sessiongoto(s, {f, parselast(textplace(&a, s, "visits.cpp", tos[i].from))+tos[i].more, 0});
+        settle(s);
+        at = textplace(&a, s, "visits.cpp", tos[i].at);
+        expect(t, tos[i].from, takehead(place(&a, s), at.len), at);
+        sessionend(s);
+        settle(s);
+    }
+    sessionclose(s, 1000);
+}
+
+static void teststyle(Test *t)  // values of the user's own kinds of string
+{
+    Arena    a = t->perm;
+    Session *s = start("style.wasm run 2");
+    sessiongoto(s, {filenamed(s, "style.cpp"), parselast(textplace(&a, s, "style.cpp",
+                                                                   "// the end")), 0});
+    settle(s);
+    expect(t, "style.text",  variable(&a, s, "text"),  "\"one,two,three\"");
+    expect(t, "style.head",  variable(&a, s, "head"),  "\"one\"");
+    expect(t, "style.plain", variable(&a, s, "plain"), "\"two\"");
+    expect(t, "style.val",   variable(&a, s, "(top)->val"), "\"one\"");
+    sessionclose(s, 1000);
+}
+
+// A trap that clang merged with others is on no line, not on that of other
+// code. One that wasn't is on its own, without a frame for why it is there.
+static void testtraps(Test *t)
+{
+    static struct { Str command; Str at; b32 told; } all[] = {
+        {"traps.wasm run 9",       "",                         1},
+        {"traps.wasm apart -1",    "// the one",               0},
+        {"traps.wasm undefined 10", "while (n > 9) __builtin", 0},
+    };
+    for (iz i = 0; i < countof(all); i++) {
+        Arena    a = t->perm;
+        Session *s = start(all[i].command);
+        sessiongo(s, GO_ON);
+        settle(s);
+        Str want = all[i].at.len ? textplace(&a, s, "traps.c", all[i].at) : Str{};
+        Str is   = place(&a, s);
+        expect(t, all[i].command, takehead(is, want.len ? want.len : 2), want.len ? want : "0x");
+        expect(t, all[i].command, istr(&a, s->stop.frames.len), "1");
+        expect(t, all[i].command, istr(&a, s->notice.len>0), istr(&a, all[i].told));
+        sessionclose(s, 1000);
+    }
+}
+
+static void testunsaved(Test *t)  // settings that can't be
+{
+    Arena a = t->perm;
+    char  path[1<<10];
+    snprintf(path, sizeof(path), "%s/afile", scratch);
+    os_writefile(&os_, a, strof(path), "not a folder");
+    char const *was = scratch;
+    scratch = path;
+    Session *s = start("hello.wasm");
+    scratch = was;
+    expect(t, "unsaved.again", s->notice, "");  // it may be only for a moment
+    for (f64 end = msnow()+5000; !s->notice.len && msnow()<end;) {
+        nap(20);
+        sessiontick(s, os_ticks(s->os));
+    }
+    expect(t, "unsaved.told", takehead(s->notice, 41), "Breakpoints and commands can't be saved, ");
+    expect(t, "unsaved.ready", statename(s), "ready");
+    s->notice = {};
+    toggle(s, "hello.c", "main");
+    expect(t, "unsaved.once", s->notice, "");
+    expect(t, "unsaved.break", istr(&a, s->breaks.len), "1");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "unsaved.stop", statename(s), "stopped");
+    sessionclose(s, 1000);
+}
+
+static void testbare(Test *t)  // no debug info at all
 {
     Arena    a = t->perm;
     Session *s = start("bare.wasm");
@@ -772,6 +1731,17 @@ static void testbare(Test *t)
     expect(t, "bare.step", istr(&a, s->stop.halt==HALT_STEP && now>at && now<at+16), "1");
     VarRows *v = sessionvars(s);
     expect(t, "bare.locals", istr(&a, v->rows.len>0), "1");
+
+    // At an import's call, it's the caller that has a place
+    sessionend(s);
+    settle(s);
+    sessioncommand(s, s->cmd.folder, "bare32.wasm useask 5");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "bare.import", asked(s), "note");
+    expect(t, "bare.import.name", s->stop.names[0], "env.note");
+    expect(t, "bare.import.first", istr(&a, s->stop.first), "1");
+    expect(t, "bare.import.at", istr(&a, sessionframe(s)->at>0), "1");
     sessionclose(s, 1000);
 }
 
@@ -820,6 +1790,8 @@ int main(int argc, char **argv)
         {"words",     testwords},
         {"numbers",   testnumbers},
         {"console",   testconsole},
+        {"colors",    testcolors},
+        {"texts",     testtexts},
         {"program",   testprogram},
         {"input",     testinput},
         {"arguments", testarguments},
@@ -827,6 +1799,22 @@ int main(int argc, char **argv)
         {"imports",   testimports},
         {"errors",    testerrors},
         {"edits",     testedits},
+        {"folders",   testfolders},
+        {"edited",    testedited},
+        {"first",     testfirst},
+        {"floods",    testfloods},
+        {"asks",      testasks},
+        {"marks",     testmarks},
+        {"again",     testagain},
+        {"goals",     testgoals},
+        {"moves",     testmoves},
+        {"hurry",     testhurry},
+        {"held",      testheld},
+        {"amid",      testamid},
+        {"library",   testlibrary},
+        {"style",     teststyle},
+        {"traps",     testtraps},
+        {"unsaved",   testunsaved},
         {"bare",      testbare},
         {"rows",      testrows},
     };

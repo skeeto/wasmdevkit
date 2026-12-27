@@ -7,7 +7,7 @@
 // Rows come from the caller one at a time, as they are drawn, by a
 // function, so that a listing may have millions, formatted only where
 // it shows. It keeps its own scroll position, in whole pixels as i64,
-// and not ImGui's f32, which has no odd pixels past 16M (row 616,000 at
+// and not ImGui's f32, which has no odd pixels past 16M (row 621,000 at
 // 27 px). A row revealed is therefore also in place in the same frame.
 //
 // The cursor is the listing's own. What another view points at here is
@@ -34,7 +34,6 @@ enum : i32 {
 
 enum : i32 {
     REVEAL_EDGE,    // only if out of view, and then a third of the way down
-    REVEAL_CENTER,  // in the middle, always
     REVEAL_LAST,    // at the bottom, always
 };
 
@@ -57,6 +56,7 @@ struct Listing {
     void           *ctx;
     i64             nrows;
     i32             labelw;     // the labels' width, in cells, or -1 for no gutter
+    i32             tabs;       // cells from one tab stop to the next
     Slice<ListMark> ruler;      // drawn along the scroll bar
     Str             find;       // marked where it shows, in any case
     // Kept
@@ -66,27 +66,27 @@ struct Listing {
     i64             x;
     i64             cur;        // the cursor: a row, and a byte of its text
     i32             off;
+    i32             want;       // 1 + the cell that it's to keep from row to row, or 0
     i64             anchor;     // the selection's other end
     i32             anchoroff;
     i32             widest;     // cells, grown as rows are drawn
-    f32             wheel;      // the part of a pixel not scrolled yet
+    f32             wheel;      // the parts of a pixel not scrolled yet,
+    f32             wheelx;     //   and that sideways
     b32             dragging;
     i64             reveal;     // 1 + the row to bring into view, else 0
     i32             how;
+    b32             again;      // it was, in a frame that didn't have its size yet
     // Out
     b32             focused;    // it has the keyboard
-    b32             moved;      // the user moved the cursor
+    b32             moved;      // the user moved the cursor,
+    b32             scrolled;   //   or the view, up or down
     i64             toggle;     // 1 + the row whose gutter was clicked, else 0
     b32             menu;       // its menu was asked for, of the cursor's row
     i64             hover;      // 1 + the row under the mouse, else 0
     i32             hoveroff;   // the byte of its text there, else -1
     i64             top;        // the rows wholly in view: [top, end)
     i64             end;
-    i32             drawn;      // rows and
-    i32             glyphs;     // characters drawn, for the benchmark
 };
-
-enum : i32 { TABW = 4 };
 
 static ImVec2 v2(f32 x, f32 y)
 {
@@ -113,30 +113,31 @@ static b32 plaincells(Str s)
     return 1;
 }
 
-static i32 cellnext(Str s, iz *i, i32 cell)  // the cell after the character at *i
+// The cell after the character at *i, with tab stops so many cells apart.
+static i32 cellnext(Str s, iz *i, i32 cell, i32 tabs)
 {
     if (s.data[*i] == '\t') {
         ++*i;
-        return cell + TABW - cell%TABW;
+        return cell + tabs - cell%tabs;
     }
     return cell + cpcells(utf8decode(s, i));
 }
 
-static i32 celloff(Str s, i32 off)  // a byte's cell
+static i32 celloff(Str s, i32 off, i32 tabs)  // a byte's cell
 {
     i32 cell = 0;
     for (iz i = 0; i < off && i < s.len;) {
-        cell = cellnext(s, &i, cell);
+        cell = cellnext(s, &i, cell, tabs);
     }
     return cell;
 }
 
-static i32 offcell(Str s, f32 cell)  // the byte at a cell, to its nearest edge
+static i32 offcell(Str s, f32 cell, i32 tabs)  // the byte at a cell, to its nearest edge
 {
     i32 at = 0;
     for (iz i = 0; i < s.len;) {
         iz  was  = i;
-        i32 next = cellnext(s, &i, at);
+        i32 next = cellnext(s, &i, at, tabs);
         if (cell < (f32)(at+next)/2) {
             return (i32)was;
         }
@@ -153,8 +154,20 @@ static void listreveal(Listing *l, i64 row, i32 how)
 
 static void listgoto(Listing *l, i64 row, i32 off)
 {
-    l->cur = l->anchor    = row;
-    l->off = l->anchoroff = off;
+    l->cur  = l->anchor    = row;
+    l->off  = l->anchoroff = off;
+    l->want = 0;
+}
+
+// It has so many rows now, others perhaps: neither end of the selection may
+// be past them.
+static void listrows(Listing *l, i64 n)
+{
+    l->nrows = n;
+    if (l->cur>=n || l->anchor>=n) {
+        listgoto(l, 0, 0);
+        l->y = 0;
+    }
 }
 
 static b32 listselecting(Listing *l)
@@ -196,18 +209,23 @@ static Str listselected(Arena *perm, Listing *l)
     return finish(&b);
 }
 
-// The word around a byte of a row: a name, or a run of anything else.
-static void listword(Str s, i32 *beg, i32 *end)
+struct ListWord {  // bytes of a row
+    i32 beg;
+    i32 end;
+};
+
+// The name around a byte of a row, or if that is of none, the byte alone.
+static ListWord listword(Str s, i32 at)
 {
-    i32 i = *beg<s.len ? *beg : (i32)s.len-1;
-    if (i < 0) {
-        return;
+    at = at<s.len ? at : (i32)s.len-1;
+    if (at < 0) {
+        return {};
     }
-    b32 name = hlidchar(s.data[i]);
-    *beg = i;
-    *end = i + 1;
-    for (; *beg>0     && hlidchar(s.data[*beg-1])==name && name; --*beg) {}
-    for (; *end<s.len && hlidchar(s.data[*end])==name   && name; ++*end) {}
+    ListWord r    = {at, at+1};
+    b32      name = hlidchar(s[at]);
+    for (; name && r.beg>0     && hlidchar(s[r.beg-1]); r.beg--) {}
+    for (; name && r.end<s.len && hlidchar(s[r.end]);   r.end++) {}
+    return r;
 }
 
 // The next row, from one, wrapping, that has text in any case, else -1.
@@ -217,50 +235,70 @@ static i64 listfind(Listing *l, Arena scratch, Str pat, i64 from, i32 dir)
         i64   i = from + dir*(n+1);
         i = (i%l->nrows + l->nrows) % l->nrows;
         Arena a = scratch;
-        Str   s = l->row(l->ctx, &a, i).text;
-        for (iz k = 0; k+pat.len <= s.len; k++) {
-            if (lowercase(s.data[k])==lowercase(pat.data[0]) &&
-                    equalfold(takehead(cuthead(s, k), pat.len), pat)) {
-                return i;
-            }
+        if (findfold(l->row(l->ctx, &a, i).text, pat) >= 0) {
+            return i;
         }
     }
     return -1;
 }
 
+// What the parts of a frame share. Lengths are in pixels.
 struct ListPen {
+    Palette    *pal;
     ImDrawList *dl;
     ImFont     *font;
     f32         size;
-    f32         adv;
+    f32         adv;    // a cell's width,
+    f32         rowh;   //   and a row's height
+    f32         texty;  // where in that the text begins
+    f32         px;     // a thin line's width
+    ImVec2      at;     // the view's corner
+    f32         strip;  // the marks' column,
+    f32         gut;    //   and with it the labels', 0 for no gutter
+    f32         x0;     // where the text would begin, as it's scrolled
+    f32         x1;     // where its part ends
+    f32         vw;     // the text's part of the view
+    f32         vh;
+    f32         bar;    // a scroll bar's width
     i32         cell0;  // the cells in view: [cell0, cell1)
     i32         cell1;
-    i32         glyphs;
+    i32         tabs;
 };
 
-// Draw text[beg..end) of a row whose first cell is at x, only what shows.
-static void listtext(ListPen *p, f32 x, f32 y, u32 color, Str s, i32 beg, i32 end, b32 plain)
+struct ListAt {  // a byte of a row, and its cell
+    iz  off;
+    i32 cell;
+};
+
+static void listmove(ListPen *p, Str s, ListAt *at, iz off)  // on to another, further right
+{
+    while (at->off<off && at->off<s.len) {
+        at->cell = cellnext(s, &at->off, at->cell, p->tabs);
+    }
+}
+
+// Draw text[beg..end) of a row, only what shows. The parts of a row come in
+// order, each from where the last one was.
+static void listtext(ListPen *p, f32 y, u32 color, Str s, i32 beg, i32 end, b32 plain,
+                     ListAt *at)
 {
     if (plain) {
         beg = beg>p->cell0 ? beg : p->cell0;
         end = end<p->cell1 ? end : p->cell1;
         if (beg < end) {
-            p->dl->AddText(p->font, p->size, v2(x + (f32)beg*p->adv, y), color,
+            p->dl->AddText(p->font, p->size, v2(p->x0 + (f32)beg*p->adv, y), color,
                            s.cdata+beg, s.cdata+end);
-            p->glyphs += end - beg;
         }
         return;
     }
-    i32 cell = celloff(s, beg);
-    for (iz i = beg; i<end && cell<p->cell1;) {
-        iz  was  = i;
-        i32 next = cellnext(s, &i, cell);
-        if (next>p->cell0 && s.data[was]>' ') {
-            p->dl->AddText(p->font, p->size, v2(x + (f32)cell*p->adv, y), color,
-                           s.cdata+was, s.cdata+i);
-            p->glyphs++;
+    listmove(p, s, at, beg);
+    while (at->off<end && at->cell<p->cell1) {
+        ListAt was = *at;
+        listmove(p, s, at, at->off+1);
+        if (at->cell>p->cell0 && s.data[was.off]>' ') {
+            p->dl->AddText(p->font, p->size, v2(p->x0 + (f32)was.cell*p->adv, y), color,
+                           s.cdata+was.off, s.cdata+at->off);
         }
-        cell = next;
     }
 }
 
@@ -268,7 +306,8 @@ static void listtext(ListPen *p, f32 x, f32 y, u32 color, Str s, i32 beg, i32 en
 // breakpoint's dot, a ring if it is off or there is no code, faint where
 // a click would set one, and over it an arrow where execution stopped,
 // or where a caller of that is.
-static void listmarks(Palette *pal, ImDrawList *dl, f32 x, f32 y, f32 h, f32 px, u32 marks, b32 faint)
+static void listmarks(Palette *pal, ImDrawList *dl, f32 x, f32 y, f32 h, f32 px, u32 marks,
+                      b32 faint)
 {
     f32    r = (f32)(i32)(0.36f*h + 0.5f);
     ImVec2 c = v2(x, y);
@@ -291,46 +330,79 @@ static void listmarks(Palette *pal, ImDrawList *dl, f32 x, f32 y, f32 h, f32 px,
     }
 }
 
-// The keyboard's: moves the cursor, a page with the view.
+static i32 charnext(Str s, i32 off, i32 dir)  // the byte of the next character, or the one before
+{
+    do {
+        off += dir;
+    } while (off>0 && off<s.len && (s[off]&0xc0)==0x80);
+    return off<0 ? 0 : off>s.len ? (i32)s.len : off;
+}
+
+static void listall(Listing *l, Arena scratch)  // select it all, with the view as it is
+{
+    l->anchor    = 0;
+    l->anchoroff = 0;
+    l->cur       = l->nrows - 1;
+    l->off       = (i32)l->row(l->ctx, &scratch, l->cur).text.len;
+}
+
+// The keyboard's: moves the cursor, a page with the view. In one that follows
+// its end, that's from what shows, if the cursor is elsewhere.
 static void listkeys(Listing *l, Arena scratch, i32 page, i64 rowh)
 {
     ImGuiIO &io    = ImGui::GetIO();
     b32      shift = io.KeyShift;
     b32      ctrl  = io.KeyCtrl;
-    i64      row   = l->cur;
-    i32      off   = l->off;
-    b32      hit   = 0;
+    i64      end   = l->end<l->nrows ? l->end : l->nrows;  // it may have lost some since
+    b32      away  = l->how==REVEAL_LAST && end && (l->cur<l->top || l->cur>=end);
+    i64      row   = away ? end-1 : l->cur;
+    i32      off   = away ? 0 : l->off;
+    i32      want  = 0;
+    Str      text  = l->row(l->ctx, &scratch, row).text;
     if (io.KeyAlt) {
         return;
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
-        l->y += ctrl ? rowh : 0;  // the view alone
-        row  += !ctrl, hit = !ctrl;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
-        l->y -= ctrl ? rowh : 0;
-        row  -= !ctrl, hit = !ctrl;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_PageDown)) {
-        l->y += page*rowh;
-        row  += page, hit = 1;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_PageUp)) {
-        l->y -= page*rowh;
-        row  -= page, hit = 1;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_Home)) {
-        row = ctrl ? 0 : row, off = 0, hit = 1;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_End)) {
-        row = ctrl ? l->nrows-1 : row, off = 1<<30, hit = 1;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) {
-        off--, hit = 1;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) {
-        off++, hit = 1;
+    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_A, false)) {
+        listall(l, scratch);
+        return;
+    } else if (ctrl && ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
+        l->y += rowh;  // the view alone
+        return;
+    } else if (ctrl && ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
+        l->y -= rowh;
+        return;
     }
-    if (!hit || !l->nrows) {
+    i32 by = ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? 1
+           : ImGui::IsKeyPressed(ImGuiKey_UpArrow)   ? -1
+           : ImGui::IsKeyPressed(ImGuiKey_PageDown)  ? page
+           : ImGui::IsKeyPressed(ImGuiKey_PageUp)    ? -page : 0;
+    if (by) {
+        want  = l->want ? l->want : 1+celloff(text, off, l->tabs);
+        row  += by;
+        l->y += by*by>1 ? by*rowh : 0;
+    } else if (ImGui::IsKeyPressed(ImGuiKey_Home)) {
+        row = ctrl ? 0 : row;
+        off = 0;
+    } else if (ImGui::IsKeyPressed(ImGuiKey_End)) {
+        row = ctrl ? l->nrows-1 : row;
+        off = 1 << 30;
+    } else if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) {
+        off = charnext(text, off, -1);
+    } else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) {
+        off = charnext(text, off, +1);
+    } else {
         return;
     }
     row = row<0 ? 0 : row>=l->nrows ? l->nrows-1 : row;
-    i32 len = (i32)l->row(l->ctx, &scratch, row).text.len;
+    if (want) {
+        text = l->row(l->ctx, &scratch, row).text;
+        off  = offcell(text, (f32)(want-1), l->tabs);
+    } else if (row != l->cur) {
+        text = l->row(l->ctx, &scratch, row).text;
+    }
     l->cur   = row;
-    l->off   = off<0 ? 0 : off>len ? len : off;
+    l->off   = off<text.len ? off : (i32)text.len;
+    l->want  = want;
     l->moved = 1;
     if (!shift) {
         l->anchor    = l->cur;
@@ -338,275 +410,347 @@ static void listkeys(Listing *l, Arena scratch, i32 page, i64 rowh)
     }
 }
 
-// Draw it over what is left of the window, or size if positive. The
-// mono font is pushed.
-static void drawlisting(Palette *pal, Arena scratch, Listing *l, char const *id, f32 scale)
+// The mouse's, over the text and the gutter, which are one item.
+static void listmouse(Listing *l, ListPen *p, Arena scratch, b32 over)
 {
-    ImGuiStyle &st = ImGui::GetStyle();
-    ImGuiIO    &io = ImGui::GetIO();
-    l->moved  = 0;
-    l->toggle = 0;
-    l->menu   = 0;
-    l->hover  = 0;
-    l->drawn  = 0;
-    l->glyphs = 0;
+    ImGuiIO &io     = ImGui::GetIO();
+    b32      active = ImGui::IsItemActive();
+    b32      press  = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    b32      rpress = ImGui::IsItemClicked(ImGuiMouseButton_Right);
+    ImVec2   m      = io.MousePos;
+    b32      gutter = m.x < p->at.x+p->gut;
+    i64      rowh   = (i64)p->rowh;
+    if (over && !io.KeyCtrl) {
+        f32 y = l->wheel  - (io.KeyShift ? 0 : 3*p->rowh*io.MouseWheel);
+        f32 x = l->wheelx - 3*p->adv*(io.KeyShift ? io.MouseWheel : io.MouseWheelH);
+        l->y     += (i64)y;
+        l->x     += (i64)x;
+        l->wheel  = y - (f32)(i64)y;
+        l->wheelx = x - (f32)(i64)x;
+    }
+    if (!over && !active) {
+        return;
+    }
 
+    i64 row = (i64)((f64)(m.y - p->at.y) + (f64)l->y) / rowh;
+    if (active && m.y<p->at.y) {                 // dragged past the edges:
+        l->y -= (i64)(p->at.y - m.y)/4 + 1;      //   scroll
+        row   = l->y / rowh;
+    } else if (active && m.y>p->at.y+p->vh) {
+        l->y += (i64)(m.y - p->at.y - p->vh)/4 + 1;
+        row   = (l->y + (i64)p->vh) / rowh;
+    }
+    b32 in = row>=0 && row<l->nrows;
+    row = row<0 ? 0 : row>=l->nrows ? l->nrows-1 : row;
+    ListRow r    = l->row(l->ctx, &scratch, row);
+    f32     cell = (m.x - p->x0) / p->adv;
+    i32     off  = offcell(r.text, cell, l->tabs);
+    if (over && in) {
+        b32 text = !gutter && cell>=0 && cell<(f32)celloff(r.text, (i32)r.text.len, l->tabs);
+        l->hover    = row + 1;
+        l->hoveroff = text ? offcell(r.text, cell-0.5f, l->tabs) : -1;
+    }
+    if (press && gutter && in) {
+        l->toggle = row + 1;
+    } else if (press && !gutter) {
+        l->dragging = 1;
+        l->moved    = 1;
+        l->cur      = row;
+        l->off      = off;
+        l->want     = 0;
+        if (!io.KeyShift) {
+            l->anchor    = row;
+            l->anchoroff = off;
+        }
+        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            ListWord w = listword(r.text, off);
+            l->anchoroff = w.beg;
+            l->off       = w.end;
+            l->dragging  = 0;
+        }
+    } else if (active && l->dragging) {
+        l->moved |= l->cur != row;
+        l->cur    = row;
+        l->off    = off;
+        l->want   = 0;
+    } else if (rpress) {
+        ListRange s = listrange(l);
+        if (gutter || row<s.row0 || row>s.row1) {
+            listgoto(l, row, off);
+            l->moved = 1;
+        }
+        l->menu = 1;
+    }
+    if (over && !gutter) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+    }
+}
+
+// Scroll sideways until the cursor shows, with some room beside it.
+static void listside(Listing *l, ListPen *p, Arena scratch)
+{
+    enum : i32 { ROOM = 4 };  // cells
+    Str text = l->row(l->ctx, &scratch, l->cur).text;
+    i32 cell = celloff(text, l->off, l->tabs);
+    i32 all  = celloff(text, (i32)text.len, l->tabs);
+    i64 lo   = (i64)((f32)(cell>ROOM ? cell-ROOM : 0)*p->adv);
+    i64 hi   = (i64)((f32)(cell+ROOM)*p->adv - p->vw);
+    l->widest = all>l->widest ? all : l->widest;
+    if ((f32)cell*p->adv < (f32)l->x) {
+        l->x = lo;
+    } else if ((f32)(cell+1)*p->adv > (f32)l->x+p->vw) {
+        l->x = hi;
+    }
+}
+
+// Bring a row into view that was asked for. A window's first frame may not
+// have its size yet, so that is done once more in the next.
+static void listshow(Listing *l, ListPen *p, Arena scratch)
+{
+    if (!l->reveal) {
+        return;
+    }
+    i64 rowh = (i64)p->rowh;
+    i64 vh   = (i64)p->vh;
+    i64 y    = (l->reveal - 1)*rowh;
+    b32 out  = y<l->y+rowh || y+2*rowh>l->y+vh;
+    if (l->how == REVEAL_LAST) {
+        l->y = y + rowh - vh;
+    } else if (out || l->again) {
+        l->y     = y - vh/3;
+        l->again = 1;
+    }
+    if (l->how!=REVEAL_LAST && l->cur==l->reveal-1) {
+        listside(l, p, scratch);
+    }
+    if (!ImGui::IsWindowAppearing()) {
+        l->reveal = 0;
+        l->again  = 0;
+    }
+}
+
+// A row but for its gutter: what is behind the text, the strongest last, and
+// that.
+static void listrow(Listing *l, ListPen *p, ListRow r, i64 i, f32 y)
+{
+    Palette   *pal   = p->pal;
+    ListRange  sel   = listrange(l);
+    b32        some  = listselecting(l);
+    b32        plain = plaincells(r.text);
+    i32        cells = plain ? (i32)r.text.len : celloff(r.text, (i32)r.text.len, l->tabs);
+    ImVec2     lo    = v2(p->at.x + p->gut, y);
+    ImVec2     hi    = v2(p->x1, y + p->rowh);
+    l->widest = cells>l->widest ? cells : l->widest;
+
+    if (r.marks&MARK_LINK && !(r.marks&MARK_STOP)) {
+        p->dl->AddRectFilled(lo, hi, fade(pal->accent, 0.12f));
+    }
+    if (r.marks&MARK_BREAK && !(r.marks&(MARK_OFF|MARK_LOST|MARK_STOP))) {
+        p->dl->AddRectFilled(lo, hi, fade(pal->red, 0.16f));
+    }
+    if (r.marks & (MARK_STOP|MARK_CALLER)) {
+        // A faint wash, as the text's contrast falls with it (4.6 to 1 at
+        // least at this one), and an outline to find it by
+        u32 col = r.marks&MARK_STOP ? pal->amber : pal->green;
+        p->dl->AddRectFilled(lo, hi, fade(col, 0.10f));
+        p->dl->AddRect(lo, hi, fade(col, 0.70f), 0, p->px);
+    }
+    if (r.kind==ROW_HEAD && i) {
+        p->dl->AddLine(lo, v2(hi.x, lo.y), pal->border, p->px);
+    }
+    if (i==l->cur && !some && p->gut>0) {
+        u32 edge = fade(pal->text, l->focused ? 0.28f : 0.12f);
+        p->dl->AddRect(v2(lo.x + p->px, lo.y), v2(hi.x - p->px, hi.y), edge, 0, p->px);
+    }
+    if (some && i>=sel.row0 && i<=sel.row1) {
+        i32 c0 = i==sel.row0 ? celloff(r.text, sel.off0, l->tabs) : 0;
+        i32 c1 = i==sel.row1 ? celloff(r.text, sel.off1, l->tabs) : cells+1;
+        p->dl->AddRectFilled(v2(p->x0 + (f32)c0*p->adv, lo.y),
+                             v2(p->x0 + (f32)c1*p->adv, hi.y), pal->sel);
+    }
+    ListAt at = {};
+    for (iz k = 0; l->find.len && at.cell<p->cell1 && (k = findfold(r.text, l->find, k))>=0;) {
+        listmove(p, r.text, &at, k);
+        f32 c0 = p->x0 + p->adv*(f32)at.cell;
+        k += l->find.len;
+        listmove(p, r.text, &at, k);
+        p->dl->AddRectFilled(v2(c0, lo.y), v2(p->x0 + p->adv*(f32)at.cell, hi.y), pal->find);
+    }
+
+    at = {};
+    for (iz k = 0; k<r.toks.len && at.cell<p->cell1; k++) {
+        HlTok t   = r.toks[k];
+        u32   col = r.kind==ROW_NOTE ? fade(pal->hl[t.cls], 0.62f) : pal->hl[t.cls];
+        listtext(p, y+p->texty, col, r.text, t.beg, t.end, plain, &at);
+    }
+    if (i==l->cur && l->focused) {
+        f32 x = p->x0 + p->adv*(f32)celloff(r.text, l->off, l->tabs);
+        f32 w = p->px<2 ? 2 : p->px;
+        p->dl->AddRectFilled(v2(x, lo.y+p->px), v2(x+w, hi.y-p->px), pal->codetext);
+    }
+}
+
+static void listgutter(Listing *l, ListPen *p, ListRow r, i64 i, f32 y)
+{
+    Palette *pal   = p->pal;
+    b32      over  = ImGui::GetIO().MousePos.x < p->at.x+p->gut;
+    b32      faint = over && l->hover==i+1 && r.marks&MARK_CODE;
+    if (faint || r.marks&(MARK_BREAK|MARK_STOP|MARK_CALLER)) {
+        listmarks(pal, p->dl, p->at.x + p->strip/2, y + p->rowh/2, p->rowh, p->px,
+                  r.marks, faint);
+    }
+    if (r.marks & MARK_LINK) {
+        f32 x = p->at.x + p->gut;
+        p->dl->AddRectFilled(v2(x - 3*p->px, y), v2(x, y + p->rowh), pal->accent);
+    }
+    u32 col = i==l->cur || r.marks&MARK_STOP ? pal->text
+            : r.marks&MARK_CODE              ? pal->dim : fade(pal->dim, 0.5f);
+    f32 x   = p->at.x + p->strip + (f32)(l->labelw - (i32)r.label.len)*p->adv;
+    p->dl->AddText(p->font, p->size, v2(x, y+p->texty), col,
+                   r.label.cdata, r.label.cdata+r.label.len);
+}
+
+// The scroll bars, and the marks along the upright one.
+static void listbars(Listing *l, ListPen *p, i64 most, i64 side, b32 hbar)
+{
+    ImRect vr(v2(p->x1, p->at.y), v2(p->x1 + p->bar, p->at.y + p->vh));
+    ImS64  y  = l->y;
+    ImS64  vh = (ImS64)p->vh;
+    if (most>0 && ImGui::ScrollbarEx(vr, ImGui::GetID("##y"), ImGuiAxis_Y, &y, vh, most+vh)) {
+        l->y = y;
+    }
+    for (iz i = 0; i < l->ruler.len; i++) {  // to the scale of the bar, and clear of its edge
+        ListMark k  = l->ruler[i];
+        f64      at = (f64)k.row*(f64)p->rowh / (f64)(most+vh);
+        f32      ry = p->at.y + (f32)(at*(f64)(p->vh - 3*p->px));
+        p->dl->AddRectFilled(v2(p->x1 + p->bar*0.30f, ry),
+                             v2(p->x1 + p->bar*0.70f, ry + 3*p->px), k.color);
+    }
+    if (hbar) {
+        ImRect hr(v2(p->at.x + p->gut, p->at.y + p->vh), v2(p->x1, p->at.y + p->vh + p->bar));
+        ImS64  x  = l->x;
+        ImS64  vw = (ImS64)p->vw;
+        if (ImGui::ScrollbarEx(hr, ImGui::GetID("##x"), ImGuiAxis_X, &x, vw, vw+side)) {
+            l->x = x;
+        }
+    }
+}
+
+// Draw it over what is left of the window, with the mono font pushed. Scale
+// is the display's.
+static void drawlisting(Palette *pal, Arena scratch, Listing *l, f32 scale)
+{
+    l->moved    = 0;
+    l->scrolled = 0;
+    l->toggle   = 0;
+    l->menu     = 0;
+    l->hover    = 0;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(0, 0));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, pal->codebg);
-    ImGui::BeginChild(id, v2(0, 0), 0, ImGuiWindowFlags_NoScrollbar |
+    ImGui::BeginChild("##rows", v2(0, 0), 0, ImGuiWindowFlags_NoScrollbar |
                       ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove |
                       ImGuiWindowFlags_NoNavInputs);
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
 
-    f32    size  = ImGui::GetFontSize();
-    ImFont *font = ImGui::GetFont();
-    f32    adv   = ImGui::GetFontBaked()->GetCharAdvance('0');
-    f32    rowh  = (f32)(i32)(size*1.12f + 0.5f);
-    f32    texty = (f32)(i32)((rowh - size)/2);
-    f32    px    = scale<1 ? 1 : scale;
-    ImVec2 at    = ImGui::GetWindowPos();
-    ImVec2 whole = ImGui::GetWindowSize();
-    f32    bar   = st.ScrollbarSize;
-    b32    bare  = l->labelw < 0;
-    f32    strip = bare ? 0 : (f32)(i32)(1.15f*rowh);    // the marks' column
-    f32    gut   = strip + (f32)(l->labelw+1)*adv;       // and the labels'
-    f32    pad   = (f32)(i32)(0.75f*adv);            // before the text
-    f32    vw    = whole.x - bar - gut - pad;
-    b32    hbar  = (f32)(l->widest+1)*adv > vw;
-    f32    vh    = whole.y - (hbar ? bar : 0);
-    if (vw<adv || vh<rowh || l->nrows<=0) {
+    ImVec2  whole = ImGui::GetWindowSize();
+    ListPen p     = {};
+    p.pal   = pal;
+    p.tabs  = l->tabs;
+    p.dl    = ImGui::GetWindowDrawList();
+    p.font  = ImGui::GetFont();
+    p.size  = ImGui::GetFontSize();
+    p.adv   = ImGui::GetFontBaked()->GetCharAdvance('0');
+    p.rowh  = (f32)(i32)(p.size*1.12f + 0.5f);
+    p.texty = (f32)(i32)((p.rowh - p.size)/2);
+    p.px    = scale<1 ? 1 : scale;
+    p.at    = ImGui::GetWindowPos();
+    p.bar   = ImGui::GetStyle().ScrollbarSize;
+    p.strip = l->labelw<0 ? 0 : (f32)(i32)(1.15f*p.rowh);
+    p.gut   = p.strip + (f32)(l->labelw+1)*p.adv;
+    p.x1    = p.at.x + whole.x - p.bar;
+    f32 pad = (f32)(i32)(0.75f*p.adv);  // before the text
+    p.vw    = whole.x - p.bar - p.gut - pad;
+    b32 hbar = (f32)(l->widest+1)*p.adv > p.vw;
+    p.vh    = whole.y - (hbar ? p.bar : 0);
+    if (p.vw<p.adv || p.vh<p.rowh || l->nrows<=0) {
         l->top = l->end = 0;
         ImGui::EndChild();
         return;
     }
     // Another font size or display: the cursor's row stays where it is
     // in the view, or the top row if the cursor is not in view
-    if (l->rowh && l->rowh!=(i32)rowh) {
+    if (l->rowh && l->rowh!=(i32)p.rowh) {
         i64 keep = l->cur>=l->top && l->cur<l->end ? l->cur : l->y/l->rowh;
-        l->y = keep*(i64)rowh - (keep*l->rowh - l->y);
-        l->x = l->x*(i64)adv/l->cellw;
+        l->y = keep*(i64)p.rowh - (keep*l->rowh - l->y);
+        l->x = l->x*(i64)p.adv/l->cellw;
     }
-    l->rowh  = (i32)rowh;
-    l->cellw = (i32)adv;
-    i64 total = l->nrows*(i64)rowh;
-    i64 most  = total - (bare ? (i64)vh : (i64)rowh);   // the last row may go to the top
-    i64 side  = (i64)((f32)(l->widest+4)*adv - vw);
-    i32 page  = (i32)(vh/rowh) - 1;
+    l->rowh  = (i32)p.rowh;
+    l->cellw = (i32)p.adv;
+    i64 rowh = (i64)p.rowh;
+    i64 vh   = (i64)p.vh;
+    i64 most = l->nrows*rowh - (p.gut>0 ? rowh : vh);  // the last row may go to the top
+    most     = most>0 ? most : 0;
+    i64 side = (i64)((f32)(l->widest+4)*p.adv - p.vw);
+    p.x0     = p.at.x + p.gut + pad - (f32)l->x;
 
-    // Input: the text and the gutter are one item, the scroll bars two
-    ImGui::InvisibleButton("##rows", v2(whole.x - bar, vh),
+    ImGui::InvisibleButton("##text", v2(whole.x - p.bar, p.vh),
                            ImGuiButtonFlags_MouseButtonLeft|ImGuiButtonFlags_MouseButtonRight);
-    b32 over   = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride);
-    b32 active = ImGui::IsItemActive();
-    b32 press  = ImGui::IsItemClicked(ImGuiMouseButton_Left);
-    b32 rpress = ImGui::IsItemClicked(ImGuiMouseButton_Right);
+    b32 over = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride);
+    b32 held = ImGui::IsItemActive();
     ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
     ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelX);
-    // The window around it may have the focus instead, as it was given that
+    // The pane that it's in may have the focus instead, as it was given that
     // by its tab, or by another view
     l->focused = ImGui::IsWindowFocused() || (!GImGui->ActiveId && GImGui->NavWindow &&
-                                              GImGui->NavWindow==ImGui::GetCurrentWindow()->ParentWindow);
-    if (over && !io.KeyCtrl) {
-        f32 notch = -3*rowh*io.MouseWheel;
-        l->x -= (i64)(3*adv*(io.KeyShift ? io.MouseWheel : io.MouseWheelH));
-        l->wheel += io.KeyShift ? 0 : notch;
-        i64 whole_ = (i64)l->wheel;
-        l->y     += whole_;
-        l->wheel -= (f32)whole_;
+                 GImGui->NavWindow==ImGui::GetCurrentWindow()->RootWindow);
+    if (l->how == REVEAL_LAST) {
+        listshow(l, &p, scratch);  // before what the user does, or that were in vain
     }
-    ImVec2 m   = io.MousePos;
-    b32    gutter = m.x < at.x + gut;
-    if (over || active) {
-        i64 row = (i64)((f64)(m.y - at.y) + (f64)l->y) / (i64)rowh;
-        if (active && m.y<at.y) {                    // dragged past the
-            l->y -= (i64)(at.y - m.y)/4 + 1;         // edges: scroll
-            row   = l->y / (i64)rowh;
-        } else if (active && m.y>at.y+vh) {
-            l->y += (i64)(m.y - at.y - vh)/4 + 1;
-            row   = (l->y + (i64)vh) / (i64)rowh;
-        }
-        b32 in  = row>=0 && row<l->nrows;
-        row = row<0 ? 0 : row>=l->nrows ? l->nrows-1 : row;
-        Arena   a = scratch;
-        ListRow r = l->row(l->ctx, &a, row);
-        f32  cell = (m.x - at.x - gut - pad + (f32)l->x) / adv;
-        i32   off = offcell(r.text, cell);
-        if (over && in) {
-            l->hover    = row + 1;
-            l->hoveroff = !gutter && cell>=0 && cell<(f32)celloff(r.text, (i32)r.text.len)
-                        ? offcell(r.text, cell-0.5f) : -1;
-        }
-        if (press && gutter && in) {
-            l->toggle = row + 1;
-        } else if (press && !gutter) {
-            l->dragging = 1;
-            l->moved    = 1;
-            l->cur      = row;
-            l->off      = off;
-            if (!io.KeyShift) {
-                l->anchor    = row;
-                l->anchoroff = off;
-            }
-            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                l->anchoroff = off;
-                listword(r.text, &l->anchoroff, &l->off);
-                l->dragging = 0;
-            }
-        } else if (active && l->dragging) {
-            l->moved |= l->cur!=row;
-            l->cur    = row;
-            l->off    = off;
-        } else if (rpress) {
-            ListRange s = listrange(l);
-            if (row<s.row0 || row>s.row1) {
-                listgoto(l, row, off);
-                l->moved = 1;
-            }
-            l->menu = 1;
-        }
-        if (over && !gutter) {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
-        }
-    }
-    l->dragging = l->dragging && active;
-    if (l->focused) {
-        listkeys(l, scratch, page, (i64)rowh);
-        if (l->moved && !active && !rpress) {
+    i64 was = l->y;
+    listmouse(l, &p, scratch, over);
+    l->dragging = l->dragging && held;
+    if (l->focused && !l->moved) {
+        listkeys(l, scratch, (i32)(p.vh/p.rowh) - 1, rowh);
+        if (l->moved) {
             // Keep the cursor in view, moving no more than it takes
-            i64 y0 = l->cur*(i64)rowh;
-            l->y = y0<l->y ? y0 : y0+2*(i64)rowh>l->y+(i64)vh ? y0+2*(i64)rowh-(i64)vh : l->y;
+            i64 y = l->cur*rowh;
+            l->y = y<l->y ? y : y+2*rowh>l->y+vh ? y+2*rowh-vh : l->y;
+            listside(l, &p, scratch);
         }
     }
-
-    // A window's first frame may not have its size yet: ask again
-    if (l->reveal) {
-        i64 row = l->reveal - 1;
-        i64 y0  = row*(i64)rowh;
-        b32 out = y0<l->y+(i64)rowh || y0+2*(i64)rowh>l->y+(i64)vh;
-        if (l->how == REVEAL_CENTER) {
-            l->y = y0 - (i64)(vh/2);
-        } else if (l->how == REVEAL_LAST) {
-            l->y = y0 + (i64)rowh - (i64)vh;
-        } else if (out) {
-            l->y = y0 - (i64)(vh/3);
-        }
-        if (!ImGui::IsWindowAppearing()) {
-            l->reveal = 0;
-        }
-    }
+    l->scrolled = l->y != was;
+    listshow(l, &p, scratch);
     l->y = l->y>most ? most : l->y;
     l->y = l->y<0    ? 0    : l->y;
     l->x = l->x>side ? side : l->x;
     l->x = l->x<0    ? 0    : l->x;
+    p.x0    = p.at.x + p.gut + pad - (f32)l->x;
+    p.cell0 = (i32)((f32)l->x/p.adv);
+    p.cell1 = p.cell0 + (i32)(p.vw/p.adv) + 2;
 
-    // Rows
-    ImDrawList *dl   = ImGui::GetWindowDrawList();
-    f32         x0   = at.x + gut + pad - (f32)l->x;
-    f32         x1   = at.x + whole.x - bar;
-    i64         row0 = l->y / (i64)rowh;
-    f32         y0   = at.y - (f32)(l->y % (i64)rowh);
-    ListRange   sel  = listrange(l);
-    b32         some = listselecting(l);
-    ListPen     pen  = {dl, font, size, adv, (i32)((f32)l->x/adv), 0, 0};
-    pen.cell1 = pen.cell0 + (i32)(vw/adv) + 2;
-    dl->AddRectFilled(at, v2(at.x + gut, at.y + vh), pal->gutter);
-    l->top = (l->y + (i64)rowh - 1) / (i64)rowh;
-    l->end = (l->y + (i64)vh) / (i64)rowh;
-    for (i32 pass = 0; pass < 2; pass++) {
-        // First the text, clipped to its part, then the gutter
-        dl->PushClipRect(pass ? at : v2(at.x + gut, at.y), v2(pass ? at.x+gut : x1, at.y + vh), 1);
-        f32 y = y0;
-        for (i64 i = row0; i<l->nrows && y<at.y+vh; i++, y += rowh) {
+    // First the text, clipped to its part, then the gutter
+    ImVec2 foot = v2(p.at.x + p.gut, p.at.y + p.vh);
+    p.dl->AddRectFilled(p.at, foot, pal->gutter);
+    for (i32 pass = 0; pass < (p.gut>0 ? 2 : 1); pass++) {
+        p.dl->PushClipRect(pass ? p.at : v2(foot.x, p.at.y), pass ? foot : v2(p.x1, foot.y), 1);
+        f32 y = p.at.y - (f32)(l->y % rowh);
+        for (i64 i = l->y/rowh; i<l->nrows && y<foot.y; i++, y += p.rowh) {
             Arena   a = scratch;
             ListRow r = l->row(l->ctx, &a, i);
             if (pass) {
-                b32 faint = over && gutter && l->hover==i+1 && r.marks&MARK_CODE;
-                if (faint || r.marks&(MARK_BREAK|MARK_STOP|MARK_CALLER)) {
-                    listmarks(pal, dl, at.x + strip/2, y + rowh/2, rowh, px, r.marks, faint);
-                }
-                if (r.marks & MARK_LINK) {
-                    dl->AddRectFilled(v2(at.x + gut - 3*px, y), v2(at.x + gut, y + rowh), pal->accent);
-                }
-                u32 col = r.marks&MARK_STOP ? pal->text :
-                          i==l->cur         ? pal->text :
-                          r.marks&MARK_CODE ? pal->dim  : fade(pal->dim, 0.5f);
-                f32 lx  = at.x + strip + (f32)(l->labelw - (i32)r.label.len)*adv;
-                dl->AddText(font, size, v2(lx, y+texty), col, r.label.cdata, r.label.cdata+r.label.len);
-                continue;
-            }
-            l->drawn++;
-            b32 plain = plaincells(r.text);
-            i32 cells = plain ? (i32)r.text.len : celloff(r.text, (i32)r.text.len);
-            l->widest = cells>l->widest ? cells : l->widest;
-
-            // Behind the text, the strongest last
-            if (r.marks & MARK_LINK && !(r.marks & MARK_STOP)) {
-                dl->AddRectFilled(v2(at.x + gut, y), v2(x1, y+rowh), fade(pal->accent, 0.12f));
-            }
-            if (r.marks & MARK_BREAK && !(r.marks&(MARK_OFF|MARK_LOST|MARK_STOP))) {
-                dl->AddRectFilled(v2(at.x + gut, y), v2(x1, y+rowh), fade(pal->red, 0.16f));
-            }
-            if (r.marks & (MARK_STOP|MARK_CALLER)) {
-                // A faint wash, as the text's contrast falls with it (4.6
-                // to 1 at least at this one), and an outline to find it by
-                u32 col = r.marks&MARK_STOP ? pal->amber : pal->green;
-                dl->AddRectFilled(v2(at.x + gut, y), v2(x1, y+rowh), fade(col, 0.10f));
-                dl->AddRect(v2(at.x + gut, y), v2(x1, y+rowh), fade(col, 0.70f), 0, px);
-            }
-            if (r.kind==ROW_HEAD && i) {
-                dl->AddLine(v2(at.x + gut, y), v2(x1, y), pal->border, px);
-            }
-            if (i==l->cur && !some && !bare) {
-                u32 edge = fade(pal->text, l->focused ? 0.28f : 0.12f);
-                dl->AddRect(v2(at.x + gut + px, y), v2(x1 - px, y + rowh), edge, 0, px);
-            }
-            if (some && i>=sel.row0 && i<=sel.row1) {
-                i32 c0 = i==sel.row0 ? (plain ? sel.off0 : celloff(r.text, sel.off0)) : 0;
-                i32 c1 = i==sel.row1 ? (plain ? sel.off1 : celloff(r.text, sel.off1)) : cells+1;
-                dl->AddRectFilled(v2(x0 + (f32)c0*adv, y), v2(x0 + (f32)c1*adv, y+rowh), pal->sel);
-            }
-            for (iz k = 0; l->find.len && k+l->find.len <= r.text.len; k++) {
-                if (equalfold(takehead(cuthead(r.text, k), l->find.len), l->find)) {
-                    f32 c0 = (f32)(plain ? (i32)k : celloff(r.text, (i32)k));
-                    f32 c1 = c0 + (f32)l->find.len;
-                    dl->AddRectFilled(v2(x0 + c0*adv, y), v2(x0 + c1*adv, y+rowh), pal->find);
-                    k += l->find.len - 1;
-                }
-            }
-
-            for (iz k = 0; k < r.toks.len; k++) {
-                HlTok t   = r.toks[k];
-                u32   col = r.kind==ROW_NOTE ? fade(pal->hl[t.cls], 0.62f) : pal->hl[t.cls];
-                listtext(&pen, x0, y+texty, col, r.text, t.beg, t.end, plain);
-            }
-            if (i==l->cur && l->focused) {
-                f32 cx = x0 + (f32)(plain ? l->off : celloff(r.text, l->off))*adv;
-                dl->AddRectFilled(v2(cx, y+px), v2(cx + (px<2 ? 2 : px), y+rowh-px), pal->codetext);
+                listgutter(l, &p, r, i, y);
+            } else {
+                listrow(l, &p, r, i, y);
             }
         }
-        dl->PopClipRect();
+        p.dl->PopClipRect();
     }
-    l->glyphs = pen.glyphs;
-
-    // Scroll bars, and the marks along the upright one
-    ImRect vr(v2(x1, at.y), v2(x1 + bar, at.y + vh));
-    ImS64  vy = l->y;
-    if (most>0 && ImGui::ScrollbarEx(vr, ImGui::GetID("##y"), ImGuiAxis_Y, &vy, (ImS64)vh,
-                                     (ImS64)(most + (i64)vh))) {
-        l->y = vy;
-    }
-    for (iz i = 0; i < l->ruler.len; i++) {
-        ListMark k = l->ruler[i];
-        f32 ry = at.y + (f32)((f64)k.row/(f64)l->nrows*(f64)(vh - 3*px));
-        dl->AddRectFilled(v2(x1 + bar*0.62f, ry), v2(x1 + bar - px, ry + 3*px), k.color);
-    }
-    if (hbar) {
-        ImRect hr(v2(at.x + gut, at.y + vh), v2(x1, at.y + whole.y));
-        ImS64  hx = l->x;
-        if (ImGui::ScrollbarEx(hr, ImGui::GetID("##x"), ImGuiAxis_X, &hx, (ImS64)vw, (ImS64)vw + side)) {
-            l->x = hx;
-        }
-    }
+    was = l->y;
+    listbars(l, &p, most, side, hbar);
+    l->scrolled |= l->y != was;
+    l->top       = (l->y + rowh - 1) / rowh;
+    l->end       = (l->y + vh) / rowh;
+    l->end       = l->end<l->nrows ? l->end : l->nrows;
     ImGui::EndChild();
 }

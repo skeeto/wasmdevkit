@@ -850,9 +850,8 @@ static DwInfo dwindex(Arena *perm, Arena scratch, LineInput *in, LineInfo *li)
     return r;
 }
 
-// The innermost call whose code a byte of the module's file is, by place
-// in calls, or -1.
-static i32 dwcallat(DwInfo *d, iz off)
+// The first span that begins past an offset, by place.
+static iz dwspanfrom(DwInfo *d, iz off)
 {
     iz lo = 0;
     for (iz hi = d->spans.len; lo < hi;) {
@@ -863,7 +862,15 @@ static i32 dwcallat(DwInfo *d, iz off)
             hi = mid;
         }
     }
-    return lo ? d->spans[lo-1].call : -1;
+    return lo;
+}
+
+// The innermost call whose code a byte of the module's file is, by place
+// in calls, or -1.
+static i32 dwcallat(DwInfo *d, iz off)
+{
+    iz s = dwspanfrom(d, off);
+    return s ? d->spans[s-1].call : -1;
 }
 
 static DwDie dwcalldie(DwInfo *d, i32 call)
@@ -1525,6 +1532,13 @@ static DwObj dwlocate(DwView *v, Arena *a, DwUnit *u, Str expr, DwDie type, i32 
             st[n++] = x;
         }
     }
+    if (u->version<4 && n==1 && st[0].word && !deep && !value) {
+        // It's in one of Wasm's own, which has no address. The operation that
+        // says so came with DWARF 4: before it, only the type tells a value
+        // from a pointer to one
+        DwDie t = dwbare(v->d, type);
+        value = t.tag==DW_TAG_base || t.tag==DW_TAG_enum || dwispointer(t.tag);
+    }
     if (r.bytes.data) {
         r.bytes.len = r.known.len = size;
         r.why = some ? Str{} : dwgone;
@@ -1940,14 +1954,18 @@ static DwSlice dwslice(DwView *v, Arena scratch, DwObj *o)
     if ((t.tag!=DW_TAG_struct && t.tag!=DW_TAG_class) || o->why.len || !fits(&scratch, 4096)) {
         return r;
     }
-    Slice<DwPart> p    = dwparts(v, &scratch, o, {}, 4);
+    Slice<DwPart> p    = dwparts(v, &scratch, o, {}, 5);
     b32           ptr  = 0;
     b32           len  = 0;
     b32           room = 0;
-    for (iz i = 0; i<p.len && p.len<4; i++) {
+    iz            same = 0;  // that pointer again, as a union has it to another type
+    for (iz i = 0; i<p.len && p.len<5; i++) {
         DwDie of  = dwbare(v->d, p[i].o.type);
         Str   why = {};
-        if (of.tag==DW_TAG_pointer && !ptr) {
+        if (of.tag==DW_TAG_pointer && ptr && p[i].o.mem==r.data.mem && p[i].o.at==r.data.at &&
+                dwbytesof(v, dwfollow(v->d, &of, DW_AT_type))==dwbytesof(v, r.type)) {
+            same++;
+        } else if (of.tag==DW_TAG_pointer && !ptr) {
             ptr    = 1;
             r.data = p[i].o;
             r.type = dwfollow(v->d, &of, DW_AT_type);
@@ -1959,7 +1977,7 @@ static DwSlice dwslice(DwView *v, Arena scratch, DwObj *o)
         }
     }
     i64 each = dwbytesof(v, r.type);
-    if (ptr && len && p.len<4 && 2+room==p.len && each>0 && r.len<=v->mem.len/each) {
+    if (ptr && len && p.len<5 && 2+room+same==p.len && each>0 && r.len<=v->mem.len/each) {
         Str why = {};
         u64 at  = dwbits(v, &r.data, &why);
         r.all = why.len ? Str{} : dwmem(v, at, r.len*each);
@@ -2017,9 +2035,10 @@ static void dwhex(Buf *b, u64 v)
     printhex(b, v, hexdigits(v));
 }
 
-// A whole number, its lowest bits first: a float's take 1,082 at most.
+// A whole number, its lowest bits first: a float's take 1,082 at most, and
+// those that a float is read by 1,227 (nearest, in command.cpp).
 struct DwBig {
-    u32 w[36];
+    u32 w[40];
 };
 
 static void bigscale(DwBig *x, u32 base, i32 n)  // by base^n, of 2 or 10
@@ -2038,6 +2057,7 @@ static void bigscale(DwBig *x, u32 base, i32 n)  // by base^n, of 2 or 10
             x->w[i] = (u32)carry;
             carry >>= 32;
         }
+        assert(!carry);
     }
 }
 
@@ -3044,7 +3064,9 @@ struct DwRow {
     b32 kids;       // it can be opened,
     b32 open;       // and is, what is in it next
     b32 more;       // no more than that its path has more than were shown,
-};                  // or that there is no room for more, with none
+                    // or that there is no room for more, with none
+    i32 entry;      // that of the variable that it belongs to, or 0
+};
 
 struct DwListing {
     DwView       *v;
@@ -3053,6 +3075,7 @@ struct DwListing {
     Slice<DwRow>  rows;
     Slice<DwOpen> open;
     iz            bytes;  // of their text
+    i32           entry;  // the variable's
 };
 
 static b32 dwfull(DwListing *l)
@@ -3167,6 +3190,7 @@ static void dwlistat(DwListing *l, Arena scratch, Str name, Str path, DwObj *o, 
         return;  // the first is there to say so
     }
     DwRow r = {};
+    r.entry = l->entry;
     r.depth = depth;
     r.name  = clone(l->perm, utf8head(name, DW_VALUE));
     r.path  = path;
@@ -3223,6 +3247,7 @@ static Slice<DwRow> dwlistvars(DwView *v, Arena *perm, Arena scratch, Slice<DwOp
             print(&b, (i64)nth);
             path = finish(&b);
         }
+        l.entry = (i32)v->vars[i].e.off;
         dwlistat(&l, t, name, path, &o, 0);
     }
     if (dwfull(&l) || v->part) {

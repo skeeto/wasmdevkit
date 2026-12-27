@@ -1,0 +1,47 @@
+# A module in its user's own style: hovering, and what is copied
+# command: style.wasm run 2
+wait ready
+key Ctrl+G
+type 28
+key Enter
+key Ctrl+F10
+wait paused
+expect place style.cpp:28 find
+# Members of what a pointer is to, not variables of their name
+move 223 290
+move 223 271
+frames 60
+expect hover 29:19 (*m)->key=1
+move 279 271
+frames 60
+expect hover 29:26 key=2
+# Values and frames are copied from their lists
+click 60 654
+key Ctrl+C
+expect clip 2
+click 560 654
+key Ctrl+C
+expect clip find  style.cpp:28|run  style.cpp:44|
+# A pattern that is nowhere leaves the cursor
+click 560 630
+click 160 271
+key Ctrl+F
+type nosuchtext
+key Enter
+key Escape
+frames 2
+expect cursor style.cpp:29
+key Shift+F5
+wait ready
+# A source that is dropped is opened, and what runs goes on
+key F10
+wait paused
+drop @/guests/style.cpp
+expect state Paused
+expect sources style.cpp*
+drop @/guests/hello.c
+expect state Paused
+expect notice hello.c isn't a WebAssembly module.
+drop nosuch.wasm
+expect state Paused
+expect notice nosuch.wasm can't be read.

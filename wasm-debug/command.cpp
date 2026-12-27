@@ -12,26 +12,39 @@
 // This is free and unencumbered software released into the public domain.
 
 struct Command {
-    Str         text;   // as it was given
+    Str         text;   // as it was given,
+    Str         folder; //   and the folder that it runs in
     Str         err;    // what is wrong with it, or null
-    GuestConfig conf;   // args are the module's name and what is after it
+    GuestConfig conf;   // args are the module's name and what is after it,
+    b32        *quoted; //   and whether each was in quotes
     Str         path;   // the module's, absolute
     Str         input;  // the file for its standard input, absolute, or null
 };
 
-struct Words {
-    Slice<Str> words;
-    Str        input;  // after a <
-    Str        err;
+struct Word {
+    Str text;
+    b32 quoted;  // some of it was, so if it's digits it's still text
 };
+
+struct Words {
+    Slice<Word> words;
+    Str         input;  // after a <
+    Str         err;
+};
+
+static b32 wordgap(u8 c)  // a line break is part of a word
+{
+    return c==' ' || c=='\t';
+}
 
 // The next word of a command, from *i on, past the space before it. In
 // quotes, "" is a quote too. Backslashes are only special before a quote.
-static Str commandword(Arena *a, Str s, iz *i)
+static Word commandword(Arena *a, Str s, iz *i)
 {
-    Buf b(a, s.len - *i + 1);
+    Word r = {};
+    Buf b(a, 32);
     b32 quoted = 0;
-    for (; *i<s.len && (quoted || !whitespace(s[*i])); ++*i) {
+    for (; *i<s.len && (quoted || !wordgap(s[*i])); ++*i) {
         iz n = 0;
         for (; *i+n<s.len && s[*i+n]=='\\'; n++) {}
         if (*i+n<s.len && s[*i+n]=='"') {
@@ -45,7 +58,8 @@ static Str commandword(Arena *a, Str s, iz *i)
                 putbyte(&b, '"');
                 ++*i;
             } else {
-                quoted = !quoted;
+                quoted   = !quoted;
+                r.quoted = 1;
             }
         } else if (n) {
             print(&b, takehead(cuthead(s, *i), n));
@@ -54,7 +68,8 @@ static Str commandword(Arena *a, Str s, iz *i)
             putbyte(&b, s[*i]);
         }
     }
-    return finish(&b);
+    r.text = finish(&b);
+    return r;
 }
 
 static Words commandwords(Arena *a, Str s)
@@ -62,7 +77,7 @@ static Words commandwords(Arena *a, Str s)
     Words r    = {};
     b32   from = 0;  // a < awaits its file
     for (iz i = 0;;) {
-        for (; i<s.len && whitespace(s[i]); i++) {}
+        for (; i<s.len && wordgap(s[i]); i++) {}
         if (i == s.len) {
             break;
         }
@@ -72,13 +87,14 @@ static Words commandwords(Arena *a, Str s)
             i++;
             continue;
         } else if (c=='>' || c=='|' || c=='&' || c=='<') {
-            r.err = concat(a, "This isn't a shell, but for < and a file. To pass it on, "
-                              "quote this: ", takehead(cuthead(s, i), 1));
+            Str is = takehead(cuthead(s, i), 1);
+            r.err = concat(a, "This isn't a shell, so only <FILE works here. To pass it on, "
+                              "put this in quotes: ", is);
             return r;
         }
-        Str w = commandword(a, s, &i);
+        Word w = commandword(a, s, &i);
         if (from) {
-            r.input = w;
+            r.input = w.text;
             from    = 0;
         } else {
             r.words = push(a, r.words, w);
@@ -88,20 +104,22 @@ static Words commandwords(Arena *a, Str s)
     return r;
 }
 
-// Read a command, that is to run in a folder. It takes a KiB or so for each
-// word.
+// Read a command that is to run in a folder.
 static Command commandparse(Arena *a, Str folder, Str text)
 {
     Command r = {};
-    r.text = clone(a, text);
+    r.text   = clone(a, text);
+    r.folder = clone(a, folder);
     Words w = commandwords(a, r.text);
     if (w.err.len) {
         r.err = w.err;
         return r;
     }
-    swashm_Str *args = alloc<swashm_Str>(a, w.words.len);
+    swashm_Str *args   = alloc<swashm_Str>(a, w.words.len);
+    b32        *quoted = alloc<b32>(a, w.words.len);
     for (iz i = 0; i < w.words.len; i++) {
-        args[i] = {w.words[i].data, w.words[i].len};
+        args[i]   = toswashm(w.words[i].text);
+        quoted[i] = w.words[i].quoted;
     }
     i32          n    = (i32)w.words.len;
     iz           need = guestcommandsize(args, n);
@@ -112,9 +130,15 @@ static Command commandparse(Arena *a, Str folder, Str text)
         r.err[0] = (u8)(r.err[0]>='a' && r.err[0]<='z' ? r.err[0]-32 : r.err[0]);
         return r;
     }
-    r.conf  = c.conf;
-    r.path  = normpath(a, folder, fromswashm(c.path), 1);
-    r.input = w.input.data ? normpath(a, folder, w.input, 1) : Str{};
+    r.conf   = c.conf;
+    r.quoted = quoted + (r.conf.args - args);
+    r.path   = normpath(a, folder, fromswashm(c.path), WINPATHS);
+    r.input  = w.input.data ? normpath(a, folder, w.input, WINPATHS) : Str{};
+    for (i32 i = 0; i < r.conf.nmounts; i++) {
+        GuestMount *m = &r.conf.mounts[i];
+        m->host = toswashm(normpath(a, folder, fromswashm(m->host), WINPATHS));
+    }
+    r.conf.input = toswashm(r.input);
     return r;
 }
 
@@ -183,35 +207,128 @@ static Number parsewhole(Str s, i32 bits)
     return r;
 }
 
+// The float nearest to a decimal number, of 64 bits if wide, else of 32: its
+// bits. Digits are a whole number's, times 10^e10. By whole numbers, so that
+// it's exact: those take up to 1,227 bits here, for 39 digits and the least
+// exponent.
+static_assert(sizeof(DwBig)*8 >= 1227);
+static u64 nearest(Str digits, i32 e10, b32 wide)
+{
+    i32   size = wide ? 53 : 24;            // bits of a mantissa,
+    i32   low  = wide ? -1022 : -126;       // and the least exponent
+    i32   high = wide ? 1023 : 127;
+    DwBig num  = {};
+    DwBig den  = {};
+    den.w[0] = 1;
+    for (iz i = 0; i < digits.len; i++) {
+        DwBig d = {};
+        d.w[0] = (u32)(digits[i] - '0');
+        bigscale(&num, 10, 1);
+        bigadd(&num, &d, 1);
+    }
+    DwBig zero = {};
+    if (!bigcompare(&num, &zero)) {
+        return 0;
+    }
+    bigscale(e10<0 ? &den : &num, 10, e10<0 ? -e10 : e10);
+    i32 e = 0;  // num/den * 2^e, and that quotient in [1, 2)
+    for (; bigcompare(&num, &den) < 0; e--) {
+        bigscale(&num, 2, 1);
+    }
+    for (DwBig t = den;; den = t, e++) {
+        bigscale(&t, 2, 1);
+        if (bigcompare(&num, &t) < 0) {
+            break;
+        }
+    }
+    i32 n = e<low ? size-(low-e) : size;    // a small one has fewer bits
+    u64 m = 0;
+    if (n < 0) {
+        return 0;
+    }
+    for (i32 i = 0; i < n; i++) {
+        b32 bit = bigcompare(&num, &den) >= 0;
+        m = m<<1 | (u64)bit;
+        if (bit) {
+            bigadd(&num, &den, -1);
+        }
+        bigscale(&num, 2, 1);
+    }
+    i32 rest = bigcompare(&num, &den);      // to a half of its last bit
+    m += rest>0 || (!rest && m&1);
+    u64 inf = (u64)(high+high+1) << (size-1);
+    u64 r   = e<low ? m : ((u64)(e+high-1) << (size-1)) + m;
+    return e>high || r>inf ? inf : r;
+}
+
 static Number parsereal(Str s, b32 wide)
 {
+    enum : i32 { DIGITS = 38, FAR = 100000 };
     Number r   = {};
     b32    neg = s.len && s[0]=='-';
     Str    is  = cuthead(s, s.len && (s[0]=='-' || s[0]=='+'));
-    f64    v   = 0;
+    u8     digits[DIGITS+1];
+    i32    n   = 0;
+    i32    e10 = 0;
+    b32    any = 0;
+    b32    dot = 0;
+    iz     i   = 0;
     if (equalfold(is, "inf") || equalfold(is, "infinity")) {
-        v = __builtin_inf();
+        r.bits = wide ? (u64)0x7ff<<52 : 0x7f800000;
+        r.ok   = 1;
     } else if (equalfold(is, "nan")) {
-        v = __builtin_nan("");
-    } else {
-        Float f = parsefloat(is);
-        if (!f.ok) {
-            return r;
+        r.bits = wide ? (u64)0xfff<<51 : 0x7fc00000;
+        r.ok   = 1;
+    }
+    for (; !r.ok && i<is.len && (digit(is[i]) || (is[i]=='.' && !dot)); i++) {
+        if (is[i] == '.') {
+            dot = 1;
+            continue;
         }
-        v = f.val;
+        any  = 1;
+        e10 -= dot;
+        if (n < DIGITS) {
+            digits[n] = is[i];
+            n += n || is[i]!='0';
+        } else {
+            e10++;
+            if (n==DIGITS && is[i]!='0') {  // what is past those only breaks a tie
+                digits[n++] = '1';
+                e10--;
+            }
+        }
     }
-    v = neg ? -v : v;
-    if (wide) {
-        __builtin_memcpy(&r.bits, &v, 8);
-    } else {
-        f32 n = (f32)v;
-        __builtin_memcpy(&r.bits, &n, 4);
+    if (any && i<is.len && lowercase(is[i])=='e') {
+        Str x    = cuthead(is, i+1);
+        b32 less = x.len && x[0]=='-';
+        x = cuthead(x, x.len && (x[0]=='-' || x[0]=='+'));
+        i32 v = 0;
+        any = x.len > 0;
+        i   = is.len;
+        for (iz k = 0; k<x.len && any; k++) {
+            any = digit(x[k]);
+            v   = v<FAR ? v*10 + (x[k] - '0') : v;
+        }
+        e10 += less ? -v : v;
     }
-    r.ok = 1;
+    if (any && i==is.len) {
+        i32 top = n + e10;  // it's less than 10^top
+        r.ok   = 1;
+        r.bits = !n || top<-330 ? 0
+               : top>310        ? (wide ? (u64)0x7ff<<52 : 0x7f800000)
+                                : nearest({digits, n}, e10, wide);
+    }
+    r.bits |= r.ok && neg ? (u64)1 << (wide ? 63 : 31) : 0;
     return r;
 }
 
-// A number of a type, for what is one.
+static b32 isnumber(swashm_Type t)
+{
+    return t==SWASHM_I32 || t==SWASHM_I64 || t==SWASHM_F32 || t==SWASHM_F64;
+}
+
+// Read a number of a type. Not ok if it isn't one, or the type isn't a
+// number's.
 static Number parsenumber(Str s, swashm_Type t)
 {
     switch (t) {
@@ -261,8 +378,8 @@ static void printval(Buf *b, swashm_Val v, b32 hex)
         print(b, whole);
         if (hex && (whole<-99 || whole>99)) {
             u64 bits = v.type==SWASHM_I32 ? (u32)v.as.i32 : (u64)whole;
-            print(b, " (0x");
-            printhex(b, bits, hexdigits(bits));
+            print(b, " (");
+            dwhex(b, bits);
             print(b, ")");
         }
         break;
@@ -297,29 +414,36 @@ static void printvals(Buf *b, swashm_Val *v, iz n, b32 hex)
 
 // Arguments of an export
 //
-// A number is itself. Any other is bytes that go in pages added to the
-// module's memory, with a zero after them, and what is passed is their
-// address: @FILE is a file's, [N] is so many zeros, and anything else is
-// the text as it is.
+// A number is itself. Any other is bytes that go in the module's memory, with
+// a zero after them, and what is passed is their address: @FILE is a file's,
+// [N] is so many zeros, and anything else is the text as it is, as is what
+// was in quotes. What begins as a number does but isn't one is a mistake.
 
-enum : iz { ARG_BYTES = (iz)1 << 30 };
+enum : iz { ARG_BYTES = (iz)1<<30, ARG_COUNT = 32 };
 
 struct ExportArgs {
-    swashm_Val vals[32];
+    swashm_Val vals[ARG_COUNT];
     i32        n;
-    Str        bytes[32];  // null for a number
-    iz         offs[32];   // where in the pages
-    iz         need;       // bytes of those, 0 for none
+    Str        bytes[ARG_COUNT];  // null for a number
+    iz         offs[ARG_COUNT];   // where in all those,
+    iz         need;              //   and how many bytes they are, 0 for none
     Str        err;
 };
 
-static ExportArgs exportargs(Os *os, Arena *a, Str folder, swashm_Str *args, i32 n,
-                             swashm_Port *exp, b32 addr64)
+static ExportArgs exportargs(Os *os, Arena *a, Str folder, swashm_Str *args, b32 *quoted,
+                             i32 n, swashm_Port *exp, b32 addr64)
 {
+    swashm_Type      ptr = addr64 ? SWASHM_I64 : SWASHM_I32;
     ExportArgs       r   = {};
     swashm_Signature sig = exp->type.sig;
     Buf              b(a, 256);
-    if (n!=sig.nparams || n>countof(r.vals)) {
+    if (sig.nparams > countof(r.vals)) {
+        print(&b, fromswashm(exp->name));
+        print(&b, " takes more arguments than can be given here, which is ");
+        print(&b, (i64)countof(r.vals));
+        r.err = finish(&b);
+        return r;
+    } else if (n != sig.nparams) {
         print(&b, fromswashm(exp->name));
         print(&b, " takes ");
         print(&b, (i64)sig.nparams);
@@ -336,34 +460,36 @@ static ExportArgs exportargs(Os *os, Arena *a, Str folder, swashm_Str *args, i32
     for (i32 i = 0; i < n; i++) {
         Str         s   = fromswashm(args[i]);
         swashm_Type t   = sig.params[i];
-        Number      num = parsenumber(s, t);
+        b32         raw = quoted[i] && t==ptr;
+        Number      num = raw ? Number{} : parsenumber(s, t);
+        b32         odd = !raw && s.len>0 && digit(s[s.len>1 && (s[0]=='-' || s[0]=='+')]);
         r.vals[i] = numberval(t, num.bits);
         if (num.ok) {
             continue;
-        } else if (t != (addr64 ? SWASHM_I64 : SWASHM_I32)) {
+        } else if (t!=ptr || odd) {
             print(&b, "Argument ");
             print(&b, (i64)i+1);
-            print(&b, " is to be an ");
+            print(&b, " must be of type ");
             print(&b, typenameof(t));
-            print(&b, t==SWASHM_I32 || t==SWASHM_I64 || t==SWASHM_F32 || t==SWASHM_F64
-                      ? Str(", which this isn't: ") : Str(", which can't be given here: "));
+            print(&b, isnumber(t) ? Str(", which this isn't: ") : Str(", which can't be given: "));
             print(&b, s);
+            print(&b, t==ptr ? Str(". In quotes it's text.") : Str{});
             r.err = finish(&b);
             return r;
         }
         iz     size  = s.len;
-        Number zeros = s.len>2 && s[0]=='[' && s[s.len-1]==']'
+        Number zeros = !raw && s.len>2 && s[0]=='[' && s[s.len-1]==']'
                      ? parsewhole(cuttail(cuthead(s, 1), 1), 40) : Number{};
         r.bytes[i] = s;
         if (zeros.ok) {
             size = (iz)zeros.bits;
             r.bytes[i].len = 0;
-        } else if (s.len>1 && s[0]=='@') {
-            Str path = normpath(a, folder, cuthead(s, 1), 1);
+        } else if (!raw && s.len>1 && s[0]=='@') {
+            Str path = normpath(a, folder, cuthead(s, 1), WINPATHS);
             r.bytes[i] = os_readfile(os, a, path);
             size       = r.bytes[i].len;
             if (!r.bytes[i].data) {
-                r.err = concat(a, "This can't be read: ", path);
+                r.err = concat(a, "Can't read ", path);
                 return r;
             }
         }

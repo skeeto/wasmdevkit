@@ -2,51 +2,92 @@
 //
 // With WASM_DEBUG_SCRIPT, the program runs the commands of the file that the
 // variable of that name has, and ends. Its window is hidden, and drawn as
-// any other. A command a line:
+// any other, at first 1360 by 860 at a scale of 100. It has settings only
+// where XDG_CONFIG_HOME says. A command a line:
 //
 //   # ...              a remark
 //   key KEY            press and release one: F10, Ctrl+Shift+F5, Enter
 //   type TEXT          type into the field that has the keyboard
+//   clip TEXT          put it on a clipboard of its own, a | for a line's end
 //   move X Y           the mouse, in pixels
 //   click X Y [right]  and a button
+//   drag X Y X Y       with the left one held
 //   wheel N
-//   wait STATE         until it's ready, stopped, running, or waits for input
+//   drop FILE          on the window
+//   copy FILE FILE     as another program would. Paths are by the folder where
+//                      it began, or after @/, by the one of the tests
+//   wait STATE         until it's ready, paused, running, or waits for input
 //   frames N           draw so many
 //   shot FILE          the last frame, a BMP
-//   size W H           of the window's inside, at a scale of 100: a script
-//                      begins at 1360 by 860
+//   size W H           of the window's inside
 //   scale N            of the display, in percent
+//   theme light|dark
+//   reset              the panes to where they are at first
 //   say TEXT           print it
-//   show WHAT          print: state, place, output, notice, title, vars,
-//                      breaks, cursor
+//   show WHAT          print: state, place, output, notice, title, command,
+//                      steps, vars, stack, breaks, cursor, views, sources,
+//                      hover, console, clip, input, find
 //   expect WHAT TEXT   the same, compared: the program's exit status is how
 //                      many weren't as they should be
 //
 // This is free and unencumbered software released into the public domain.
 
-W32(void) Sleep(u32);
+W32(void, Sleep(i32));
 
 struct Script {
-    Gui *g;
-    i32  failed;
+    Gui    *g;
+    Str     folder;  // where it began, which paths are by
+    Region *mem;     // each line's
+    i32     failed;
 };
+
+// A clipboard of its own, not the user's.
+static char clip[1<<20];
+
+static char const *getclip(ImGuiContext *)
+{
+    return clip;
+}
+
+static void setclip(ImGuiContext *, char const *s)
+{
+    setfield(clip, countof(clip), strof(s));
+}
+
+static Str scriptpath(Script *x, Arena *a, Str path)
+{
+    b32 ours = startswith(path, "@/");
+    return ours ? normpath(a, TESTS, cuthead(path, 2), WINPATHS)
+                : normpath(a, x->folder, path, WINPATHS);
+}
 
 static void scriptprint(Str s)
 {
-    u32 n = 0;
-    WriteFile(GetStdHandle((u32)-11), s.data, (u32)s.len, &n, 0);
+    writehandle(GetStdHandle(STD_OUTPUT_HANDLE), s);
+}
+
+static void scriptfail(Script *x, Arena scratch, Str why, Str what)
+{
+    Buf b(&scratch, 1<<10);
+    print(&b, "FAIL: ");
+    print(&b, why);
+    print(&b, what);
+    print(&b, "\n");
+    scriptprint(finish(&b));
+    x->failed++;
 }
 
 static void scriptframe(Gui *g)
 {
     os_guiwait(g->os, 0);
-    sessionlook(g->s);
+    sessionpoll(g->s);
     work(g);
+    g->sched.now = os_ticks(g->os);
     frame(g);
-    os_guipresent(g->os, 1, g->pal->clear, -1);
+    os_guipresent(g->os, PRESENT_DRAW, g->pal->clear);
 }
 
-static ImGuiKeyChord scriptkey(Str s)
+static ImGuiKeyChord scriptkey(Str s)  // or 0
 {
     static struct { Str name; i32 key; } names[] = {
         {"Ctrl", ImGuiMod_Ctrl}, {"Shift", ImGuiMod_Shift}, {"Alt", ImGuiMod_Alt},
@@ -56,6 +97,7 @@ static ImGuiKeyChord scriptkey(Str s)
         {"Left", ImGuiKey_LeftArrow}, {"Right", ImGuiKey_RightArrow}, {"PageUp", ImGuiKey_PageUp},
         {"PageDown", ImGuiKey_PageDown}, {"Pause", ImGuiKey_Pause}, {"=", ImGuiKey_Equal},
         {"-", ImGuiKey_Minus}, {"Space", ImGuiKey_Space}, {"`", ImGuiKey_GraveAccent},
+        {"Num*", ImGuiKey_KeypadMultiply},
     };
     i32 r = 0;
     while (s.len) {
@@ -72,12 +114,15 @@ static ImGuiKeyChord scriptkey(Str s)
         } else if (!k && c.head.len>1 && c.head[0]=='F') {
             k = ImGuiKey_F1 + (i32)parseint(cuthead(c.head, 1)).val - 1;
         }
+        if (!k) {
+            return 0;
+        }
         r |= k;
     }
     return r;
 }
 
-static void scriptpress(Gui *g, ImGuiKeyChord k, b32 down)
+static void scriptpress(ImGuiKeyChord k, b32 down)
 {
     static i32 const mods[] = {ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiMod_Alt};
     ImGuiIO &io = ImGui::GetIO();
@@ -89,35 +134,27 @@ static void scriptpress(Gui *g, ImGuiKeyChord k, b32 down)
     io.AddKeyEvent((ImGuiKey)(k & ~ImGuiMod_Mask_), down);
 }
 
-static Str scriptplace(Gui *g, Arena *a)
-{
-    DbgFrame *f = sessionlooks(g->s);
-    Buf       b(a, 128);
-    if (!f) {
-        return {};
-    }
-    if (f->file >= 0) {
-        print(&b, basename(module(g)->dbg.src.files[f->file].path));
-        print(&b, ":");
-        print(&b, (i64)f->line);
-        print(&b, " ");
-    }
-    print(&b, f->name);
-    return finish(&b);
-}
-
-static Str scriptwhat(Gui *g, Arena *a, Str what)
+static Str scriptwhat(Gui *g, Arena *a, Str what)  // null if it's nothing known
 {
     Session *s = g->s;
     Buf      b(a, 1<<12);
     if (what == "state") {
-        return saystate(g, a);
-    } else if (what == "place") {
-        return scriptplace(g, a);
+        return saystate(s, a);
     } else if (what == "notice") {
-        return s->notice;
+        return s->notice.data ? s->notice : Str("");
     } else if (what == "title") {
         return titleof(g, a);
+    } else if (what == "command") {
+        return strof(g->command);
+    } else if (what == "steps") {
+        return g->byinstr ? Str("instruction") : Str("line");
+    } else if (what == "place") {
+        DbgFrame *f = sessionframe(s);
+        if (f) {
+            printframe(&b, s, f);
+            print(&b, " ");
+            print(&b, s->stop.names[s->stop.frame]);
+        }
     } else if (what == "output") {
         for (iz i = 0; i < s->con.lines.len; i++) {
             print(&b, i ? Str("|") : Str{});
@@ -125,19 +162,22 @@ static Str scriptwhat(Gui *g, Arena *a, Str what)
         }
     } else if (what == "vars") {
         VarRows *v = sessionvars(s);
-        for (iz i = 0; i < v->rows.len; i++) {
+        for (iz i = 0; i<v->rows.len && sessionshows(s); i++) {
             print(&b, i ? Str("|") : Str{});
             print(&b, v->rows[i].name);
             print(&b, v->changed[i] ? Str("*=") : Str("="));
-            print(&b, v->rows[i].why.len ? v->rows[i].why : v->rows[i].value);
+            print(&b, rowvalue(&v->rows[i]));
+        }
+    } else if (what == "stack") {
+        for (iz i = 0; i<s->stop.frames.len && sessionshows(s); i++) {
+            print(&b, i ? Str("|") : Str{});
+            print(&b, s->stop.names[i]);
         }
     } else if (what == "breaks") {
         for (iz i = 0; i < s->breaks.len; i++) {
             Break *k = &s->breaks[i];
             print(&b, i ? Str("|") : Str{});
-            print(&b, k->path.data ? basename(k->path) : Str("@"));
-            print(&b, k->path.data ? Str(":") : Str{});
-            print(&b, k->path.data ? (i64)breakline(k) : k->at);
+            printplace(&b, k->path, breakline(k), k->at);
             print(&b, k->off ? Str(" off") : Str{});
         }
     } else if (what == "hover") {
@@ -151,28 +191,86 @@ static Str scriptwhat(Gui *g, Arena *a, Str what)
         print(&b, g->hover.rows.len ? g->hover.rows[0].value : Str{});
     } else if (what == "cursor") {
         Spot c = cursor(g);
-        print(&b, c.at ? Str("@") : c.file<0 ? Str("none") : basename(module(g)->dbg.src.files[c.file].path));
-        print(&b, c.at ? Str{} : Str(":"));
-        print(&b, c.at ? c.at : (i64)c.line);
+        printplace(&b, c.file<0 ? Str{} : module(g)->dbg.src.files[c.file].path, c.line, c.at);
+        print(&b, c.file<0 && !c.at ? Str("none") : Str{});
+    } else if (what == "console") {  // its rows that show, of how many
+        print(&b, g->conlist.top+1);
+        print(&b, "-");
+        print(&b, g->conlist.end);
+        print(&b, " of ");
+        print(&b, g->conlist.nrows);
+        print(&b, g->constick ? Str(" end") : Str{});
+    } else if (what == "clip") {
+        Str r = clone(a, strof(clip));
+        for (iz i = 0; i < r.len; i++) {
+            r[i] = r[i]=='\n' ? '|' : r[i];
+        }
+        return r;
+    } else if (what == "input") {
+        return strof(g->input);
+    } else if (what == "find") {
+        return strof(g->find);
+    } else if (what == "sources") {  // that are open, the front one with a *
+        for (iz i = 0; i < g->views.len; i++) {
+            View        *v = g->views[i];
+            Arena        t = *a;
+            Buf          n(&t, 64);
+            print(&n, "###src");
+            print(&n, (i64)i);
+            ImGuiWindow *w = ImGui::FindWindowByName(cstr(&t, finish(&n)));
+            if (v->open) {
+                Str name = strof(w ? w->Name : (char *)"?");
+                iz  tail = find(name, "###");
+                print(&b, b.len ? Str(" ") : Str{});
+                print(&b, takehead(name, tail<0 ? name.len : tail));
+                print(&b, w && !w->Hidden && w->DockTabIsVisible ? Str("*") : Str{});
+            }
+        }
+    } else if (what == "views") {  // the rows that show of each
+        Listing *l = g->front ? &g->front->list : 0;
+        print(&b, l ? l->top+1 : 0);
+        print(&b, "-");
+        print(&b, l ? l->end : 0);
+        print(&b, " ");
+        print(&b, g->dis.top+1);
+        print(&b, "-");
+        print(&b, g->dis.end);
+    } else {
+        return {};
     }
     return finish(&b);
 }
 
-static b32 scriptis(Gui *g, Str state)
+enum : i32 { UNTIL_READY, UNTIL_PAUSED, UNTIL_RUNNING, UNTIL_INPUT, UNTIL_COUNT };
+
+static i32 scriptstate(Str s)  // or -1
+{
+    static Str const names[] = {"ready", "paused", "running", "input"};
+    for (i32 i = 0; i < UNTIL_COUNT; i++) {
+        if (names[i] == s) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static b32 scriptis(Gui *g, i32 want)
 {
     i32 at = sessionstate(g->s);
-    return state=="ready"   ? at==AT_READY || at==AT_NOTHING
-         : state=="stopped" ? at==AT_STOPPED
-         : state=="running" ? at==AT_RUNNING
-         : state=="input"   ? at==AT_RUNNING && sessionguest(g->s).waits==WAIT_INPUT : 1;
+    switch (want) {
+    case UNTIL_READY:   return at==AT_READY || at==AT_NOTHING;
+    case UNTIL_PAUSED:  return at==AT_STOPPED;
+    case UNTIL_RUNNING: return at==AT_RUNNING;
+    case UNTIL_INPUT:  return at==AT_RUNNING && sessionguest(g->s).waits==WAIT_INPUT;
+    }
+    return 1;
 }
 
 static void scriptline(Script *x, Str line)
 {
     Gui     *g   = x->g;
     ImGuiIO &io  = ImGui::GetIO();
-    Arena    a   = g->perm;  // of its own: the frames use g->frame
-    a = carve(&a, 1<<20);
+    Arena    a   = newarena(x->mem);
     Cut      c   = cut(line, ' ');
     Str      cmd = c.head;
     Str      arg = c.tail;
@@ -180,15 +278,25 @@ static void scriptline(Script *x, Str line)
         return;
     } else if (cmd == "key") {
         ImGuiKeyChord k = scriptkey(arg);
-        scriptpress(g, k, 1);
+        if (!k) {
+            scriptfail(x, a, "there is no such key: ", arg);
+            return;
+        }
+        scriptpress(k, 1);
         scriptframe(g);
         scriptframe(g);
-        scriptpress(g, k, 0);
+        scriptpress(k, 0);
         scriptframe(g);
     } else if (cmd == "type") {
         io.AddInputCharactersUTF8(cstr(&a, arg));
         scriptframe(g);
         scriptframe(g);
+    } else if (cmd == "clip") {
+        Str s = clone(&a, arg);
+        for (iz i = 0; i < s.len; i++) {
+            s[i] = s[i]=='|' ? '\n' : s[i];
+        }
+        setclip(0, cstr(&a, s));
     } else if (cmd=="move" || cmd=="click") {
         Cut  y = cut(arg, ' ');
         Cut  b = cut(y.tail, ' ');
@@ -204,19 +312,50 @@ static void scriptline(Script *x, Str line)
             io.AddMouseButtonEvent(k, 0);
             scriptframe(g);
         }
+    } else if (cmd == "drag") {
+        f32 at[4] = {};
+        for (iz i = 0; i < countof(at); i++) {
+            Cut n = cut(arg, ' ');
+            at[i] = (f32)parseint(n.head).val;
+            arg   = n.tail;
+        }
+        io.AddMousePosEvent(at[0], at[1]);
+        scriptframe(g);
+        io.AddMouseButtonEvent(0, 1);
+        scriptframe(g);
+        for (i32 i = 1; i <= 10; i++) {
+            f32 part = (f32)i/10;
+            io.AddMousePosEvent(at[0] + (at[2]-at[0])*part, at[1] + (at[3]-at[1])*part);
+            scriptframe(g);
+        }
+        scriptframe(g);
+        io.AddMouseButtonEvent(0, 0);
+        scriptframe(g);
+        scriptframe(g);
+    } else if (cmd == "drop") {
+        gui_open(g, scriptpath(x, &a, arg));
+        scriptframe(g);
+    } else if (cmd == "copy") {
+        Cut c    = cut(arg, ' ');
+        Str from = scriptpath(x, &a, c.head);
+        Str to   = scriptpath(x, &a, c.tail);
+        Str it   = os_readfile(g->os, &a, from);
+        if (!it.data || !os_writefile(g->os, a, to, it)) {
+            scriptfail(x, a, "can't copy ", arg);
+        }
     } else if (cmd == "wheel") {
         io.AddMouseWheelEvent(0, (f32)parseint(arg).val);
         scriptframe(g);
         scriptframe(g);
     } else if (cmd == "wait") {
-        i64 end = os_ticks(g->os) + 10000000;
+        i64 end  = os_ticks(g->os) + 10000000;
+        i32 want = scriptstate(arg);
         do {
             scriptframe(g);
             Sleep(1);
-        } while (!scriptis(g, arg) && os_ticks(g->os)<end);
-        if (!scriptis(g, arg)) {
-            scriptprint(concat(&a, concat(&a, "FAIL: it isn't ", arg), "\n"));
-            x->failed++;
+        } while (!scriptis(g, want) && os_ticks(g->os)<end);
+        if (want<0 || !scriptis(g, want)) {
+            scriptfail(x, a, "it isn't ", arg);
         }
         for (i32 i = 0; i < 6; i++) {
             scriptframe(g);  // until what follows of that has settled
@@ -229,7 +368,10 @@ static void scriptline(Script *x, Str line)
     } else if (cmd == "size") {
         Cut w = cut(arg, ' ');
         w32gui_size(g->os->gui, (i32)parseint(w.head).val, (i32)parseint(w.tail).val);
-        gui_scale(g, 1);
+        scriptframe(g);
+        scriptframe(g);
+    } else if (cmd == "reset") {
+        g->relayout = 1;
         for (i32 i = 0; i < 4; i++) {
             scriptframe(g);
         }
@@ -251,7 +393,9 @@ static void scriptline(Script *x, Str line)
     } else if (cmd == "expect") {
         Cut w  = cut(arg, ' ');
         Str is = scriptwhat(g, &a, w.head);
-        if (is != w.tail) {
+        if (!is.data) {
+            scriptfail(x, a, "what is this: ", line);
+        } else if (is != w.tail) {
             Buf b(&a, 1<<10);
             print(&b, "FAIL: ");
             print(&b, w.head);
@@ -264,23 +408,25 @@ static void scriptline(Script *x, Str line)
             x->failed++;
         }
     } else {
-        scriptprint(concat(&a, concat(&a, "FAIL: what is this: ", line), "\n"));
-        x->failed++;
+        scriptfail(x, a, "what is this: ", line);
     }
 }
 
-static void script(Gui *g)
+static i32 script(Gui *g)  // returns how many checks failed
 {
     Str    path = os_env(g->os, &g->perm, "WASM_DEBUG_SCRIPT");
     Str    text = os_readfile(g->os, &g->perm, path);
-    Script x    = {g, 0};
-    scriptline(&x, "size 1360 860");
+    Script x    = {g, os_folder(g->os, &g->perm), os_reserve((iz)1<<30), 0};
+    g->clipboard = getclip;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = setclip;
+    static Str const first[] = {"scale 100", "size 1360 860", "reset"};
+    for (iz i = 0; i < countof(first); i++) {
+        scriptline(&x, first[i]);  // the same on every display
+    }
     while (text.len) {
         Cut c = cut(text, '\n');
         text = c.tail;
         scriptline(&x, trimright(c.head));
     }
-    savelayout(g);
-    sessionclose(g->s, 1000);
-    ExitProcess((u32)x.failed);
+    return x.failed + asserts;
 }

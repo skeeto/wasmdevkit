@@ -3,12 +3,12 @@
 wait ready
 expect cursor free.c:31
 key F5
-wait stopped
-expect state It calls env.note, which nothing defines
+wait paused
+expect state Paused: nothing defines env.note
 expect place free.c:31 useask
 key F5
-wait stopped
-expect state It calls env.ask, which nothing defines
+wait paused
+expect state Paused: nothing defines env.ask
 key F5
 wait ready
 expect state useask returned 5
@@ -16,9 +16,9 @@ key Ctrl+L
 key End
 type 7
 key F5
-wait stopped
+wait paused
 key F5
-wait stopped
+wait paused
 key F5
 wait ready
 expect state useask returned 57
@@ -27,7 +27,7 @@ key Ctrl+A
 type free32.wasm nosuch
 key F5
 wait ready
-expect notice It exports no function nosuch, but addi32, addi64, mulf32, divf64, mixed, count, fail, spin, useask, sizeofptr, poke.
+expect notice It exports no function nosuch. It has addi32, addi64, mulf32, divf64, mixed, count, fail, spin, useask, sizeofptr, poke.
 key Ctrl+L
 key Ctrl+A
 type nosuch.wasm
@@ -40,9 +40,9 @@ type trap.wasm
 key Enter
 wait ready
 key F5
-wait stopped
-expect state Trap: division by zero
+wait paused
+expect state It trapped: integer division by zero
 expect place trap.c:7 divide
 key F5
 wait ready
-expect state Ended by a fault: integer divide by zero
+expect state It trapped: integer division by zero

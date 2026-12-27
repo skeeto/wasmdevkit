@@ -162,6 +162,15 @@ static Str hlkeywords[] = {
     "virtual", "volatile", "while",
 };
 
+static Str hlcxxonly[] = {  // of those, what are names to C
+    "catch", "class", "co_await", "co_return", "co_yield", "concept",
+    "const_cast", "consteval", "constinit", "decltype", "delete",
+    "dynamic_cast", "explicit", "export", "friend", "mutable", "namespace",
+    "new", "noexcept", "operator", "private", "protected", "public",
+    "reinterpret_cast", "requires", "static_cast", "template", "this",
+    "throw", "try", "typeid", "typename", "using", "virtual",
+};
+
 static Str hltypes[] = {
     "FILE", "_Bool", "_Complex", "_Float16", "b32", "b8", "bool", "byte",
     "c16", "c32", "c8", "char", "char16_t", "char32_t", "char8_t",
@@ -224,7 +233,7 @@ static b32 hlcamel(Str w)
     return lower;
 }
 
-static Slice<HlTok> hlsource(Arena *perm, Str s)
+static Slice<HlTok> hlsource(Arena *perm, Str s, b32 cxx)
 {
     Hl  x     = {perm, {}, s, 0, 0};
     b32 bol   = 1;         // nothing but whitespace so far on this line
@@ -298,7 +307,8 @@ static Slice<HlTok> hlsource(Arena *perm, Str s)
             }
             b32 member  = (hlat(s, i-1)=='.' && hlat(s, i-2)!='.') ||
                           (hlat(s, i-1)=='>' && hlat(s, i-2)=='-');
-            b32 keyword = !member && hlmember(hlkeywords, countof(hlkeywords), word);
+            b32 keyword = !member && hlmember(hlkeywords, countof(hlkeywords), word) &&
+                          (cxx || !hlmember(hlcxxonly, countof(hlcxxonly), word));
             iz  open    = hlblank(s, end);
             b32 call    = hlat(s, open) == '(';
             b32 isknown = 0;
@@ -417,17 +427,4 @@ static Slice<HlTok> hlinstr(Arena *perm, Str s)
     }
     hlemit(&x, s.len, HL_PLAIN);
     return x.toks;
-}
-
-static b32 hlcovers(Slice<HlTok> toks, Str code)
-{
-    i32 at = 0;
-    for (iz i = 0; i < toks.len; i++) {
-        HlTok t = toks[i];
-        if (t.beg!=at || t.end<=t.beg || t.cls<0 || t.cls>=HL_COUNT) {
-            return 0;
-        }
-        at = t.end;
-    }
-    return at == code.len;
 }

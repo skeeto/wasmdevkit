@@ -14,6 +14,7 @@ struct Palette {
     u32 dim;         // hints, headers, line numbers
     u32 border;
     u32 menubar;
+    u32 edge;        // around fields and check boxes
     u32 frame;       // fields: at rest, under the mouse, active
     u32 framehover;
     u32 frameactive;
@@ -69,6 +70,7 @@ static Palette themedark = {
     .dim         = hex(0x8b919c),
     .border      = hex(0x36383f),
     .menubar     = hex(0x2a2b30),
+    .edge        = hex(0x666b78),
     .frame       = hex(0x2d2f36),
     .framehover  = hex(0x383b44),
     .frameactive = hex(0x434753),
@@ -121,6 +123,7 @@ static Palette themelight = {
     .dim         = hex(0x676d78),
     .border      = hex(0xcbced6),
     .menubar     = hex(0xe9ebef),
+    .edge        = hex(0x9aa0ac),
     .frame       = hex(0xffffff),
     .framehover  = hex(0xe6effb),
     .frameactive = hex(0xd3e4fa),

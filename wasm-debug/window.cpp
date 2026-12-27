@@ -15,36 +15,38 @@ static Str const LAYOUT_PANES = "[panes]\n";
 
 static Str layoutfile(Gui *g, Arena *a)
 {
-    return g->s->settings.len ? concat(a, clone(a, g->s->settings), "/layout.ini") : Str{};
-}
-
-static void printnum(Buf *b, Str key, i64 value)
-{
-    print(b, key);
-    print(b, "=");
-    print(b, value);
-    print(b, "\n");
+    return g->s->settings.len ? join(a, g->s->settings, "layout.ini") : Str{};
 }
 
 static void savelayout(Gui *g)
 {
-    Arena a = g->frame;
-    Str   p = layoutfile(g, &a);
-    g->savedue = 0;
-    if (!p.len) {
+    Arena a    = g->frame;
+    Str   file = layoutfile(g, &a);
+    g->save.due = 0;
+    if (!file.len) {
         return;
+    }
+    // Another window may have added recent modules meanwhile
+    for (Str t = os_readfile(g->os, &a, file); t.len && !startswith(t, LAYOUT_PANES);) {
+        Pair p = cutpair(&a, t);
+        if (p.key == "recent") {
+            sessionrecent(g->s, p.value);
+        }
+        t = p.rest;
     }
     Buf b(&a);
     if (g->geom.ok) {
-        printnum(&b, "x", (i64)g->geom.x);
-        printnum(&b, "y", (i64)g->geom.y);
-        printnum(&b, "w", (i64)g->geom.w);
-        printnum(&b, "h", (i64)g->geom.h);
-        printnum(&b, "max", (i64)g->geom.max);
+        printpair(&b, "x",   (i64)g->geom.x);
+        printpair(&b, "y",   (i64)g->geom.y);
+        printpair(&b, "w",   (i64)g->geom.w);
+        printpair(&b, "h",   (i64)g->geom.h);
+        printpair(&b, "max", (i64)g->geom.max);
     }
-    printnum(&b, "theme", (i64)g->theme);
-    printnum(&b, "zoom", (i64)(g->zoom*100 + 0.5f));
-    printnum(&b, "follow", (i64)g->follow);
+    printpair(&b, "inw",    (i64)g->size.x);
+    printpair(&b, "inh",    (i64)g->size.y);
+    printpair(&b, "theme",  (i64)g->theme);
+    printpair(&b, "zoom",   (i64)g->zoom);
+    printpair(&b, "follow", (i64)g->follow);
     for (iz i = 0; i < g->s->recent.len; i++) {
         printpair(&b, "recent", g->s->recent[i]);
     }
@@ -52,38 +54,42 @@ static void savelayout(Gui *g)
     char const *panes = ImGui::SaveIniSettingsToMemory(&n);
     print(&b, LAYOUT_PANES);
     print(&b, Str{(u8 *)panes, (iz)n});
-    os_writefile(g->os, a, p, finish(&b));
+    b32 ok = os_writefile(g->os, a, file, finish(&b));
+    retried(&g->save, ok, os_ticks(g->os));
 }
 
 // Returns what ImGui is to have, null if nothing was saved.
 static Str loadlayout(Gui *g, Arena *a)
 {
-    Str p = layoutfile(g, a);
-    Str t = p.len ? os_readfile(g->os, a, p) : Str{};
+    Str file = layoutfile(g, a);
+    Str t    = file.len ? os_readfile(g->os, a, file) : Str{};
     while (t.len && !startswith(t, LAYOUT_PANES)) {
-        Cut line = cut(t, '\n');
-        Cut pair = cut(line.head, '=');
-        i32 v    = (i32)parseint(pair.tail).val;
-        t = line.tail;
-        if (pair.head == "x") {
+        Pair p = cutpair(a, t);
+        i32  v = (i32)parseint(p.value).val;
+        t = p.rest;
+        if (p.key == "x") {
             g->geom.x = v;
-        } else if (pair.head == "y") {
+        } else if (p.key == "y") {
             g->geom.y = v;
-        } else if (pair.head == "w") {
+        } else if (p.key == "w") {
             g->geom.w = v;
-        } else if (pair.head == "h") {
+        } else if (p.key == "h") {
             g->geom.h  = v;
             g->geom.ok = g->geom.w>=200 && v>=200;
-        } else if (pair.head == "max") {
+        } else if (p.key == "max") {
             g->geom.max = v;
-        } else if (pair.head == "theme") {
+        } else if (p.key == "inw") {
+            g->size.x = (f32)v;
+        } else if (p.key == "inh") {
+            g->size.y = (f32)v;
+        } else if (p.key == "theme") {
             g->theme = v>=0 && v<THEME_COUNT ? v : (i32)THEME_SYSTEM;
-        } else if (pair.head == "zoom") {
-            g->zoom = v>=50 && v<=300 ? (f32)v/100 : 1;
-        } else if (pair.head == "follow") {
+        } else if (p.key == "zoom") {
+            g->zoom = zoomfit(v);
+        } else if (p.key == "follow") {
             g->follow = v != 0;
-        } else if (pair.head == "recent") {
-            g->s->recent = push(&g->s->perm, g->s->recent, clone(&g->s->perm, pair.tail));
+        } else if (p.key == "recent") {
+            sessionrecent(g->s, p.value);
         }
     }
     return t.len ? cuthead(t, LAYOUT_PANES.len) : Str{};
@@ -97,6 +103,9 @@ static void frame(Gui *g)
     os_guinewframe(g->os);
     ImGuiIO &io = ImGui::GetIO();
     os_guikeyrepeat(g->os, &io.KeyRepeatDelay, &io.KeyRepeatRate);
+    io.MouseDoubleClickTime    = os_guidoubleclick(g->os);
+    io.MouseSingleClickDelay   = io.MouseDoubleClickTime + 0.1f;  // as ImGui asks for
+    io.MouseDoubleClickMaxDist = 6*g->scale;
     ImGui::NewFrame();
     drawui(g);
     ImGui::Render();
@@ -128,14 +137,14 @@ static void gui_frame(Gui *g)
     if (f.keyup) {
         uikeysup();
     }
-    os_guipresent(g->os, f.present, g->pal->clear, 1);
+    os_guipresent(g->os, f.present ? PRESENT_SHOW : PRESENT_NONE, g->pal->clear);
 }
 
 static void gui_input(Gui *g, i32 kind)
 {
     g->sched.now = os_ticks(g->os);
     schedinput(&g->sched);
-    if (kind == 3) {
+    if (kind == INPUT_KEY) {
         schedkey(&g->sched, g->sched.now);
         g->timers.lastkey = g->sched.now;
         ImGui::GetIO().ConfigInputTextCursorBlink = 1;
@@ -147,11 +156,10 @@ static void gui_input(Gui *g, i32 kind)
 static void work(Gui *g)
 {
     i64 now = os_ticks(g->os);
-    if (g->s->due && now>=g->s->due) {
-        sessiontick(g->s, now);
+    if (sessiontick(g->s, now)) {
         scheddirty(&g->sched);
     }
-    if (g->savedue && now>=g->savedue) {
+    if (g->save.due && now>=g->save.due) {
         savelayout(g);
     }
 }
@@ -160,7 +168,7 @@ static i64 timeout(Gui *g)  // microseconds to wait for an event, -1 for good
 {
     i64 us    = schedtimeout(&g->sched);
     i64 now   = g->sched.now;
-    i64 due[] = {g->s->due, g->savedue};
+    i64 due[] = {sessiondue(g->s, now), g->save.due};
     for (iz i = 0; i < countof(due); i++) {
         i64 left = due[i]>now ? due[i]-now : 0;
         us = due[i] && (us<0 || left<us) ? left : us;
@@ -180,7 +188,7 @@ static void gui_tick(Gui *g)
 static void gui_wake(Gui *g)
 {
     if (g->opened) {
-        sessionlook(g->s);
+        sessionpoll(g->s);
         scheddirty(&g->sched);
     }
 }
@@ -207,30 +215,52 @@ static void gui_placed(Gui *g, WinGeom at)
     }
 }
 
+static i32 sourceat(Gui *g, Str path)  // the module's source that a file is, or -1
+{
+    for (i32 i = 0; module(g) && i<module(g)->dbg.src.files.len; i++) {
+        Str name = basename(module(g)->dbg.src.files[i].path);
+        if (equalfold(name, basename(path)) && equalfold(sourceof(g, g->frame, i)->path, path)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 static void gui_open(Gui *g, Str path)  // a file, dropped on the window
 {
-    sessionchoose(g->s, path);
+    i32 source = sourceat(g, path);
+    if (source >= 0) {
+        jump(g, g->frame, {source, 0, 0}, 1);
+    } else {
+        sessionchoose(g->s, path);
+    }
     scheddirty(&g->sched);
 }
 
 static void gui_force(Gui *g)              { schedforce(&g->sched); }
 static void gui_minimized(Gui *g, b32 on)  { schedminimize(&g->sched, on); }
-static void gui_modal(Gui *, b32)          {}
 static void gui_close(Gui *g)              { g->quit = 1; }
 
 static Str titleof(Gui *g, Arena *a)
 {
-    static Str const what[] = {"", " (loading)", "", " (running)", " (stopped)", " (ending)"};
+    static Str const what[] = {"", " (loading)", "", " (running)", " (paused)", " (stopping)"};
     Module *m = g->s->mod;
     Str     r = m ? concat(a, basename(m->path), what[sessionstate(g->s)]) : Str{};
     return r.len ? concat(a, r, " - wasm-debug") : Str("wasm-debug");
 }
 
+static void settitle(Gui *g, Arena scratch)
+{
+    Str is = utf8head(titleof(g, &scratch), countof(g->title)-1);
+    if (is != strof(g->title)) {
+        setfield(g->title, countof(g->title), is);
+        os_guititle(g->os, scratch, is);
+    }
+}
+
 static void loop(Gui *g)
 {
-    static u8 title[1<<10];
-    iz        len = 0;
-    Sched    *s   = &g->sched;
+    Sched *s = &g->sched;
     while (!g->quit) {
         s->now = os_ticks(g->os);
         if (!os_guiwait(g->os, timeout(g))) {
@@ -241,44 +271,98 @@ static void loop(Gui *g)
         if (scheddue(s)) {
             gui_frame(g);
         }
-        Arena a  = g->frame;
-        Str   is = utf8head(titleof(g, &a), countof(title));
-        if (Str{title, len} != is) {
-            copybytes(title, is.data, is.len);
-            len = is.len;
-            os_guititle(g->os, a, is);
-        }
+        settitle(g, g->frame);
     }
 }
 
 #if WASM_DEBUG_SCRIPT
-static void script(Gui *g);
+static i32 script(Gui *g);
 #endif
 
-// Run it all, with a command to begin with, or null.
-static void wasmdebug(Os *os, Str command)
+// Whether the panes' tree is one that ImGui can build, which it doesn't check
+// itself: each node comes after the one that it's a part of, and has two parts
+// or none. The file may have been edited, or be damaged.
+static b32 goodlayout(Str panes)
 {
-    Arena perm = newarena(os_reserve((iz)1<<34));
+    enum : i32 { MOST = 64 };
+    struct Node { u64 id; i32 parts; b32 split; } nodes[MOST];
+    i32 n   = 0;
+    b32 mid = 0;
+    while (panes.len) {
+        Cut line = cut(panes, '\n');
+        Str s    = trim(line.head);
+        panes = line.tail;
+        if (!startswith(s, "DockNode") && !startswith(s, "DockSpace")) {
+            continue;
+        }
+        iz  id   = find(s, " ID=0x");
+        iz  up   = find(s, " Parent=0x");
+        u64 self = id<0 ? 0 : parsewhole(cut(cuthead(s, id+4), ' ').head, 32).bits;
+        u64 of   = up<0 ? 0 : parsewhole(cut(cuthead(s, up+8), ' ').head, 32).bits;
+        i32 k    = 0;
+        for (; k<n && nodes[k].id!=of; k++) {}
+        if (!self || n==MOST || (up>=0 && (k==n || ++nodes[k].parts>2))) {
+            return 0;
+        }
+        for (i32 i = 0; i < n; i++) {
+            if (nodes[i].id == self) {
+                return 0;
+            }
+        }
+        nodes[n++] = {self, 0, find(s, " Split=X")>=0 || find(s, " Split=Y")>=0};
+        mid |= find(s, " CentralNode=1") >= 0;
+    }
+    for (i32 i = 0; i < n; i++) {
+        if (nodes[i].parts!=(nodes[i].split ? 2 : 0)) {
+            return 0;
+        }
+    }
+    return mid;
+}
+
+static b32 allplaced()  // each pane has a place, though another version saved them
+{
+    static char const *panes[] = {"Disassembly", "Locals", "Call Stack", "Breakpoints", "Console"};
+    for (iz i = 0; i < countof(panes); i++) {
+        ImGuiWindowSettings *w = ImGui::FindWindowSettingsByID(ImHashStr(panes[i]));
+        if (!w) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// Run it all, with a command to begin with, or null. Returns an exit status.
+static i32 wasmdebug(Os *os, Str command)
+{
+    enum : i32 { CLOSE_MS = 300 };  // for the guest to end, at the end
+    Arena perm = newarena(os_reserve((iz)1<<34));  // address space, as in newsession
     Gui  *g    = alloc<Gui>(&perm);
     g->perm     = perm;
     g->os       = os;
     g->s        = newsession(os);
     g->frame    = newarena(os_reserve((iz)1<<32));
+    #if WASM_DEBUG_SCRIPT
+    if (!os_env(os, &g->frame, "XDG_CONFIG_HOME").len) {
+        g->s->settings = {};  // none are read or written
+    }
+    #endif
     g->linkmem  = os_reserve((iz)1<<32);
     g->pastemem = os_reserve((iz)1<<32);
     g->dropmem  = os_reserve((iz)1<<30);
     g->hovermem = os_reserve((iz)1<<30);
     g->scale    = 1;
-    g->zoom     = 1;
+    g->zoom     = 100;
     g->follow   = 1;
     g->view     = LEAD_SRC;
     g->linkfile = -1;
-    g->breaksel = -1;
     g->constick = 1;
     g->dis.row  = disrow;
     g->dis.ctx  = g;
-    g->con.row  = conrow;
-    g->con.ctx  = g;
+    g->dis.tabs = 4;
+    g->conlist.row  = conrow;
+    g->conlist.ctx  = g;
+    g->conlist.tabs = 8;  // a terminal's
     g->sched    = newsched(os_ticks(os), 1000000/60);
 
     ImGui::CreateContext();
@@ -297,33 +381,39 @@ static void wasmdebug(Os *os, Str command)
 
     Arena a     = g->frame;
     Str   panes = loadlayout(g, &a);
+    if (panes.data && !goodlayout(panes)) {
+        panes = {};
+    }
     if (panes.data) {
         ImGui::LoadIniSettingsFromMemory(panes.cdata, (uz)panes.len);
     }
-    g->relayout = !panes.data;
+    g->relayout = !panes.data || !allplaced();
     loadfonts(g);
     applytheme(g);
-    if (!os_guiopen(os, g, g->frame, "wasm-debug", g->geom)) {
-        return;
+    if (!os_guiopen(os, g, g->frame, g->geom)) {
+        os_guitell(os, g->frame, "Can't open a window, or draw in it with Direct3D 11.");
+        return 1;
     }
     g->opened = 1;
     applytheme(g);  // the first time was before there was a window
     g->sched.pace = os_guirefresh(os);
 
-    sessioncommand(g->s, command);
+    sessioncommand(g->s, g->s->cmd.folder, command);
     if (g->s->cmd.path.len) {
-        sessionready(g->s);
+        sessionopen(g->s);
     } else if (command.len) {
         sessiontell(g->s, g->s->cmd.err);
     }
+    i32 status = 0;
     #if WASM_DEBUG_SCRIPT
-    script(g);
+    status = script(g);
     #else
     os_guishow(os);
     loop(g);
-    savelayout(g);
     #endif
+    savelayout(g);
     g->opened = 0;
     os_guiclose(os);
-    sessionclose(g->s, 300);
+    sessionclose(g->s, CLOSE_MS);
+    return status;
 }

@@ -1,0 +1,35 @@
+# Another build of a program as it's debugged
+# command: hello.wasm
+wait ready
+copy edit1/edit.c rebuild/edit.c
+copy edit1/edit.wasm rebuild/edit.wasm
+drop rebuild/edit.wasm
+wait ready
+expect command edit.wasm
+expect cursor edit.c:12
+key Ctrl+G
+type 14
+key Enter
+key F9
+key F5
+wait paused
+expect place edit.c:14 main
+expect vars total=0|i=0
+copy edit2/edit.c rebuild/edit.c
+copy edit2/edit.wasm rebuild/edit.wasm
+# It goes on in the old one, whose source is still here
+key F10
+wait paused
+expect place edit.c:13 main
+key Ctrl+Shift+F5
+wait paused
+expect place edit.c:18 main
+expect breaks edit.c:18
+expect cursor edit.c:18
+expect output second|
+expect notice
+key F9
+expect breaks
+key F5
+wait ready
+expect state Exited with 12

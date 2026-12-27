@@ -1,0 +1,93 @@
+# A program of two sources: which of them shows, and which the keys are for
+# command: two.wasm
+wait ready
+expect sources two.c*
+# A stop in one that isn't open yet has it come to the front, though the
+# keyboard is with a pane
+click 640 700
+key F10
+wait paused
+key F10
+wait paused
+expect place two.c:14 main
+key F11
+wait paused
+expect place two.h:4 other
+expect sources two.c two.h*
+expect cursor two.h:4
+# With its tab closed, the other is the one that the keys are for
+click 132 67
+frames 4
+expect sources two.c*
+expect cursor two.c:14
+key Down
+expect cursor two.c:15
+key F9
+expect breaks two.c:15
+key F9
+expect breaks
+# Any of the sources, by a part of its name and the arrows
+key Ctrl+P
+type two.
+key Down
+key Down
+key Enter
+frames 4
+expect sources two.c two.h*
+# Escape closes that at once, and the keys are for the source again
+key Ctrl+P
+type x
+key Escape
+frames 3
+key Down
+expect cursor two.h:5
+key Ctrl+G
+type 2
+key Escape
+frames 3
+key Up
+expect cursor two.h:4
+# The disassembly leads to a source that is behind another
+key Ctrl+P
+type two.c
+key Enter
+frames 3
+expect sources two.c* two.h
+key Ctrl+G
+type 14
+key Enter
+frames 3
+key Ctrl+F11
+frames 3
+expect steps instruction
+key Ctrl+G
+type 30d
+key Enter
+frames 3
+expect sources two.c two.h*
+key Shift+F5
+wait ready
+# Another program that has one of them: its own main is what shows
+drop hello.wasm
+wait ready
+expect cursor hello.c:8
+drop two.wasm
+wait ready
+expect cursor two.c:13
+# Two of one name are told apart by their folders
+drop same.wasm
+wait ready
+key F11
+wait paused
+key F11
+wait paused
+expect place two.h:4 other
+expect sources two.h* same.c
+key Shift+F11
+wait paused
+key F11
+wait paused
+expect place two.h:4 another
+expect sources guests/two.h same.c more/two.h*
+key Shift+F5
+wait ready

@@ -18,7 +18,7 @@
 // This is free and unencumbered software released into the public domain.
 
 enum : iz {
-    LINE_ROWMAX  = (iz)2 << 20,   // rows read
+    LINE_ROWMAX  = (iz)16 << 20,  // rows read: a large C++ program has a few million
     LINE_PATHMAX = 4096,          // a path's bytes, with its folder's
     LINE_MAPMAX  = (iz)16 << 20,  // a source map's bytes
     LINE_WORK    = (iz)1 << 25,   // bytes handled other than once each
@@ -70,6 +70,7 @@ struct LineInfo {
     Slice<LineTable> tables;  // by offset, none by a map
     Slice<i32>       names;   // places in files, -1 for none
     b32              map;     // by a source map, which marks no prologues
+    b32              cut;     // some of the lines have no place (dbgplaces)
     Str              err;     // why there are no rows
 };
 
@@ -988,7 +989,7 @@ static LineInfo lineinfo(Arena *perm, Arena scratch, LineInput *in)
     r.funcs = in->funcs;
     if (!in->line.len && !in->map.len) {
         r.err = in->apart ? Str("its line info is in a file apart from it")
-              : Str("it has no line info, as built without -g or stripped");
+              : Str("it has no line info (built without -g, or stripped)");
         return r;
     }
     LineCtx x    = {in, perm};

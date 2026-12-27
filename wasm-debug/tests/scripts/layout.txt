@@ -1,0 +1,30 @@
+# A narrow window, all scales, both themes, and the popups in them
+# command: two.wasm
+wait ready
+key F10
+wait paused
+size 500 400
+scale 150
+frames 3
+expect cursor two.c:13
+key F10
+wait paused
+theme light
+size 120 120
+frames 3
+size 700 500
+scale 100
+theme dark
+key F1
+frames 3
+key Escape
+size 1360 860
+reset
+key F5
+wait ready
+expect state Exited with 0
+drop bare.wasm
+wait ready
+size 700 500
+frames 3
+expect cursor 0x0002ec

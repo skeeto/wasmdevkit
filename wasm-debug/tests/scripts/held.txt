@@ -1,0 +1,43 @@
+# What the panes show of a stop stays as the program goes on from it
+# command: session-O0.wasm
+wait ready
+expect stack
+key Ctrl+G
+type 63
+key Enter
+key F9
+key F5
+wait paused
+expect vars argc=1|limit=7|sum=68|g=-796|n=0|w=0
+expect stack main|__main_void|_start
+key F10
+wait input
+expect vars argc=1|limit=7|sum=68|g=-796|n=0|w=0
+expect stack main|__main_void|_start
+frames 20
+expect state Running: waiting for input
+expect vars argc=1|limit=7|sum=68|g=-796|n=0|w=0
+expect stack main|__main_void|_start
+key Ctrl+`
+type 5
+key Enter
+wait paused
+expect place session.cpp:66 main
+expect vars argc=1|limit=7|sum=68|g=-796|n*=5|w=0
+# But not past its end, nor with another run
+key F5
+wait ready
+expect vars
+expect stack
+key Ctrl+Shift+F9
+key F5
+wait input
+expect vars
+expect stack
+# Paused as it waits, it has a stack again, which goes as it is restarted
+key F6
+wait paused
+expect state Paused while waiting in a system call
+key Ctrl+Shift+F5
+wait input
+expect stack

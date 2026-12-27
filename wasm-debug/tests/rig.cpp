@@ -20,8 +20,7 @@ struct PlugHalt {  // a stop, as Prospero's has it
     iz                 depth;
 };
 
-static Str halts[] = {"", "breakpoint", "line", "step", "pause", "entry", "trap", "throw",
-                      "import", "exit"};
+static Str halts[] = {"", "breakpoint", "step", "pause", "trap", "throw", "import"};
 
 struct DbgBreak {
     i64 id;
@@ -58,7 +57,6 @@ struct Plugin : Dbg {
     Slice<Job>       jobs;
     iz               job;      // the next
     b32              busy;     // it is at the one before
-    b32              entered;  // to stop at the first line
     Str              input;    // its job's
     Str              reply;
     u8               replies[4096];
@@ -150,7 +148,7 @@ static b32 rignext(Plugin *p)
         p->input = j->input;
         p->busy  = 1;
         p->job++;
-        b32 ok = runcall(&p->run, exp, args, nargs, p->job==1 ? p->entered : p->entry);
+        b32 ok = runcall(&p->run, exp, args, nargs);
         assert(ok);
         return ok;
     }
@@ -281,7 +279,7 @@ static void dbload(DbRig *r, Str mode = {})
 {
     Plugin *p = r->p;
     p->scratch = newarena(rigregion(p, (iz)64<<20));
-    GuestOpen o = guestopen(guestbytes({r->wasm.data, r->wasm.len}), SWASHM_LOAD_DEBUG);
+    GuestOpen o = guestopen(guestbytes(toswashm(r->wasm)));
     if (!o.guest) {
         p->problem = fromswashm(o.load.message);
         return;
@@ -352,10 +350,10 @@ static Str dbrun(DbRig *r)
 }
 
 // How it is to go on from its stop, as dbrun next lets it.
-static void pluggo(Plugin *p, Arena x, i32 how, i32 file = 0, i32 line = 0)
+static void pluggo(Plugin *p, Arena x, i32 how)
 {
     if (plugheld(p)) {
-        dbggo(p, x, how, file, line);
+        dbggo(p, x, how);
         p->run.pausing = 0;
     }
 }

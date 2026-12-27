@@ -1,0 +1,102 @@
+# The keyboard stays with the code, or goes where it's meant to
+# command: session-O0.wasm
+wait ready
+# Not to a notice, nor to a bar that is clicked
+key Ctrl+G
+type 73
+key Enter
+key Ctrl+F10
+frames 10
+expect notice There is no code on that line, nor soon after it.
+key Up
+expect cursor session.cpp:72
+click 52 40
+frames 6
+key Up
+expect cursor session.cpp:71
+click 900 848
+frames 6
+key Up
+expect cursor session.cpp:70
+# After Escape it's the code's
+key Ctrl+L
+type x
+key Escape
+frames 6
+key Up
+expect cursor session.cpp:69
+expect command session-O0.wasm
+# From row to row the cursor keeps its column
+key Ctrl+G
+type 58
+key Enter
+key End
+key Up
+key Up
+key Down
+key Down
+key Shift+Home
+key Ctrl+C
+expect clip     printf("limit %d, sum %d\n", limit, sum);
+# In the gutter the menu is of the line there, though others are selected
+key Ctrl+G
+type 55
+key Enter
+key F9
+key Ctrl+G
+type 53
+key Enter
+key Shift+Down
+key Shift+Down
+key Shift+Down
+key Shift+Down
+click 10 205 right
+frames 3
+click 60 245
+frames 3
+expect breaks
+# Down and Delete are for the row that is gone to
+key Ctrl+G
+type 53
+key Enter
+key F9
+key Down
+key F9
+key Down
+key F9
+expect breaks session.cpp:53|session.cpp:54|session.cpp:55
+click 618 584
+frames 3
+click 600 631
+key Down
+key Delete
+frames 3
+expect breaks session.cpp:53|session.cpp:55
+key Delete
+expect breaks session.cpp:53
+key Delete
+expect breaks
+# A line that the disassembly quotes is the source's
+click 300 300
+key Ctrl+G
+type 53
+key Enter
+key Ctrl+F11
+frames 2
+key Down
+key Down
+key Down
+expect cursor session.cpp:54
+key Ctrl+F11
+frames 3
+expect steps line
+expect cursor session.cpp:54
+# Without a source the disassembly has the keys
+click 1336 68
+frames 3
+expect notice
+click 98 67
+frames 6
+expect sources
+key Down
+expect cursor 0x0003fb

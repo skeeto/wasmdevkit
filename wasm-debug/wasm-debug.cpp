@@ -3,7 +3,8 @@
 //   $ cmake -B build && cmake --build build
 //
 // engine.cpp runs a program and finds its way in its source, session.cpp is
-// what a user has of that, and gui.cpp and panes.cpp show it.
+// what a user has of that, gui.cpp and panes.cpp show it, and actions.cpp is
+// what they can do.
 //
 // This is free and unencumbered software released into the public domain.
 #include "engine.cpp"
@@ -22,5 +23,6 @@
 #include "theme.cpp"
 #include "listing.cpp"
 #include "gui.cpp"
+#include "actions.cpp"
 #include "panes.cpp"
 #include "window.cpp"

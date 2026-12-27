@@ -271,3 +271,38 @@ static b32 netpath(Str path, b32 win)
     Str host = takehead(p, i);
     return !equalfold(host, "wsl.localhost") && !equalfold(host, "wsl$");
 }
+
+// Not from there
+
+static Str fromswashm(swashm_Str s)
+{
+    return {(u8 *)s.data, (iz)s.len};
+}
+
+static swashm_Str toswashm(Str s)
+{
+    return {s.data, s.len};
+}
+
+static char *cstr(Arena *a, Str s)
+{
+    char *r = alloc<char>(a, s.len+1);
+    copybytes(r, s.data, s.len);
+    return r;
+}
+
+static Str strof(char const *s)
+{
+    return {(u8 *)s, (iz)__builtin_strlen(s)};
+}
+
+// Like find, but in any case, and from a place on.
+static iz findfold(Str s, Str needle, iz from = 0)
+{
+    for (iz i = from; i+needle.len <= s.len; i++) {
+        if (equalfold(takehead(cuthead(s, i), needle.len), needle)) {
+            return i;
+        }
+    }
+    return -1;
+}

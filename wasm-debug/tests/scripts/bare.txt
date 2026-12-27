@@ -1,15 +1,16 @@
 # A program without debug info, by instruction, and the popups
 # command: bare.wasm
 wait ready
-expect cursor none:0
+expect cursor 0x0002ec
+expect steps instruction
 key F10
-wait stopped
-expect state Stopped
+wait paused
+expect state Paused
 key F10
-wait stopped
+wait paused
 key F11
-wait stopped
-expect state Stopped
+wait paused
+expect state Paused
 key F5
 wait ready
 expect state Exited with 0
