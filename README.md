@@ -19,9 +19,11 @@ every command in `bin/` has a Wasm-specific name.
 
 Each prefix has `cc`, `c++`, `cpp`, `clang`, `clang++`, `ld`, `ar`,
 `ranlib`, `nm`, `objdump`, `objcopy`, `strip`, `size`, `readelf`,
-`addr2line`, `c++filt` and `clang-scan-deps`, so `./configure
---host=wasm32-wasip1` works. `wasm-cc` and `wasm-c++` are short names for
-`wasm32-wasip1-cc` and `wasm32-wasip1-c++`. The linker is `wasm-ld`.
+`addr2line`, `c++filt` and `clang-scan-deps`. `wasm32-wasip1-` also has
+`gcc` and `g++`, which are clang under the names autoconf tries first, so
+`./configure --host=wasm32-wasip1` works even with a native `gcc` on
+`PATH`. `wasm-cc` and `wasm-c++` are short names for `wasm32-wasip1-cc`
+and `wasm32-wasip1-c++`. The linker is `wasm-ld`.
 
 The real compiler is one multicall program, `wasm-llvm.exe`, and the
 commands above are small launchers for it. The language server is

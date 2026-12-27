@@ -244,6 +244,13 @@ wasi "import std 23" importstd.wasm
 build wasmcc.wasm wasm-cc -O2 "$src/hello.c"
 wasi "hello, wasi" wasmcc.wasm
 
+# So are the names autoconf tries first. Without wasm32-wasip1-gcc it takes
+# a native gcc.
+build gcc.wasm wasm32-wasip1-gcc -O2 "$src/hello.c"
+wasi "hello, wasi" gcc.wasm
+build g++.wasm wasm32-wasip1-g++ -O2 "$src/exceptions.cpp"
+wasi "caught depth 5" g++.wasm
+
 # wasm-run: files only through mounts, and the program's exit status
 build cat.wasm wasm-cc -O2 "$src/cat.c"
 echo mounted >input.txt

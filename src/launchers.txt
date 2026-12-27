@@ -75,3 +75,8 @@ wasm32-wasip1-size             wasm-llvm      wasm32-wasip1-size
 wasm32-wasip1-readelf          wasm-llvm      wasm32-wasip1-readelf
 wasm32-wasip1-addr2line        wasm-llvm      wasm32-wasip1-addr2line
 wasm32-wasip1-c++filt          wasm-llvm      wasm32-wasip1-c++filt
+
+# Clang again, for autoconf: it looks for wasm32-wasip1-gcc, then a native
+# gcc, and only then wasm32-wasip1-cc.
+wasm32-wasip1-gcc              wasm-llvm      wasm32-wasip1-clang
+wasm32-wasip1-g++              wasm-llvm      wasm32-wasip1-clang++

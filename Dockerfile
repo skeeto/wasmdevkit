@@ -309,6 +309,8 @@ RUN --network=none cmake -G Ninja -S /dl/swashm -B /x-swashm \
 COPY src/cfg/ $PREFIX/src/cfg/
 WORKDIR /native/bin
 RUN sh $PREFIX/src/cfg/generate.sh . $(clang -dumpversion | cut -d. -f1) \
+ && ln -s clang wasm32-wasip1-gcc \
+ && ln -s clang wasm32-wasip1-g++ \
  && for t in wasm32 wasm64 wasm32-wasip1; do \
       for n in cc c++ cpp clang clang++; do \
         ln -s clang $t-$n; \
