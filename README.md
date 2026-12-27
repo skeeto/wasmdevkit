@@ -190,10 +190,11 @@ Dear ImGui:
     cmake -G Ninja -B build && cmake --build build
 
 Patches are quilt queues in `src/`. The LLVM queue includes wasi-sdk's
-patches for LLVM 23 and four of our own: `-fno-exceptions` selects the
+patches for LLVM 23 and five of our own: `-fno-exceptions` selects the
 libc++ built without exceptions, the LTO optimization level comes from
-`-O`, debug info survives optimized links, and it no longer places
-variables in locals that hold something else. The Binaryen queue adds the
+`-O`, ordinary objects that catch exceptions link with `-flto`, debug
+info survives optimized links, and it no longer places variables in
+locals that hold something else. The Binaryen queue adds the
 `wasm-binaryen` multicall program, and keeps `wasm-opt -g` from
 renumbering the locals that debug info refers to. The wabt queue makes
 wabt build against msvcrt.dll.

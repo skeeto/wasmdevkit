@@ -1,0 +1,66 @@
+wasm-ld: accept definitions of any type from inline assembly in bitcode
+
+Bitcode doesn't have the types of symbols that inline assembly defines, so
+wasm-ld takes them for functions until the LTO object has the real ones.
+When an ordinary object had already referred to such a symbol by its real
+type, that failed as a "symbol type mismatch". libunwind defines the
+__cpp_exception tag this way, so with -flto no ordinary object that
+catches C++ exceptions would link. LLVM has only fixed the other order,
+with the bitcode first (PR 196552). This one is LLVM issue 223209.
+
+Don't compare the types of these definitions. Bitcode has the real types of
+functions and variables defined in C, so mismatches with those are still
+errors.
+
+--- a/lld/wasm/InputFiles.cpp
++++ b/lld/wasm/InputFiles.cpp
+@@ -839,8 +839,11 @@
+     return symtab->addUndefinedData(name, flags, &f);
+   }
+ 
++  // Everything that inline assembly defines is said to be executable. Only
++  // these symbols have no IR name.
+   if (objSym.isExecutable())
+-    return symtab->addDefinedFunction(name, flags, &f, nullptr);
++    return symtab->addDefinedFunction(
++        name, flags, &f, nullptr, /*isInlineAsm=*/objSym.getIRName().empty());
+   return symtab->addDefinedData(name, flags, &f, nullptr, 0, 0);
+ }
+ 
+--- a/lld/wasm/SymbolTable.cpp
++++ b/lld/wasm/SymbolTable.cpp
+@@ -498,7 +498,8 @@
+ 
+ Symbol *SymbolTable::addDefinedFunction(StringRef name, uint32_t flags,
+                                         InputFile *file,
+-                                        InputFunction *function) {
++                                        InputFunction *function,
++                                        bool isInlineAsm) {
+   LLVM_DEBUG(dbgs() << "addDefinedFunction: " << name << " ["
+                     << (function ? toString(function->signature) : "none")
+                     << "]\n");
+@@ -527,6 +528,13 @@
+       replaceSym(s);
+       return s;
+     }
++    // This may not be a function, so it's no mismatch. The LTO object will
++    // define it with its real type.
++    if (isInlineAsm) {
++      if (shouldReplace(s, file, flags))
++        replaceSym(s);
++      return s;
++    }
+     reportTypeError(s, file, WASM_SYMBOL_TYPE_FUNCTION);
+     return s;
+   }
+--- a/lld/wasm/SymbolTable.h
++++ b/lld/wasm/SymbolTable.h
+@@ -56,7 +56,7 @@
+   Symbol *addSharedTag(StringRef name, uint32_t flags, InputFile *file,
+                        const WasmSignature *sig);
+   Symbol *addDefinedFunction(StringRef name, uint32_t flags, InputFile *file,
+-                             InputFunction *function);
++                             InputFunction *function, bool isInlineAsm = false);
+   Symbol *addDefinedData(StringRef name, uint32_t flags, InputFile *file,
+                          InputChunk *segment, uint64_t address, uint64_t size);
+   Symbol *addDefinedGlobal(StringRef name, uint32_t flags, InputFile *file,

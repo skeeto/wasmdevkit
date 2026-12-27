@@ -7,3 +7,4 @@ wasm-noeh-unwind.patch
 wasm-lto-opt-level.patch
 wasm-opt-debug-info.patch
 wasm-debug-locals.patch
+wasm-lto-asm-symbols.patch

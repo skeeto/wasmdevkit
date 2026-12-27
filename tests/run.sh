@@ -182,6 +182,23 @@ for opt in -O0 -O2 "-O2 -flto"; do
     absent 'Type: TAG' llvm-readobj --sections noeh-$v.wasm
 done
 
+# Ordinary and LTO objects, each linked without and with -flto
+for c in "" -flto; do
+    build mixed$c.o wasm32-wasip1-c++ -O2 $c -c "$src/exceptions.cpp"
+    for l in "" -flto; do
+        build mixed$c-link$l.wasm wasm32-wasip1-c++ -O2 $l mixed$c.o
+        wasi "caught depth 5" mixed$c-link$l.wasm
+    done
+done
+
+# An ordinary object that takes an LTO object's function for a variable is an
+# error
+echo 'extern int f; int main(void) { return f; }' >use.c
+echo 'int f(void) { return 0; }' >def.c
+build use.o wasm32-wasip1-cc -O2 -c use.c
+build def.o wasm32-wasip1-cc -O2 -flto -c def.c
+present 'symbol type mismatch: f' wasm32-wasip1-cc -O2 -flto use.o def.o
+
 # -Os -flto is no larger than -Os
 build iostream-Os.wasm wasm32-wasip1-c++ -Os "$src/iostream.cpp"
 build iostream-Oslto.wasm wasm32-wasip1-c++ -Os -flto "$src/iostream.cpp"
