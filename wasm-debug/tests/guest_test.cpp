@@ -902,7 +902,10 @@ static void teststreams(Con *c)
         }
         guestpause(g);
         s = settle(c, g, 0, 3000, 0);
-        if (s.state!=GUEST_STOPPED || s.why!=STOP_WAIT) {
+        if (s.state==GUEST_STOPPED && s.event && s.event->event==SWASHM_EV_PAUSE) {
+            go(c, g, SWASHM_STEP_NONE);     // the last read had let it finish its write
+            continue;
+        } else if (s.state!=GUEST_STOPPED || s.why!=STOP_WAIT) {
             break;
         }
         stops++;

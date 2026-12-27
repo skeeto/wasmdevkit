@@ -130,6 +130,7 @@ static GuestStatus settle(Con *c, i32 ms = 20000, i32 waits = 0)
         }
         s = runlook(&c->run);
         if (s.state!=GUEST_RUNNING || (waits && s.waits==waits) || msnow()>end) {
+            drain(c);               // what it wrote since
             return s;
         }
         hear(&c->changed, 100);
@@ -351,10 +352,12 @@ static void testsession(Con *c)
         check(value(c, "n", &why, 1, 2000000000)==2000000000 && !why.len);
 
         // Paused as it runs, a step from there, and a breakpoint as it runs
-        rungo(&c->run, GO_OVER);
-        nap(3);
-        runpause(&c->run);
-        s = settle(c);
+        do {
+            rungo(&c->run, GO_OVER);
+            nap(3);
+            runpause(&c->run);
+            s = settle(c);          // perhaps before it was in work
+        } while (s.state==GUEST_STOPPED && d->halt==HALT_PAUSE && d->depth==3);
         check(s.state==GUEST_STOPPED && d->halt==HALT_PAUSE && d->depth>3);
         i64 pc = d->frames[0].frame.offset;
         rungo(&c->run, GO_INTO1);
