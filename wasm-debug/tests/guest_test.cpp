@@ -1045,6 +1045,19 @@ static void testexports(Con *c)
     call1(c, g, "say", v, 1);
     check(gueststatus(g).results[0].as.i32 == 2);
     check(!strcmp(c->out, "say(5), call 1\nsay(5), call 2\n"));
+
+    // An exit is one call's end, not the next one's as well
+    for (i32 i = 0; i < 2; i++) {
+        v[0] = vi32(7);
+        call1(c, g, "leave", v, 1);
+        GuestStatus s = gueststatus(g);
+        check(s.why==END_EXIT && s.exitcode==7);
+        check(c->events[SWASHM_EV_FAULT] == i);
+        v[0] = vi32(0);
+        call1(c, g, "leave", v, 1);
+        s = gueststatus(g);
+        check(s.why==END_FAULT && c->events[SWASHM_EV_FAULT]==i+1);
+    }
     guestclose(g);
 }
 

@@ -1573,6 +1573,9 @@ int guestcall(Guest *g, swashm_Size exp, swashm_Val *args, int nargs)
     }
     g->pause   = 0;
     g->written = 0;
+    if (g->w) {
+        g->w->exited = 0;           // that was the last call's end
+    }
     g->state   = GUEST_RUNNING;     // from here on ctx is the guest's
     b32 ok   = startthread(g);
     if (!ok) {

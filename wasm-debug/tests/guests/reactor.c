@@ -24,3 +24,12 @@ int say(int x)
     printf("say(%d), call %d\n", x, ++calls);
     return calls;
 }
+
+__attribute__((export_name("leave")))
+int leave(int x)  // by an exit, or for 0 by a trap
+{
+    if (x) {
+        exit(x);
+    }
+    __builtin_trap();
+}
