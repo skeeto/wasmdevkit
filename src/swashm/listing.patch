@@ -1,34 +1,26 @@
-From 6c1bb484e2085f0098779970aaac9cd5f2f7f8a2 Mon Sep 17 00:00:00 2001
-From: scratch <scratch@example.invalid>
-Date: Sat, 26 Dec 2026 13:44:46 -0500
-Subject: [PATCH 2/3] Move the listing that --dap shows to a file of its own
+Origin: https://github.com/skeeto/swashm/commit/2be6b2721f8c28646c23d7e6b932022e3cc02375
+
+Move the listing that --dap shows to a file of its own
 
 Another debugger that includes wasi.cpp needs the same text, lines and
-offsets, and none of the protocol. They are in wasi/listing.cpp now, with
-the growing text that they are written to, and dap.cpp has the rest.
+offsets, and none of the protocol. They are in wasi/listing.cpp now,
+with Out, the growing text that they are written to, and dap.cpp has the
+rest.
 
-The code is moved as it was, but for two things. The first line's text is
-its caller's, as it said "swashm-wasi --dap", which --dap still passes. And
-a Listing knows the size of its block, so that it can be freed: --dap
-never does, but a debugger that opens one module after another has to.
+The code is moved as it was, but for two things. The first line's text
+is its caller's, as it said "swashm-wasi --dap", which --dap still
+passes. And a Listing knows the size of its block, so that it can be
+freed: --dap never does, but a debugger that opens one module after
+another has to.
 
 --dap writes the same bytes as before in answer to source, and to
-disassemble for every instruction, for the 101 modules in wasi/tests,
-bench/kernels and fuzz/regress that load, the longest of 162,065 lines,
-and for four builds of a C++ program, of 27,346 to 50,891.
+disassemble for every instruction, for the 103 modules in the tree that
+load, of 418,268 lines in all.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
----
- doc/design.md    |   21 +-
- doc/wasi.md      |    4 +
- wasi/dap.cpp     | 1153 +--------------------------------------------
- wasi/listing.cpp | 1167 ++++++++++++++++++++++++++++++++++++++++++++++
- wasi/wasi.cpp    |    1 +
- 5 files changed, 1191 insertions(+), 1155 deletions(-)
- create mode 100644 wasi/listing.cpp
 
 diff --git a/doc/design.md b/doc/design.md
-index dae537b..d4256d3 100644
+index 4106bb28..b70fb9db 100644
 --- a/doc/design.md
 +++ b/doc/design.md
 @@ -293,8 +293,9 @@ wasi/                   swashm-wasi, a WASI preview 1 host on the public
@@ -43,7 +35,7 @@ index dae537b..d4256d3 100644
  doc/design.md           this document
  doc/embedding.md        host guide: arenas, the hook recipes, fuel (M4)
  doc/wasi.md             swashm-wasi: usage, mounts, debugging, platforms,
-@@ -4517,14 +4518,14 @@ read. `swashm.h`'s "Debugging" governs; §13 record 54 has the choices.
+@@ -4517,16 +4518,16 @@ read. `swashm.h`'s "Debugging" governs; §13 record 54 has the choices.
  **M15: the DAP adapter.** `swashm-wasi --dap` (`wasi/dap.cpp`,
  `doc/wasi.md`'s Debugging) is this layer's first host, a program on
  the public API like the rest of swashm-wasi: the library didn't change
@@ -52,37 +44,63 @@ index dae537b..d4256d3 100644
 -address the listing's lines and the module's offsets. It runs the DAP
 -loop inside the hook, on the program's thread, while a second thread
 -only reads the input and pauses the program when some comes (§13
--record 55). Its platform layers grow a thread, a lock and a condition
--variable: pthreads, and on Windows SRW locks and condition variables,
--declared by hand as the rest of `main_win32.cpp`'s calls are.
+-record 55). The guest's streams go through a `Stdio`, as they can for
+-another program that embeds the host (`doc/wasi.md`'s Embedding). The
+-platform layers grow a thread, a lock and a condition variable: pthreads,
+-and on Windows SRW locks and condition variables, declared by hand as the
+-rest of `main_win32.cpp`'s calls are.
 +for it. Its source is a listing of the module (`wasi/listing.cpp`), an
 +instruction a line, drawn from `src/wasmops.inc` as data; breakpoints,
 +frames and steps address the listing's lines and the module's offsets.
 +It runs the DAP loop inside the hook, on the program's thread, while a
 +second thread only reads the input and pauses the program when some
-+comes (§13 record 55). Its platform layers grow a thread, a lock and
++comes (§13 record 55). The guest's streams go through a `Stdio`. Another
++program that embeds the host can use that, and the listing too
++(`doc/wasi.md`'s Embedding). The platform layers grow a thread, a lock and
 +a condition variable: pthreads, and on Windows SRW locks and condition
 +variables, declared by hand as the rest of `main_win32.cpp`'s calls are.
  
  
  ## 8. Instantiation
+@@ -18507,3 +18508,11 @@ Additions from the review of this design, binding on implementers:
+     between two guests went to the old semaphore, so the next guest waited
+     for it on the new one, and never saw input. Now a stream has one for all
+     guests. `wasi-win32`.
++  - **The listing was part of `--dap`.** Another debugger needs the same
++    text, lines and offsets, and none of the protocol. Now they are in
++    `wasi/listing.cpp`, with `Out`, the growing text that they are written
++    to. The code moved as it was, but its caller gives the first line, which
++    said `swashm-wasi --dap`, and a `Listing` knows the size of its block,
++    for a program that frees one to show another module's. `--dap` writes
++    the same bytes as before for the 103 modules in the tree that load.
++    `wasi-unit`'s `listing` and `dap`, `wasi-dap/*`, `fuzz_dap`.
 diff --git a/doc/wasi.md b/doc/wasi.md
-index 0c5fb9b..829c01f 100644
+index 05f92743..a1641a62 100644
 --- a/doc/wasi.md
 +++ b/doc/wasi.md
-@@ -480,6 +480,10 @@ thread sets `interrupted` and wakes it as Ctrl-C does: on Windows with
- `interruptevent`, elsewhere with a signal. The program clears the flag
- and resets the event before it resumes the guest.
+@@ -491,6 +491,11 @@ POSIX, the program's standard input or output becomes another name for
+ standard error once a guest closes it, and a stream that a guest sets to
+ `NONBLOCK` or `APPEND` stays so for the next one.
  
 +`wasi/listing.cpp` makes the listing that `--dap` shows, with the offset,
 +line and function of each instruction. It takes any module loaded with
-+`SWASHM_LOAD_DEBUG`, whether or not that is a WASI program.
++`SWASHM_LOAD_DEBUG`, and with `SWASHM_LOAD_NAMES` for the functions' names,
++whether or not that is a WASI program.
 +
- On Windows the layer declares the system's functions itself, so it can't
- be in one file with `windows.h`. It also defines `memcpy`, `memmove`,
- `memset` and `memcmp`, which take the place of those of a C runtime,
+ The host's types, such as `Str` and `Arena`, are global. If another file of
+ the program has others by those names, rename the host's as well. On
+ Windows the layer needs `ntdll` and `bcrypt` to link. It declares the
+@@ -504,7 +509,7 @@ With `SWASHM_TESTS` on (the default at top level) as well:
+ 
+ | Test | What |
+ |---|---|
+-| `wasi-unit` | the core on an in-memory platform that traps on any misuse: escapes, symlinks, paths, read-only mounts, rights, descriptors, standard streams (the host's and a `Stdio`'s), `fd_readdir`, the fuel for calls, options, DAP sessions |
++| `wasi-unit` | the core on an in-memory platform that traps on any misuse: escapes, symlinks, paths, read-only mounts, rights, descriptors, standard streams (the host's and a `Stdio`'s), `fd_readdir`, the fuel for calls, options, DAP sessions, a listing |
+ | `wasi-stdio` | `wasi/stdio_test.cpp`: the standard streams' flags, rights, ends, waiting and Ctrl-C in a real process, over files, pipes, FIFOs, sockets and terminals whose other ends the test holds (not on Windows) |
+ | `wasi-posix` | `wasi/posix_test.cpp`: the POSIX layer called directly, on a system whose syncs can fail, and whose seeks are counted (not on Windows) |
+ | `wasi-win32` | `wasi/win32_test.cpp`: the Windows layer called directly, for what no program can set up (only on Windows) |
 diff --git a/wasi/dap.cpp b/wasi/dap.cpp
-index bd3f3a5..94356ed 100644
+index 7ed1206c..36707015 100644
 --- a/wasi/dap.cpp
 +++ b/wasi/dap.cpp
 @@ -3,8 +3,8 @@
@@ -116,7 +134,7 @@ index bd3f3a5..94356ed 100644
  struct Json {
      Json *next;                     // the next element or member
      Json *child;                    // an array's or object's first
-@@ -116,46 +112,6 @@ static void jsonspace(JsonParser *p)
+@@ -116,45 +112,6 @@ static void jsonspace(JsonParser *p)
      }
  }
  
@@ -159,11 +177,10 @@ index bd3f3a5..94356ed 100644
 -    return n;
 -}
 -
--// The value of the four hex digits at s[i], or -1.
+ // The value of the four hex digits at s[i], or -1.
  static i32 jsonhex4(Str s, iz i)
  {
-     if (s.len-i < 4) {
-@@ -531,150 +487,7 @@ static b32 jsonbool(Json *obj, Str key, b32 def)
+@@ -531,150 +488,7 @@ static b32 jsonbool(Json *obj, Str key, b32 def)
  }
  
  
@@ -315,7 +332,7 @@ index bd3f3a5..94356ed 100644
  
  static void jsep(Out *o)
  {
-@@ -742,958 +555,6 @@ static void jhex(Out *o, u64 x)
+@@ -742,958 +556,6 @@ static void jhex(Out *o, u64 x)
  }
  
  
@@ -1274,7 +1291,7 @@ index bd3f3a5..94356ed 100644
  // The session
  
  enum : iz {
-@@ -3625,8 +2486,10 @@ static Str dolaunch(Dap *d, Req *r)
+@@ -3625,8 +2487,10 @@ static Str dolaunch(Dap *d, Req *r)
      d->funcindex = newfuncindex(&la, d->names, d->exports, d->nexports);
      d->globexps  = newglobexps(&la, d->exports, d->nexports, &d->nglobexps);
      d->srcname   = concat(&la, showname(&la, basename(d->opt.path)), ".wat");
@@ -1289,27 +1306,29 @@ index bd3f3a5..94356ed 100644
      }
 diff --git a/wasi/listing.cpp b/wasi/listing.cpp
 new file mode 100644
-index 0000000..60fc63f
+index 00000000..cf768dcf
 --- /dev/null
 +++ b/wasi/listing.cpp
-@@ -0,0 +1,1167 @@
+@@ -0,0 +1,1169 @@
 +// listing.cpp: a module's code as text, for swashm-wasi --dap, and for any
 +// other debugger that includes wasi.cpp
 +//
-+// A listing is a module's imports and functions, an instruction a line,
-+// indented by its nesting, with the names of the name section. Beside the
-+// text are each instruction's offset in the binary, as swashm.h's calls
-+// for debugging take and give them, its length, line and function. Of a
-+// module loaded from wasm with SWASHM_LOAD_DEBUG:
++// A listing is a module's functions, imported ones first, an instruction a
++// line, indented by its nesting, with the names of the name section. Beside
++// the text are each instruction's offset in the binary, as swashm.h's calls
++// for debugging take and give it, its length, line and function. To make
++// one of a module loaded from wasm with SWASHM_LOAD_DEBUG, and with
++// SWASHM_LOAD_NAMES for the functions' names:
 +//
 +//   OpMap   *map = newopmap(&a);
 +//   Names   *nm  = newnames(&a, module, wasm);
 +//   Listing *l   = newlisting(module, map, wasm, title, nm);
 +//
 +// The names refer to wasm and to the module, the listing to neither.
-+// disasm gives one instruction's text. What a module can make long is cut
-+// short, names (SHOWMAX), signatures (SIGMAX) and the indent (INDENTMAX),
-+// so a listing is linear in its module.
++// disasm gives one instruction's text. What a few bytes could make long is
++// cut short, names (SHOWMAX), signatures (SIGMAX) and the indent
++// (INDENTMAX), so a listing is linear in its module. An import's two names
++// and the lists of br_table and try_table are whole.
 +//
 +// Included by wasi.cpp, for its types, arenas and strings, before dap.cpp.
 +//
@@ -1472,7 +1491,6 @@ index 0000000..60fc63f
 +    return n;
 +}
 +
-+// The value of the four hex digits at s[i], or -1.
 +// A JSON string's body: invalid UTF-8 as U+FFFD, controls escaped
 +static void putesc(Out *o, Str s)
 +{
@@ -2261,7 +2279,7 @@ index 0000000..60fc63f
 +// The names for the listing: each function's by index, the name
 +// section's (defined), or the import's field name, or empty; locals'
 +// and globals' from the name section of the module's bytes, wasm. They
-+// take up to about 50 bytes of a for each of those.
++// take up to about 50 bytes of the arena for each byte of wasm.
 +static Names *newnames(Arena *a, swashm_Module *m, Str wasm)
 +{
 +    iz ni = 0;
@@ -2318,7 +2336,7 @@ index 0000000..60fc63f
 +    }
 +}
 +
-+// Write the listing of m, whose binary is code, with a comment of title for
++// Write the listing of m, whose binary is code, with title in a comment on
 +// its first line, and fill l's arrays if l. Its instructions, counted.
 +static iz writelisting(Lines *ls, Listing *l, OpMap *map, swashm_Module *m,
 +                       Str code, Str title, Names *nm)
@@ -2394,9 +2412,10 @@ index 0000000..60fc63f
 +    return k;
 +}
 +
-+// The listing of m, whose binary is code, with a comment of title for its
-+// first line: measured, then written into a block of its own, os_alloc's,
-+// of exactly that size. Null if that block isn't to be had.
++// The listing of m, whose binary is code, with title, a line of text, in a
++// comment on its first line: measured, then written into a block of its
++// own, os_alloc's. Null if that block isn't to be had, or for 64 MiB of
++// text or more on a 32-bit host.
 +static Listing *newlisting(swashm_Module *m, OpMap *map, Str code, Str title,
 +                           Names *nm)
 +{
@@ -2460,11 +2479,56 @@ index 0000000..60fc63f
 +    iz i = instat(l, offset);
 +    return i<l->ninsts && l->ioff[i]==offset ? l->iline[i] : -1;
 +}
+diff --git a/wasi/main_test.cpp b/wasi/main_test.cpp
+index 25eb104b..8cef8d1f 100644
+--- a/wasi/main_test.cpp
++++ b/wasi/main_test.cpp
+@@ -4580,6 +4580,32 @@ static i32 indexsteps(FuncIndex *x, Str name, i32 want)
+     return n;
+ }
+ 
++// A listing that isn't --dap's: a first line of its caller's, and a block
++// for it to free.
++static void testlisting(Fixture *t)
++{
++    Str     wasm = {dap_calc, countof(dap_calc)};
++    Options o    = {};
++    Program p    = {};
++    pooluse  = 0;
++    o.region = (iz)8 << 20;
++    o.path   = "calc.wasm";
++    p.w      = t->w;
++    Buf *err = newbuf(&t->w->perm, t->os, 256);
++    expect(setup(&p, &o, wasm, SWASHM_LOAD_DEBUG, err), -1);
++
++    Arena    a   = t->w->scratch;
++    OpMap   *map = newopmap(&a);
++    Names   *nm  = newnames(&a, p.module, wasm);
++    byte    *beg = pool + pooluse;
++    Listing *l   = newlisting(p.module, map, wasm, "title", nm);
++    byte    *end = (byte *)(l->text.data + l->text.len);
++    expect(l->lines[0]==Str(";; title"), 1);
++    expect((byte *)l==beg && end<=beg+l->size, 1);
++    expect((l->size+4095) & -4096, pool+pooluse-beg);
++    os_free(beg, l->size);
++}
++
+ // The index of functions by name, on export names that 0.5.0's hash, with
+ // the step (h ^ byte) * 1111111111111111111, gave one value: each takes a
+ // block of every pair. A search of 4,096 names in twice as many slots
+@@ -4656,6 +4682,7 @@ int main()
+         {"misc",     testmisc},
+         {"options",  testoptions},
+         {"dap",      testdap},
++        {"listing",  testlisting},
+         {"index",    testindex},
+     };
+     for (iz i = 0; i < countof(tests); i++) {
 diff --git a/wasi/wasi.cpp b/wasi/wasi.cpp
-index 90d0d59..bf7df27 100644
+index fe891f93..b717d42f 100644
 --- a/wasi/wasi.cpp
 +++ b/wasi/wasi.cpp
-@@ -3220,6 +3220,7 @@ static i64 start(Program *p, Options *o, Buf *err)
+@@ -3244,6 +3244,7 @@ static i64 start(Program *p, Options *o, Buf *err)
      return 0;
  }
  
@@ -2472,6 +2536,3 @@ index 90d0d59..bf7df27 100644
  #include "dap.cpp"
  
  static i64 run(Os *os, Arena a, Str *argv, i32 argc)
--- 
-2.55.0.windows.4
-

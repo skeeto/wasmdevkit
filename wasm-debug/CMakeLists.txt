@@ -87,7 +87,7 @@ endmacro()
 # Until a release of Swashm has them, the patches that guest.cpp needs
 set(patches)
 find_program(PATCH patch REQUIRED)
-foreach(name stdio listing waits)
+foreach(name stdio listing)
   list(APPEND patches COMMAND "${PATCH}" -p1 -i
        "${CMAKE_CURRENT_SOURCE_DIR}/../src/swashm/${name}.patch")
 endforeach()
