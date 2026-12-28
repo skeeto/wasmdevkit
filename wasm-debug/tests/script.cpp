@@ -383,8 +383,11 @@ static void scriptline(Script *x, Str line)
         dotheme(g, arg=="light" ? THEME_LIGHT : THEME_DARK);
         scriptframe(g);
     } else if (cmd == "shot") {
+        Str path = scriptpath(x, &a, arg);
         scriptframe(g);
-        x->failed += !os_guishot(g->os, a, arg);
+        if (!os_guishot(g->os, a, path)) {
+            scriptfail(x, a, "can't write ", path);
+        }
     } else if (cmd == "say") {
         scriptprint(concat(&a, arg, "\n"));
     } else if (cmd == "show") {
@@ -414,9 +417,12 @@ static void scriptline(Script *x, Str line)
 
 static i32 script(Gui *g)  // returns how many checks failed
 {
-    Str    path = os_env(g->os, &g->perm, "WASM_DEBUG_SCRIPT");
-    Str    text = os_readfile(g->os, &g->perm, path);
     Script x    = {g, os_folder(g->os, &g->perm), os_reserve((iz)1<<30), 0};
+    Str    path = scriptpath(&x, &g->perm, os_env(g->os, &g->perm, "WASM_DEBUG_SCRIPT"));
+    Str    text = os_readfile(g->os, &g->perm, path);
+    if (!text.data) {
+        scriptfail(&x, g->perm, "can't read ", path);
+    }
     g->clipboard = getclip;
     ImGui::GetPlatformIO().Platform_SetClipboardTextFn = setclip;
     static Str const first[] = {"scale 100", "size 1360 860", "reset"};
