@@ -28,7 +28,7 @@
 //   show WHAT          print: state, place, output, notice, title, command,
 //                      steps, vars, globals, watches, stack, breaks, cursor,
 //                      views, sources, hover, console, clip, input, find,
-//                      wanted, why, exports, look
+//                      wanted, why, exports, look, throws, loose, docks
 //   expect WHAT TEXT   the same, compared: the program's exit status is how
 //                      many weren't as they should be
 //
@@ -81,8 +81,7 @@ static void scriptfail(Script *x, Arena scratch, Str why, Str what)
 
 static void scriptframe(Gui *g)
 {
-    os_guiwait(g->os, 0);
-    sessionpoll(g->s);
+    os_guiwait(g->os, 0);  // it looks at the session if it's told to (gui_wake)
     work(g);
     g->sched.now = os_ticks(g->os);
     frame(g);
@@ -174,7 +173,11 @@ static Str scriptwhat(Gui *g, Arena *a, Str what)  // null if it's nothing known
     } else if (what == "stack") {
         for (iz i = 0; i<s->stop.frames.len && sessionshows(s); i++) {
             print(&b, i ? Str("|") : Str{});
+            Str note = stopnote(&s->stop, i);
             print(&b, s->stop.names[i]);
+            print(&b, note.len ? Str(" <") : Str{});
+            print(&b, note);
+            print(&b, note.len ? Str(">") : Str{});
         }
     } else if (what == "breaks") {
         for (iz i = 0; i < s->breaks.len; i++) {
@@ -213,6 +216,32 @@ static Str scriptwhat(Gui *g, Arena *a, Str what)  // null if it's nothing known
         return strof(g->input);
     } else if (what == "find") {
         return strof(g->find);
+    } else if (what == "throws") {  // the rows, which stop it, and which is selected
+        static Str const names[] = {"uncaught", "all", "none"};
+        static i32 const by[]    = {ACT_UNCAUGHT, ACT_THROWS, ACT_NOTHROWS};
+        RunSeen *r = g->s->thrown;
+        for (iz i = 0; i < countof(by); i++) {  // as the buttons and the menu have it
+            print(&b, action(g, by[i]).on ? names[i] : Str{});
+        }
+        for (iz i = 0; i < r->len; i++) {
+            RunThrown *e = r->sorted[i];
+            placecatch(g->os, module(g), *a, &e->what);
+            print(&b, i ? Str("|") : Str(": "));
+            print(&b, g->throwsel==(r->run<<32)+e->first ? Str("*") : Str{});
+            printthrow(&b, &module(g)->dbg.src, e, 1);
+        }
+    } else if (what == "docks") {  // the node that each pane is in
+        for (iz i = 0; i < countof(panes); i++) {
+            ImGuiWindow *w = ImGui::FindWindowByName(panes[i]);
+            print(&b, i ? Str(" ") : Str{});
+            print(&b, w ? (i64)w->DockId : 0);
+        }
+    } else if (what == "loose") {  // the panes that aren't docked, or not to be seen at all
+        for (iz i = 0; i < countof(panes); i++) {
+            ImGuiWindow *w = ImGui::FindWindowByName(panes[i]);
+            print(&b, w && w->DockNode ? Str{} : strof(panes[i]));
+            print(&b, w && w->DockNode ? Str{} : Str("|"));
+        }
     } else if (what == "look") {
         print(&b, g->theme==THEME_DARK ? Str("dark, ") : g->theme==THEME_LIGHT ? Str("light, ")
                                                                                : Str("as Windows, "));
@@ -457,7 +486,10 @@ static i32 script(Gui *g)  // returns how many checks failed
     g->clipboard = getclip;
     ImGui::GetPlatformIO().Platform_SetClipboardTextFn = setclip;
     static Str const first[] = {"scale 100", "size 1360 860", "reset"};
-    for (iz i = 0; i < countof(first); i++) {
+    Str const        kept    = "keep\n";  // the panes, as they were saved
+    b32              keep    = startswith(text, kept);
+    text = cuthead(text, keep ? kept.len : 0);
+    for (iz i = 0; i < countof(first)-keep; i++) {
         scriptline(&x, first[i]);  // the same on every display
     }
     while (text.len) {

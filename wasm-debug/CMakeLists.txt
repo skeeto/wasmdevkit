@@ -412,13 +412,21 @@ else()
   if(WIN32)
     guesttest(guest-block guest_test "${GUESTS}" blocked orphan)
     # Layouts that were saved, good ones and damaged
+    add_test(NAME layouts COMMAND "${CMAKE_COMMAND}" -E copy_directory
+             "${GUESTS}/layouts" "${GUESTS}/cfg")  # as each window saves its own over it
+    set_tests_properties(layouts PROPERTIES FIXTURES_SETUP layouts)
     file(GLOB layouts CONFIGURE_DEPENDS "${TESTS}/layouts/*.ini")
     foreach(layout ${layouts})
       get_filename_component(name "${layout}" NAME_WE)
-      configure_file("${layout}" "${GUESTS}/cfg/${name}/wasm-debug/layout.ini" COPYONLY)
+      configure_file("${layout}" "${GUESTS}/layouts/${name}/wasm-debug/layout.ini" COPYONLY)
+      set(script docked)
+      if(EXISTS "${TESTS}/layouts/${name}.txt")
+        set(script "${name}")
+      endif()
       guesttest(layout-${name} window_test hello.wasm)
       set_tests_properties(layout-${name} PROPERTIES WORKING_DIRECTORY "${GUESTS}"
-        ENVIRONMENT "WASM_DEBUG_SCRIPT=${TESTS}/scripts/begin.txt;XDG_CONFIG_HOME=${GUESTS}/cfg/${name}")
+        FIXTURES_REQUIRED "guests;layouts" ENVIRONMENT
+        "WASM_DEBUG_SCRIPT=${TESTS}/layouts/${script}.txt;XDG_CONFIG_HOME=${GUESTS}/cfg/${name}")
     endforeach()
     # A folder whose name is longer in UTF-8 than in UTF-16
     string(REPEAT "開" 110 wide)

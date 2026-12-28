@@ -18,16 +18,55 @@ static b32 iconbutton(Gui *g, char const *icon, Str tip, u32 color = 0, b32 can 
     return r;
 }
 
-// A text that shows whole under the mouse if it doesn't fit.
-static void cell(Gui *g, u32 color, Str s)
+static f32 textwidth(Str s)
 {
-    f32 room = ImGui::GetContentRegionAvail().x;
-    textcol(color, s);
-    if (ImGui::GetItemRectSize().x>room && ImGui::BeginItemTooltip()) {
+    return ImGui::CalcTextSize(s.cdata, s.cdata+s.len).x;
+}
+
+static void wholetip(Gui *g, Str s)  // all of what is cut in the last item
+{
+    if (ImGui::BeginItemTooltip()) {
         ImGui::PushTextWrapPos(u(g, 700));
         text(s);
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
+    }
+}
+
+// A text in the room that there is, or in less. If it doesn't fit then a std::
+// in front goes first, it ends in an ellipsis, and it's whole under the mouse.
+static void cell(Gui *g, u32 color, Str s, f32 most = 1e9f)
+{
+    f32 room = ImGui::GetContentRegionAvail().x;
+    room = most<room ? most : room;
+    room = room<1 ? 1 : room;
+    if (textwidth(s) <= room) {
+        textcol(color, s);
+        return;
+    }
+    Str    is   = cuthead(s, startswith(s, "std::") ? 5 : 0);
+    ImVec2 size = ImGui::CalcTextSize(is.cdata, is.cdata+is.len);
+    ImVec2 p    = ImGui::GetCursorScreenPos();
+    ImGui::PushStyleColor(ImGuiCol_Text, color);
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), p, v2(p.x+room, p.y+size.y), p.x+room,
+                              is.cdata, is.cdata+is.len, &size);
+    ImGui::PopStyleColor();
+    ImGui::Dummy(v2(room, size.y));
+    wholetip(g, s);
+}
+
+static void placecell(Gui *g, Arena a, u32 color, Str s)  // whose line is at its end
+{
+    f32 room  = ImGui::GetContentRegionAvail().x;
+    b32 whole = textwidth(s) <= room;
+    Str is    = s;
+    for (iz i = 1; i<s.len && textwidth(is)>room; i++) {
+        Arena t = a;
+        is = (s[i]&0xc0)==0x80 ? is : concat(&t, "\xe2\x80\xa6", cuthead(s, i));
+    }
+    textcol(color, is);
+    if (!whole) {
+        wholetip(g, s);
     }
 }
 
@@ -116,6 +155,12 @@ static void drawmenus(Gui *g, Arena a)
         menuitem(g, a, ACT_TOGGLE);
         menuitem(g, a, ACT_ENABLE);
         menuitem(g, a, ACT_CLEAR);
+        if (ImGui::BeginMenu("Stop at Exceptions", module(g)!=0)) {
+            menuitem(g, a, ACT_UNCAUGHT);
+            menuitem(g, a, ACT_THROWS);
+            menuitem(g, a, ACT_NOTHROWS);
+            ImGui::EndMenu();
+        }
         ImGui::Separator();
         menuitem(g, a, ACT_WATCH);
         menuitem(g, a, ACT_HEX);
@@ -205,21 +250,26 @@ static void toolbutton(Gui *g, Arena a, i32 id, char const *icon, u32 color, Str
     ImGui::SameLine();
 }
 
-static void toolchoice(Gui *g, char const *label, b32 instr, Str tip)  // of a step's kind
+static b32 choice(Gui *g, char const *label, b32 on, Str tip)  // one of some: 1 if it's taken
 {
-    b32 on = !g->byinstr == !instr;
     if (on) {
         ImGui::PushStyleColor(ImGuiCol_Button, g->pal->btnon);
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, g->pal->btnon);
     }
-    if (ImGui::Button(label, v2(0, u(g, 24)))) {
-        g->byinstr = instr;
-        refocus(g);
-    }
+    b32 r = ImGui::Button(label, v2(0, u(g, 24)));
     if (on) {
         ImGui::PopStyleColor(2);
     }
     tooltip(tip);
+    return r;
+}
+
+static void toolchoice(Gui *g, char const *label, b32 instr, Str tip)  // of a step's kind
+{
+    if (choice(g, label, !g->byinstr==!instr, tip)) {
+        g->byinstr = instr;
+        refocus(g);
+    }
     ImGui::SameLine();
 }
 
@@ -347,8 +397,8 @@ static void drawstatus(Gui *g, Arena a)
     Palette *pal  = g->pal;
     Session *s    = g->s;
     b32      held = sessionstate(s) == AT_STOPPED;
+    u32      color = held ? pal->statustext : pal->text;
     ImGui::PushStyleColor(ImGuiCol_WindowBg, held ? pal->statusstop : pal->status);
-    ImGui::PushStyleColor(ImGuiCol_Text, held ? pal->statustext : pal->text);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(u(g, 10), u(g, 3)));
     if (beginbar("##status", ImGuiDir_Down, u(g, 22))) {
         Buf b(&a, 256);
@@ -362,7 +412,7 @@ static void drawstatus(Gui *g, Arena a)
                 printplace(&b, {}, 0, f->at);
             }
         }
-        text(finish(&b));
+        cell(g, color, finish(&b));
 
         Str say = s->mod ? s->mod->nolines : Str{};
         if (say.len) {
@@ -372,13 +422,13 @@ static void drawstatus(Gui *g, Arena a)
             f32 x = ImGui::GetWindowWidth() - w - u(g, 12);
             if (x > ImGui::GetItemRectSize().x + u(g, 30)) {
                 ImGui::SameLine(x);
-                text(say);
+                textcol(color, say);
             }
         }
     }
     endbar(g);
     ImGui::PopStyleVar();
-    ImGui::PopStyleColor(2);
+    ImGui::PopStyleColor();
 }
 
 // What the user is to be told, until they do something else.
@@ -555,6 +605,7 @@ static void drawlayout(Gui *g, ImGuiID dock)  // the panes' first places
     ImGui::DockBuilderDockWindow("Watch",       vars);
     ImGui::DockBuilderDockWindow("Call Stack",  stack);
     ImGui::DockBuilderDockWindow("Breakpoints", stack);
+    ImGui::DockBuilderDockWindow("Exceptions",  stack);
     ImGui::DockBuilderDockWindow("Console",     con);
     ImGui::DockBuilderFinish(dock);
     for (iz i = 0; i < g->views.len; i++) {
@@ -1226,9 +1277,9 @@ static void drawframe(Gui *g, Arena a, i32 i, b32 old)
                   i ? (u32)MARK_CALLER : (u32)MARK_STOP, 0);
     }
     ImGui::TableNextColumn();
-    ImGui::PushStyleColor(ImGuiCol_Text, f->own ? g->pal->text : g->pal->dim);
-    Str name = concat(&a, s->names[i], "##f");
-    if (rowitem(g, cstr(&a, name), i==s->frame, 0)) {
+    u32  color = f->own ? g->pal->text : g->pal->dim;
+    char row[] = "##f";
+    if (rowitem(g, row, i==s->frame, ImGuiSelectableFlags_AllowOverlap)) {
         sessionlook(g->s, i);
     }
     if (i==s->frame && (g->stackat!=s->n || g->stackframe!=i)) {
@@ -1242,11 +1293,23 @@ static void drawframe(Gui *g, Arena a, i32 i, b32 old)
         }
         endrowmenu();
     }
+    ImGui::SameLine(0, 0);
+    Str t = stopnote(s, i);
+    if (t.len) {  // the name leaves room for that, or at least for the line in it
+        f32 room  = ImGui::GetContentRegionAvail().x - u(g, 12);
+        f32 most  = room - textwidth(t);
+        f32 least = room - textwidth(cut(t, ',').head) - u(g, 12);
+        least = least<room/3 ? least : room/3;
+        cell(g, color, s->names[i], most>least ? most : least);
+        ImGui::SameLine(0, u(g, 12));
+        cell(g, old ? g->pal->dim : g->pal->green, t);
+    } else {
+        cell(g, color, s->names[i]);
+    }
     ImGui::TableNextColumn();
     Buf at(&a, 128);
     printframe(&at, g->s, f);
-    text(finish(&at));
-    ImGui::PopStyleColor();
+    placecell(g, a, color, finish(&at));
     ImGui::PopID();
 }
 
@@ -1423,6 +1486,205 @@ static void drawbreaks(Gui *g, Arena a)
         }
         if (again) {
             answerremove(s, again);
+        }
+    }
+    ImGui::End();
+}
+
+
+// Exceptions
+
+static void printthrow(Buf *b, LineInfo *li, RunThrown *e, b32 all)  // what it is, or its row
+{
+    Thrown *t = &e->what;
+    printthrown(b, t);
+    print(b, t->again ? Str(", rethrown") : Str{});
+    if (all) {
+        print(b, "  ");
+        printspot(b, li, &t->from);
+        print(b, "  ");
+        printtaker(b, li, t);
+        print(b, "  ");
+        print(b, e->count);
+    }
+}
+
+static void copythrows(Gui *g, Arena a, RunThrown *e)  // it, or for null all of them
+{
+    RunSeen *r = g->s->thrown;
+    Buf      b(&a, 1<<12);
+    for (iz i = 0; i < r->len; i++) {
+        if (!e || e==r->sorted[i]) {
+            placecatch(g->os, module(g), newarena(g->s->work), &r->sorted[i]->what);
+            printthrow(&b, &module(g)->dbg.src, r->sorted[i], 1);
+            print(&b, e ? Str{} : Str("\n"));
+        }
+    }
+    ImGui::SetClipboardText(cstr(&a, finish(&b)));
+}
+
+static b32 anywhere(DbgSpot *s)  // there is code to go to
+{
+    return s->file>=0 || s->at>0;
+}
+
+static void jumpspot(Gui *g, Arena a, DbgSpot *s)
+{
+    if (anywhere(s)) {
+        putcursor(&g->dis, coderow(module(g), s->at));  // the source may not be here
+        jump(g, a, s->file<0 ? Spot{-1, 0, s->at} : Spot{s->file, s->line, 0}, 0);
+    }
+}
+
+// Have the keyboard be at the last item, if it comes to the list just now.
+// Else it would be at the first, or where it was in another list, which may be
+// out of view.
+static void keyshere()
+{
+    ImGuiWindow *w  = GImGui->CurrentWindow;
+    b32          is = w->Appearing;
+    if (!ImGui::IsWindowFocused()) {
+        w->NavLastIds[ImGuiNavLayer_Main] = 0;
+    }
+    w->Appearing = 1;  // or ImGui doesn't care for it
+    ImGui::SetItemDefaultFocus();
+    w->Appearing = is;
+}
+
+static void drawthrow(Gui *g, Arena a, RunThrown *e, i64 id, b32 keys)
+{
+    Palette  *pal = g->pal;
+    LineInfo *li  = &module(g)->dbg.src;
+    Thrown   *t   = &e->what;
+    b32       at  = g->s->stop.halt==HALT_THROW && e==g->s->thrown->last;
+    placecatch(g->os, module(g), a, t);
+    ImGui::PushID((i32)e->first);
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    if (at) {
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        f32    h = ImGui::GetTextLineHeight();
+        listmarks(pal, ImGui::GetWindowDrawList(), p.x+h/2-1, p.y+h/2, h, g->scale, MARK_STOP, 0);
+    }
+    ImGui::TableNextColumn();
+    char row[] = "##row";
+    if (rowitem(g, row, g->throwsel==id, ImGuiSelectableFlags_AllowOverlap |
+                                         ImGuiSelectableFlags_SelectOnNav)) {
+        g->throwsel = id;
+        jumpspot(g, a, &t->from);
+    }
+    if (keys) {
+        keyshere();
+    }
+    if (beginrowmenu(g)) {
+        g->throwsel = id;
+        if (ImGui::MenuItem("Go to Throw", 0, false, anywhere(&t->from))) {
+            jumpspot(g, a, &t->from);
+        }
+        if (ImGui::MenuItem("Go to Handler", 0, false, anywhere(&t->to))) {
+            jumpspot(g, a, &t->to);
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Copy", "Ctrl+C")) {
+            copythrows(g, a, e);
+        }
+        if (ImGui::MenuItem("Copy All")) {
+            copythrows(g, a, 0);
+        }
+        endrowmenu();
+    }
+    if (at && g->throwstop!=g->s->stop.n) {
+        g->throwstop = g->s->stop.n;
+        ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
+    }
+    Buf what(&a, 1<<10);
+    printthrow(&what, li, e, 0);
+    ImGui::SameLine(0, 0);
+    cell(g, pal->text, finish(&what));
+    ImGui::TableNextColumn();
+    Buf from(&a, 128);
+    printspot(&from, li, &t->from);
+    placecell(g, a, pal->text, finish(&from));
+    ImGui::TableNextColumn();
+    Buf to(&a, 512);
+    printtaker(&to, li, t, t->from.file);
+    u32 color = t->will==WILL_CATCH ? pal->text : t->will==WILL_UNKNOWN ? pal->dim : pal->red;
+    cell(g, color, finish(&to));
+    ImGui::TableNextColumn();
+    cell(g, pal->text, decimal(&a, e->count));
+    ImGui::PopID();
+}
+
+static void drawthrows(Gui *g, Arena a)
+{
+    static struct { i32 id; char const *label; Str tip; } const choices[] = {
+        {ACT_UNCAUGHT, "Uncaught", "Stop at a throw that nothing will catch"},
+        {ACT_THROWS,   "All",      "Stop at every throw"},
+        {ACT_NOTHROWS, "None",     "Stop at no throw"},
+    };
+    RunSeen *r = g->s->thrown;
+    if (!ImGui::Begin("Exceptions", 0, ImGuiWindowFlags_NoCollapse)) {
+        ImGui::End();
+        return;
+    }
+    ImGui::AlignTextToFramePadding();
+    textcol(g->pal->dim, "Stop at");
+    ImGui::BeginDisabled(!module(g));
+    for (iz i = 0; i < countof(choices); i++) {
+        ImGui::SameLine();
+        if (choice(g, choices[i].label, action(g, choices[i].id).on, choices[i].tip)) {
+            act(g, a, choices[i].id);
+        }
+    }
+    ImGui::EndDisabled();
+    if (r->lost) {
+        ImGui::SameLine(0, u(g, 14));
+        cell(g, g->pal->dim, concat(&a, decimal(&a, r->lost), r->lost==1 ? Str(" older one isn't kept")
+                                                                         : Str(" older ones aren't kept")));
+    }
+    if (!r->len) {
+        emptytext(g, "What the program throws shows here, with the line that throws it and the "
+                     "one that will catch it");
+    } else if (ImGui::BeginTable("##throws", 5, tableflags)) {
+        i32 fixed = ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize;
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("##at",      fixed, u(g, 16));
+        ImGui::TableSetupColumn("Exception", 0, 0.42f);
+        ImGui::TableSetupColumn("Thrown at", 0, 0.28f);
+        ImGui::TableSetupColumn("Handler",   0, 0.30f);
+        ImGui::TableSetupColumn("Times",     fixed, u(g, 56));
+        ImGui::TableHeadersRow();
+        pushmono(g);
+        b32        end = ImGui::GetScrollY() >= ImGui::GetScrollMaxY();
+        i64        run = r->run << 32;
+        RunThrown *sel = 0;
+        i32        key = (i32)r->len - 1;  // where the keyboard begins
+        ImGuiListClipper clip;
+        clip.Begin((i32)r->len);
+        for (i32 i = 0; i < r->len; i++) {
+            if (r->sorted[i]==r->last && g->throwstop!=g->s->stop.n) {
+                clip.IncludeItemByIndex(i);
+            }
+            if (run+r->sorted[i]->first == g->throwsel) {
+                sel = r->sorted[i];
+                key = i;
+            }
+        }
+        clip.IncludeItemByIndex(key);
+        while (clip.Step()) {
+            for (i32 i = clip.DisplayStart; i < clip.DisplayEnd; i++) {
+                drawthrow(g, a, r->sorted[i], run+r->sorted[i]->first, i==key);
+            }
+        }
+        i64 newest = run + r->sorted[r->len-1]->first;
+        if (newest!=g->throwseen && end) {  // it stays at its end
+            ImGui::SetScrollHereY(1);
+        }
+        g->throwseen = newest;
+        ImGui::PopFont();
+        ImGui::EndTable();
+        if (copies()) {
+            copythrows(g, a, sel);
         }
     }
     ImGui::End();
@@ -1993,6 +2255,7 @@ static void drawui(Gui *g, Arena a)
     drawwatches(g, a);
     drawstack(g, a);
     drawbreaks(g, a);
+    drawthrows(g, a);
     drawconsole(g, a);
     drawnothing(g, a, mid);
     popfiles(g, a);

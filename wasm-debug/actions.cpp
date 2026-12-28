@@ -37,6 +37,9 @@ enum : i32 {  // in the order that Help lists their keys
     ACT_KEYS,
     ACT_BYINSTR,    // from here on they have no key of their own
     ACT_HEX,
+    ACT_UNCAUGHT,   // which throws it stops at
+    ACT_THROWS,
+    ACT_NOTHROWS,
     ACT_FOLLOW,
     ACT_LAYOUT,
     ACT_SYSTEM,     // the themes
@@ -176,6 +179,9 @@ static Action action(Gui *g, i32 id)
         return {"Keys", "F1", ImGuiKey_F1, 1};
     case ACT_BYINSTR: return {"Step by Instruction", 0, 0, 1, 0, 0, g->byinstr};
     case ACT_HEX:     return {"Hexadecimal Display", 0, 0, 1, 0, 0, g->s->hex};
+    case ACT_UNCAUGHT: return {"That Nothing Catches", 0, 0, mod, 0, 0, s->throws==THROWS_UNCAUGHT};
+    case ACT_THROWS:   return {"All",                  0, 0, mod, 0, 0, s->throws==THROWS_ALL};
+    case ACT_NOTHROWS: return {"None",                 0, 0, mod, 0, 0, s->throws==THROWS_NONE};
     case ACT_FOLLOW:  return {"Link Source and Disassembly", 0, 0, 1, 0, 0, g->follow};
     case ACT_LAYOUT:  return {"Reset Layout", 0, 0, 1};
     case ACT_SYSTEM:  return {"System", 0, 0, 1, 0, 0, g->theme==THEME_SYSTEM};
@@ -425,6 +431,9 @@ static void act(Gui *g, Arena a, i32 id)
     case ACT_KEYS:      g->popup = POP_KEYS;                    break;
     case ACT_BYINSTR:   g->byinstr = !g->byinstr;               break;
     case ACT_HEX:       sessionhex(s, !s->hex); savesoon(g);    break;
+    case ACT_UNCAUGHT:  sessionthrows(s, THROWS_UNCAUGHT);      break;
+    case ACT_THROWS:    sessionthrows(s, THROWS_ALL);           break;
+    case ACT_NOTHROWS:  sessionthrows(s, THROWS_NONE);          break;
     case ACT_FOLLOW:    g->follow = !g->follow; savesoon(g);    break;
     case ACT_LAYOUT:    g->relayout = 1;                        break;
     case ACT_SYSTEM:    dotheme(g, THEME_SYSTEM);               break;

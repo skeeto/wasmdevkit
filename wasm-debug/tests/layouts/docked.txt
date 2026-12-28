@@ -1,0 +1,8 @@
+keep
+# Every pane has its place, whatever was saved
+wait ready
+expect notice
+expect loose
+key F5
+wait ready
+expect state Exited with 0

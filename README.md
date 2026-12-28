@@ -113,9 +113,9 @@ wasm64.
 
 `wasm-debug` is a source-level debugger for WASI programs and freestanding
 modules. Its window has the source beside the disassembly, local and global
-variables, watches, the call stack, breakpoints, and a console. Compile and
-link with `-g`, and give it the program's command as `wasm-run` takes it,
-except `-f`:
+variables, watches, the call stack, breakpoints, exceptions, and a console.
+Compile and link with `-g`, and give it the program's command as `wasm-run`
+takes it, except `-f`:
 
     wasm-cc -g -o hello.wasm hello.c
     wasm-debug hello.wasm
@@ -126,9 +126,10 @@ program isn't running. The command can be edited in the window, too, where
 `<FILE` makes a file the program's standard input. Otherwise, type its
 input in the console. Restarting loads the module again if it was rebuilt,
 and breakpoints follow their lines through edits. Each module's command,
-breakpoints and watches are saved in `wasm-debug/` under `$XDG_CONFIG_HOME`,
-`$HOME/.config` or `%APPDATA%`, the first of these that is set. Naming only
-the module, as above, brings back its last command, arguments and all.
+breakpoints, watches and choice of exceptions to stop at are saved in
+`wasm-debug/` under `$XDG_CONFIG_HOME`, `$HOME/.config` or `%APPDATA%`, the
+first of these that is set. Naming only the module, as above, brings back its
+last command, arguments and all.
 
 A freestanding module or a reactor has no `_start`, so name one of its
 exports, followed by the arguments:
@@ -153,6 +154,13 @@ The Watch pane takes expressions in C and C++, such as `((Node *)p)->len/2`
 or `map["key"].size()`, computed as the program would. They can't call its
 functions or change anything. `p,8` shows the 8 elements at a pointer, and
 `n,x` a number in hexadecimal. Shift+F9 adds the expression at the cursor.
+
+The Exceptions pane, behind the call stack, lists what the program throws,
+with the line that throws it and the one that will catch it. If nothing will,
+the debugger stops right there, before anything unwinds. The pane's buttons
+have it stop at every throw instead, or at none. A `longjmp` counts as a
+throw. When the program traps, the status bar says why, such as the address of
+a bad access, or what a sanitizer found.
 
 Optimized code works as well, though some of its variables will be gone.
 Above `-O0`, clang merges all the traps in a function, so with

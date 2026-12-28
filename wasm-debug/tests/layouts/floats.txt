@@ -1,0 +1,5 @@
+keep
+# As it was, with one that wasn't there behind those that are docked
+wait ready
+expect notice
+expect loose Call Stack|Console|

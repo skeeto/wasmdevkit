@@ -3,6 +3,7 @@
 wait ready
 expect look dark, 110%
 expect breaks app.cpp:78
+expect throws none
 key F5
 wait paused
 expect place app.cpp:78 main

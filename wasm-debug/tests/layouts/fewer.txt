@@ -1,0 +1,7 @@
+keep
+# By a version that had no Globals, Watch, Breakpoints or Exceptions: these are
+# behind Locals and the Call Stack
+wait ready
+expect notice
+expect loose
+expect docks 4 5 5 5 7 7 7 8

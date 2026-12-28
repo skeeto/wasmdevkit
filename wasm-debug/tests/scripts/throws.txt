@@ -1,0 +1,141 @@
+# What it throws: the line that does, the one that catches it, and which stop it
+# command: session-O0.wasm x
+wait ready
+expect throws uncaught
+click 706 584
+frames 2
+# At every throw, before anything unwinds
+click 639 608
+expect throws all
+key F5
+wait paused
+expect state It threw std::out_of_range "too far", to be caught at session.cpp:35, catch (std::out_of_range)
+expect place session.cpp:25 check
+expect stack _Unwind_RaiseException|__cxa_throw|check|guarded <takes it at line 35, catch (std::out_of_range)>|main|__main_void|_start
+expect throws all: std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1
+# A step goes to its handler
+key F10
+wait paused
+expect state Paused
+expect place session.cpp:35 guarded
+key F5
+wait input
+key Ctrl+`
+type 300
+key Enter
+wait paused
+expect state It threw std::out_of_range "too far", which nothing will catch
+expect place session.cpp:25 check
+expect throws all: std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1|std::out_of_range "too far"  session.cpp:25  nothing  1
+frames 3
+# What is selected is gone to: the throw, and by the menu its handler
+key Ctrl+G
+type 1
+key Enter
+click 600 660
+frames 2
+expect throws all: *std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1|std::out_of_range "too far"  session.cpp:25  nothing  1
+expect cursor session.cpp:25
+click 600 660 right
+click 640 688
+frames 2
+expect cursor session.cpp:35
+click 600 660 right
+click 640 710
+frames 2
+expect clip std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1
+# Its end says so too
+key F5
+wait ready
+expect state It threw std::out_of_range "too far", which nothing caught
+expect throws all: *std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1|std::out_of_range "too far"  session.cpp:25  nothing  1
+# At none
+click 680 608
+expect throws none: *std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1|std::out_of_range "too far"  session.cpp:25  nothing  1
+key F5
+wait input
+key Ctrl+`
+type 300
+key Enter
+wait ready
+expect state It threw std::out_of_range "too far", which nothing caught
+expect throws none: std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1|std::out_of_range "too far"  session.cpp:25  nothing  1
+# At those that nothing catches, which is so at first
+click 590 608
+expect throws uncaught: std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1|std::out_of_range "too far"  session.cpp:25  nothing  1
+key F5
+wait input
+expect throws uncaught: std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1
+key Ctrl+`
+type 300
+key Enter
+wait paused
+expect state It threw std::out_of_range "too far", which nothing will catch
+expect stack _Unwind_RaiseException|__cxa_throw|check|main|__main_void|_start
+key Shift+F5
+wait ready
+expect state Stopped
+# Another module's list has none selected
+key Ctrl+L
+key Ctrl+A
+type ways.wasm 1 3 2
+key Enter
+wait ready
+key F5
+wait ready
+click 600 660
+frames 2
+expect throws uncaught: *int 0  ways.cpp:51  ways.cpp:52, catch (int)  2|int 1  ways.cpp:51  ways.cpp:52, catch (int)  1
+key Ctrl+L
+key Ctrl+A
+type tags.wasm
+key Enter
+wait ready
+expect throws uncaught
+key F5
+wait paused
+expect throws uncaught: empty()  0x84  0xeb, catch  1|pair(i32 7, i64 -9)  0x92  0xd9, catch  1|floats(f32 1.5, f64 2.25, i32 3)  0xac  0xeb, catch  1|floats(f32 1.5, f64 2.25, i32 3)  0xac  0xff, catch  1|empty()  0x84  0x124, catch  1|error(i32 256)  0x130  0x14a, or further out  1
+key Shift+F5
+wait ready
+# By keyboard the list begins at its last row, which is in view
+key Ctrl+L
+key Ctrl+A
+type jumps-O0.wasm
+key Enter
+wait ready
+key F5
+wait ready
+click 706 584
+frames 2
+key Down
+frames 2
+key Enter
+frames 2
+key Up
+frames 2
+expect throws uncaught: longjmp 5  jumps.c:13  jumps.c:92, setjmp  1|longjmp 7  jumps.c:28  jumps.c:22, setjmp  1|longjmp 7  jumps.c:28  jumps.c:25, setjmp  1|longjmp 1  jumps.c:13  jumps.c:99, setjmp  1|longjmp 1  jumps.c:47  jumps.c:45, setjmp  1|longjmp 2  jumps.c:47  jumps.c:45, setjmp  1|longjmp 3  jumps.c:47  jumps.c:45, setjmp  1|longjmp 1  jumps.c:54  jumps.c:61, setjmp  1|longjmp 2  jumps.c:54  jumps.c:61, setjmp  1|longjmp 1  jumps.c:54  jumps.c:74, setjmp  1|*longjmp 1  jumps.c:54  jumps.c:78, setjmp  1|longjmp 1  jumps.c:54  jumps.c:82, setjmp  1
+expect cursor jumps.c:54
+# A trap says why
+key Ctrl+L
+key Ctrl+A
+type faults-O0.wasm 16
+key Enter
+wait ready
+key F5
+wait paused
+expect state It trapped: memory access out of bounds, copying 40 bytes from 0xffffff9c to 0x10000
+expect place faults.cpp:91 main
+key F5
+wait ready
+expect state It trapped: memory access out of bounds, copying 40 bytes from 0xffffff9c to 0x10000
+key Ctrl+L
+key Ctrl+A
+type checks-O0.wasm 0
+key Enter
+wait ready
+key F5
+wait paused
+expect state It trapped: signed integer addition overflow in '2147483647 + n' (Undefined Behavior Sanitizer)
+key F5
+wait ready
+expect state It trapped: signed integer addition overflow in '2147483647 + n' (Undefined Behavior Sanitizer)

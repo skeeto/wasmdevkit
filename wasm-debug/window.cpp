@@ -325,15 +325,34 @@ static b32 goodlayout(Str panes)
     return mid;
 }
 
-static b32 allplaced()  // each pane has a place, though another version saved them
+static char const *const panes[] = {  // each behind the one before it, or beside that
+    "Disassembly", "Locals", "Globals", "Watch", "Call Stack", "Breakpoints", "Exceptions",
+    "Console",
+};
+
+static ImGuiWindowSettings *placeof(iz i)  // of a pane, or null
 {
-    static char const *panes[] = {"Disassembly", "Locals", "Globals", "Watch", "Call Stack",
-                                  "Breakpoints", "Console"};
+    return ImGui::FindWindowSettingsByID(ImHashStr(panes[i]));
+}
+
+// Whether each pane has a place. One that a version before this didn't have
+// gets that of the nearest before it that is docked.
+static b32 allplaced()
+{
     for (iz i = 0; i < countof(panes); i++) {
-        ImGuiWindowSettings *w = ImGui::FindWindowSettingsByID(ImHashStr(panes[i]));
-        if (!w) {
+        if (placeof(i)) {
+            continue;
+        }
+        ImGuiID dock = 0;
+        for (iz k = i; k-- && !dock;) {
+            dock = placeof(k)->DockId;
+        }
+        if (!dock) {
             return 0;
         }
+        ImGuiWindowSettings *w = ImGui::CreateNewWindowSettings(panes[i]);
+        w->DockId    = dock;
+        w->DockOrder = (short)(countof(panes)+i);
     }
     return 1;
 }

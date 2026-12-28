@@ -120,6 +120,9 @@ struct Gui {
     i64            stackat;    // the frame that the Call Stack showed last, by
     iz             stackframe; //   Stop.n and .frame
     i32            breaksel;   // the id of the Break or Answer that is selected, or 0
+    i64            throwsel;   // the throw that is, by its run and RunThrown.first, or 0
+    i64            throwseen;  // the last one of those that there was to show,
+    i64            throwstop;  //   and Stop.n as it was brought into view
 
     // Text that is edited
     i32            finding;    // in which view, or 0

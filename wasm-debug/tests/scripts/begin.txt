@@ -3,6 +3,7 @@
 wait ready
 expect notice
 expect cursor hello.c:8
+expect loose
 key F5
 wait ready
 expect state Exited with 0

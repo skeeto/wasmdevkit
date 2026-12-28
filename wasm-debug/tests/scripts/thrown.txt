@@ -1,0 +1,69 @@
+# What it throws: a list longer than its pane, copies of it, the menu, and places without source
+# command: kinds-O0.wasm 6
+wait ready
+click 706 584
+frames 2
+key F5
+wait input
+# The user looks at an earlier one, and then it stops at the last
+move 600 740
+wheel 40
+frames 5
+key Ctrl+`
+type x
+key Enter
+wait paused
+expect state It threw int 99, which nothing will catch
+frames 5
+click 560 823
+frames 2
+key Ctrl+C
+expect clip int 99  kinds.cpp:324  nothing  1
+key F5
+wait ready
+# Without a selection all of them are copied, each on its line
+key Ctrl+L
+key Ctrl+A
+type session-O0.wasm x
+key Enter
+wait ready
+key F5
+wait input
+key Ctrl+`
+type 300
+key Enter
+wait paused
+key F5
+wait ready
+click 590 608
+key Ctrl+C
+expect clip std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1|std::out_of_range "too far"  session.cpp:25  nothing  1|
+# Which ones stop it is in the menu as well
+click 150 12
+click 183 317
+click 402 357
+expect throws none: std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1|std::out_of_range "too far"  session.cpp:25  nothing  1
+click 150 12
+click 183 317
+click 402 337
+expect throws all: std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1|std::out_of_range "too far"  session.cpp:25  nothing  1
+click 150 12
+click 183 317
+click 450 317
+expect throws uncaught: std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1|std::out_of_range "too far"  session.cpp:25  nothing  1
+# Without debug info it goes to the instruction
+key Ctrl+L
+key Ctrl+A
+type plain.wasm
+key Enter
+wait ready
+key F5
+wait ready
+click 560 660
+frames 2
+expect throws uncaught: *int  0x5c6  0x4f8, catch (int)  2
+expect cursor 0x0005c6
+click 560 660 right
+click 640 688
+frames 2
+expect cursor 0x0004f8

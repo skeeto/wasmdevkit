@@ -17,6 +17,9 @@ click 60 632 right
 click 120 718
 frames 2
 expect watches s + 1=0x1a
+click 706 584
+click 680 608
+expect throws none: std::runtime_error "too big"  app.cpp:42  app.cpp:53, catch (std::exception)  1
 key Ctrl+=
 theme dark
 expect look dark, 110%
