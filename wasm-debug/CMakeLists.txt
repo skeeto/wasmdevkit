@@ -207,6 +207,8 @@ testprogram(guest_test tests/guest_test.cpp)
 testprogram(joint_test tests/joint_test.cpp)
 testprogram(session_test tests/session_test.cpp)
 testprogram(values_test tests/values_test.cpp)
+testprogram(fuzz_test main_fuzz.cpp)
+file(GLOB found CONFIGURE_DEPENDS "${TESTS}/fuzz/*")  # what fuzzers have
 if(WIN32)
   # The program, driven by a script (tests/script.cpp), in a hidden window
   windowprogram(window_test
@@ -229,6 +231,7 @@ endforeach()
 if(missing)
   message(STATUS "Few tests, as the kit is not in PATH: ${missing}")
   add_test(NAME engine COMMAND main_test)
+  add_test(NAME fuzz COMMAND fuzz_test ${found})
 else()
   set(guests)
   set(headers "${TESTS}/guests/exprs.h" "${TESTS}/guests/other.c"
@@ -338,6 +341,9 @@ else()
   set_tests_properties(session PROPERTIES FIXTURES_REQUIRED "guests;scratch")
   guesttest(values        values_test "${GUESTS}")
   guesttest(damage        values_test "${GUESTS}" damage 40 1)
+  set(small ${guests})
+  list(FILTER small EXCLUDE REGEX "/types-")  # which need more than ROOM_SIZE
+  guesttest(fuzz          fuzz_test ${found} ${small})
   guesttest(joint-stops   joint_test "${GUESTS}" session raw here waits pause throw
                           return unwind count marks lines visits close dying
                           kill cost)
