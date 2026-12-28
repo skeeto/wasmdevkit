@@ -989,9 +989,11 @@ static void testpause(Con *c)
 }
 
 // A step out of a function, and one over the call of it, last until its own
-// variable ends it, with what else is done meanwhile.
+// variable ends it, with what else is done meanwhile. On a machine that is
+// busy, less is, so then it takes more of them.
 static void testlong(Con *c)
 {
+    enum { STEPS = SLOW>1 ? 3 : 6, QUIET = SLOW>1 ? 4 : 30 };
     static char const *guests[] = {"session-O0.wasm", "session-O2.wasm", "session-Og.wasm"};
     static i32 hows[] = {GO_OVER, GO_OUT, GO_OVER1, GO_OUT1};
     jitters = 20;
@@ -1002,7 +1004,7 @@ static void testlong(Con *c)
             i64 depth = 0;
             i64 where = 0;
             i64 quiet = 0;
-            for (i32 n = 0; n < (SLOW>1 ? 3 : 6); n++) {
+            for (i32 n = 0; n<STEPS || (quiet<=QUIET && n<10*STEPS); n++) {
                 ready(c, 0, SLOW>1 ? "40000\n" : "400000\n");
                 DbgPoint p = pointat(&c->dbg, "session.cpp", out ? 46 : 66);
                 runpoints(&c->run, {&p, 1, 1});
@@ -1041,7 +1043,7 @@ static void testlong(Con *c)
             }
             printf("    %s, step %d: ends at 0x%llx, depth %d, past %lld quiet pauses\n",
                    guests[i], hows[k], (long long)where, (int)depth, (long long)quiet);
-            check(quiet > (SLOW>1 ? 4 : 30));
+            check(quiet > QUIET);
         }
         runclose(&c->run);
     }

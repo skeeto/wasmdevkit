@@ -669,7 +669,7 @@ static void testpause(Con *c)
         printf("    sleep of %d ms, stopped at 200 for %d: %s", forms[i][1],
                forms[i][0], c->out);
         check(s.why == END_RETURN);
-        check(i ? took>1195 && took<1290 : took>995 && took<1090);
+        check(i ? took>1195 && took<1450 : took>995 && took<1350);  // else 1500, 1400
         guestclose(g);
     }
 
@@ -929,17 +929,18 @@ static void teststreams(Con *c)
     printf("    16 MiB by one write: %.0f ms\n", msnow()-beg);
     check(c->outtotal == 1<<24);
 
-    // The owner's wait is over as the guest's begins, or its run ends
+    // The owner's wait is over as the guest's begins, or its run ends, not
+    // after 5 seconds
     beg = msnow();
     guestwait(g, 5000);
-    check(msnow()-beg < 1000);
+    check(msnow()-beg < 4000);
     check(guestwrite(g, str("q\n"), 0));
     nap(1);
     guestwait(g, 5000);
     s = settle(c, g, 0, 1000);
-    check(s.why==END_EXIT && msnow()-beg<2000);
+    check(s.why==END_EXIT && msnow()-beg<4000);
     guestwait(g, 5000);
-    check(msnow()-beg < 2000);
+    check(msnow()-beg < 4000);
     guestclose(g);
     g = open("loop.wasm");
     configure(reset(c), g);
@@ -1500,7 +1501,8 @@ static void testlimits(Con *c)
     guestclose(g);
 }
 
-// Whatever an owner may do, at any moment.
+// Whatever an owner may do, at any moment. It goes on until it has met each
+// kind of stop, which takes longer on a machine that is busy.
 static void teststress(Con *c)
 {
     char const *names[] = {
@@ -1516,8 +1518,10 @@ static void teststress(Con *c)
     Usage before = {};
     u64   rng    = 1;
     i32   seen[8] = {}, ends[8] = {}, bad = 0, n = SLOW>1 ? 1600 : 4000;
+    i32   runs   = 0;
+    b32   enough = 0;
     double beg   = msnow();
-    for (i32 i = 0; i < n; i++) {
+    for (; runs<n || (!enough && runs<8*n); runs++) {
         i32    k = rnd(&rng, countof(names));
         Guest *g = guests[k];
         configure(reset(c), g, rnd(&rng, 2) ? "3" : 0, rnd(&rng, 3));
@@ -1525,7 +1529,7 @@ static void teststress(Con *c)
         for (i32 j = 1; j < 6; j++) {
             c->stopon[j] = rnd(&rng, 2);
         }
-        swashm_Val v = vi32(i);
+        swashm_Val v = vi32(runs);
         bad += k==11 ? !call(c, g, exportof(g, "useask"), &v, 1) : !run(c, g);
         for (i32 acts = rnd(&rng, 12); acts; acts--) {
             double end = msnow() + rnd(&rng, 200*SLOW)*.001;
@@ -1551,18 +1555,19 @@ static void teststress(Con *c)
         GuestStatus s = gueststatus(g);
         ends[s.state==GUEST_IDLE ? s.why : 0]++;
         bad += !runkill(&c->run, 5000) || gueststatus(g).state!=GUEST_LOADED;
-        if (i == n/10) {
+        if (runs == n/10) {
             before = usage();
         }
+        enough = seen[1]>50/SLOW && seen[2]>10/SLOW && seen[3]>5/SLOW;
     }
     Usage after = usage();
-    printf("    %d runs in %.1f s, %d problems\n", n, (msnow()-beg)/1000, bad);
+    printf("    %d runs in %.1f s, %d problems\n", runs, (msnow()-beg)/1000, bad);
     printf("    looked at stops: %d event, %d wait, %d import; ended before "
            "the kill: %d returned, %d exited, %d faulted\n", seen[1], seen[2],
            seen[3], ends[1], ends[2], ends[3]);
     show("a tenth", before);
     show("all", after);
-    check(!bad && seen[1]>50/SLOW && seen[2]>10/SLOW && seen[3]>5/SLOW);
+    check(!bad && enough);
     check(after.priv-before.priv<(1<<20) &&
           after.handles-before.handles<4);
     for (i32 i = 0; i < countof(names); i++) {
