@@ -538,11 +538,10 @@ static void testvarclasses(Test *t, Arena *a, Str name, Str wasm)
         {"diamond", "half->top",         "int = 7"},
         {"diamond", "=w",
             "+ half: Left * = 0x* {top=7, left=0}\n"
-            "- w: Whole = {top=21, left=22, top=21, right=23, whole=24}\n"
+            "- w: Whole = {top=21, left=22, right=23, whole=24}\n"
             "  top: int = 21\n"
             "  + _vptr$Left: __vtbl_ptr_type * = 0x* {0x*}\n"
             "  left: int = 22\n"
-            "  top: int = 21\n"
             "  + _vptr$Right: __vtbl_ptr_type * = 0x* {0x*}\n"
             "  right: int = 23\n"
             "  whole: int = 24\n"
@@ -998,21 +997,22 @@ static void testvarodd(Test *t, Arena *a)
         Str  in;
         Str  want;
     } scopes[] = {
-        {"",      "-1"},
-        {"::",    "-1"},
-        {":",     "-2"},
-        {":::",   "-2"},
-        {"a:",    "-2"},
-        {"a::",   "-2"},
-        {":a::",  "-2"},
-        {"::a:",  "-2"},
+        {"",      "1"},
+        {"::",    "1"},
+        {":",     "0"},
+        {":::",   "0"},
+        {"a:",    "0"},
+        {"a::",   "0"},
+        {":a::",  "0"},
+        {"::a:",  "0"},
     };
     for (iz i = 0; i < countof(scopes); i++) {
-        Arena  x = *a;
-        DwInfo d = {};
+        Arena   x = *a;
+        DwInfo  d = {};
+        DwScope s = {0, -1};
         Str    is = concat(&x, "dwisin ", scopes[i].in);
         Buf    b(&x, 16);
-        print(&b, dwisin(&d, -1, scopes[i].in));
+        print(&b, dwisin(&d, &s, scopes[i].in));
         expect(t, is, finish(&b), scopes[i].want);
     }
 

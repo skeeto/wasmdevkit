@@ -111,7 +111,7 @@
 + vc = [2] {97 'a', 98 'b'}   : vector<char>
 + vu = [4] {255, 254, 1, 2}   : vector<unsigned char>
 + a4 = {4, 3, 2, 1}   : array<int, 4>
-+ a0 = {}   : array<int, 0>
+  a0 = {}   : array<int, 0>
 + as = {"x", "y"}   : array<string, 2>
 + sp = [5] {1, 2, 3, 4, 5}   : span<int>
 + sp3 = [3] {2, 3, 4}   : span<int, 3>

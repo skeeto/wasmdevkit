@@ -170,7 +170,7 @@
 > LIMIT
   LIMIT = <there is no LIMIT here>   : 
 > F_WRITE
-  F_WRITE = 2   : int
+  F_WRITE = 2   : Flags
 == 1 map
 - map = 0x* [6] {"one": 1, "four": 4, "three": 3, "six": 6, "two": 2, "five": 5}   : Map<int> *
     ["one"] = 1   : int

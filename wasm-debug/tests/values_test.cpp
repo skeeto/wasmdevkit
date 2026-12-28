@@ -18,8 +18,8 @@
 // address. A libc++ whose members have other names shows here.
 //
 // Then types.cpp again, optimized: a variable is to be what it is at -O0, or
-// to say that it isn't there. And exprs.c and exprs.cpp, which keep their
-// expressions with what clang has each of them come to, to compare with.
+// to say that it isn't there. And those that keep their expressions with what
+// clang has each of them come to (checked.h), to compare with.
 //
 // With damage, some of memory, of the rules or of an expression is changed at
 // each of those stops, in as many rounds, and most of what shows is opened. A
@@ -283,6 +283,11 @@ static Text texts[] = {
     {"mine64",   "values/mine.txt",  "../example.views"},
     {"odd32",    "values/odd.txt",   "values/odd.views"},
     {"odd64",    "values/odd.txt",   "values/odd.views"},
+    {"args32",   "values/args.txt",  "values/args.views"},
+    {"args64",   "values/args.txt",  "values/args.views"},
+    {"names32",  "values/names.txt", 0},
+    {"names64",  "values/names.txt", 0},
+    {"gone",     "values/gone.txt",  0},
 };
 
 static Str textnow(Arena *a, Text *t)
@@ -647,7 +652,7 @@ static void testchecks(Arena perm, char const *guest)
         u64    end  = at + 32*dwbits(&v, &many, &why);
         assert(!why.len);
         total = (i32)(end - at)/32;
-        for (; at < end; at += 32) {  // a Check of exprs.h
+        for (; at < end; at += 32) {  // a Check of checked.h
             if (wordof(v.mem, at+28, 4) != (u64)c.stop) {
                 continue;
             }
@@ -658,23 +663,25 @@ static void testchecks(Arena perm, char const *guest)
             DwObj o   = dwfind(&v, &b, text);
             DwNum is  = dwoperand(&v, &b, &o, &why);
             DwNum to  = {};
+            f64   f   = (f64)is.f;
+            u64   u   = (u64)is.u;
             to.u    = wordof(v.mem, at+8, 8);
             to.kind = (i32)wordof(v.mem, at+16, 4);
             to.size = (i32)wordof(v.mem, at+20, 4);
             to.rank = (i32)wordof(v.mem, at+24, 4);
             is.size = is.kind==NUM_POINTER ? asz : is.size;
-            is.u    = is.kind==NUM_POINTER ? dwmask(is.u, asz) : is.u;
+            u       = is.kind==NUM_POINTER ? dwmask(u, asz) : u;
             if (is.kind == NUM_FLOAT) {
-                copybytes(&is.u, &is.f, 8);
-                is.u = is.f!=is.f ? to.u : is.u;  // any NaN
+                copybytes(&u, &f, 8);
+                u = f!=f ? (u64)to.u : u;  // any NaN
             }
-            b32 same = !why.len && is.kind==to.kind && is.size==to.size && is.rank==to.rank && is.u==to.u;
+            b32 same = !why.len && is.kind==to.kind && is.size==to.size && is.rank==to.rank && u==to.u;
             n++;
             if (!same && wrong++<40) {
                 static char const *const kinds[] = {"none", "signed", "unsigned", "fraction", "pointer"};
                 printf("    %d: %s\n", c.stop, cstr(&b, text));
                 printf("      is %s %d rank %d %llx %s\n", kinds[is.kind], is.size, is.rank,
-                       (unsigned long long)is.u, cstr(&b, why));
+                       (unsigned long long)u, cstr(&b, why));
                 printf("    want %s %d rank %d %llx\n", kinds[to.kind], to.size, to.rank,
                        (unsigned long long)to.u);
             }
@@ -775,7 +782,8 @@ int main(int argc, char **argv)
         printf("types-O2\n");
         testoptimized(perm, "types-O2", 90, 12);
         static char const *const exprs[] = {
-            "exprs-c32", "exprs-c64", "exprs-cpp32", "exprs-cpp64",
+            "exprs-c32", "exprs-c64", "exprs-cpp32", "exprs-cpp64", "names32", "names64",
+            "wide-c32", "wide-c64", "wide-cpp32", "wide-cpp64", "holds",
         };
         for (i32 i = 0; i < countof(exprs); i++) {
             printf("%s\n", exprs[i]);

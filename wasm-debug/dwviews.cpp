@@ -270,6 +270,25 @@ static b32 viewmatch(DwInfo *d, Str p, Str s)
     return 0;
 }
 
+// Whether a class is the one that a rule names with its arguments, by what
+// these are and not how they are written: <int const *> or <const int *>.
+static b32 viewargs(DwView *v, DwDie t, Str name, Str rule)
+{
+    iz cut = find(rule, "<");
+    if (cut<1 || dwpastargs(rule, cut)!=rule.len || !startswith(name, takehead(rule, cut+1)) ||
+            !fits(&v->tmp, 40<<10)) {
+        return 0;
+    }
+    Arena          was    = v->tmp;
+    Arena          a      = carve(&v->tmp, 28<<10);
+    Slice<DwScope> scopes = v->scopes;
+    v->scopes = {};  // what is named is by its whole name
+    b32 r = dwsameargs(v, &a, t, cuttail(cuthead(rule, cut+1), 1), 1);
+    v->scopes = scopes;
+    v->tmp    = was;
+    return r;
+}
+
 static ViewHit *viewhits(Arena *a)
 {
     return alloc<ViewHit>(a, VIEW_HITS);
@@ -293,14 +312,16 @@ static ViewRule *viewrule(DwView *v, DwDie type)
     for (i32 i = 0; i<DW_DEEP && type.tag && found<0; i++) {
         b32 named = type.tag==DW_TAG_typedef || type.tag==DW_TAG_enum || dwisstruct(type.tag);
         Str name  = named ? dwname(d, type) : Str{};
-        i32 nest  = -2;
         for (iz k = 0; k<r->rules.len && name.len && found<0; k++) {
             ViewRule *x = &r->rules[k];
-            if ((x->name[0]!=name[0] && x->name[0]!='*') || !viewmatch(d, x->name, name)) {
+            if (x->name[0]!=name[0] && x->name[0]!='*') {
+                continue;
+            } else if (!viewmatch(d, x->name, name) &&
+                       !(dwisstruct(type.tag) && viewargs(v, type, name, x->name))) {
                 continue;
             }
-            nest  = nest==-2 ? dwnestof(d, (i32)type.off) : nest;
-            found = !x->scope.len || dwisin(d, nest, x->scope)!=DW_NOWHERE ? (i32)k : -1;
+            DwScope s = {0, dwnestof(d, (i32)type.off)};
+            found = !x->scope.len || dwisin(d, &s, x->scope) ? (i32)k : -1;
         }
         type = dwnamesonly(type.tag) ? dwfollow(d, &type, DW_AT_type) : DwDie{};
     }
@@ -378,13 +399,31 @@ static DwObj viewplain(DwView *v, Arena *a, DwObj o)
     return o;
 }
 
+// The first base class's part that has a rule, of something that has none: a
+// class made from one of the library's has items and a size() from that. As
+// it was, if there is no such base.
+static DwObj viewbased(DwView *v, DwObj o, i32 deep = 0)
+{
+    DwInfo        *d = v->d;
+    DwDie          t = dwbare(d, o.type);
+    Slice<DwField> f = o.raw || viewruled(v, &o) ? Slice<DwField>{} : dwfields(d, t);
+    for (iz i = 0; i<f.len && deep<8 && d->work-->0; i++) {
+        DwDie e  = dwdie(d, t.u, f[i].off);
+        DwObj in = e.tag==DW_TAG_inherit ? viewbased(v, dwmember(v, &o, &e), deep+1) : DwObj{};
+        if (in.type.tag && viewruled(v, &in)) {
+            return in;
+        }
+    }
+    return o;
+}
+
 // The same, and past a number or a pointer whose type has a rule by which
 // it stands for something, as a handle does.
 static DwObj viewshown(DwView *v, Arena *a, DwObj o)
 {
-    o = dwreferred(v, o);
+    o = viewbased(v, dwreferred(v, o));
     for (i32 i = 0; i<4 && viewthrough(v, a, &o); i++) {
-        o = dwreferred(v, o);
+        o = viewbased(v, dwreferred(v, o));
     }
     return o;
 }
@@ -544,6 +583,29 @@ static i32 viewbool(DwView *v, Arena *a, DwObj *o, Str *why)
     v->deep--;
     *why = is<0 ? *why : Str{};
     return why->len ? 0 : is;
+}
+
+// Whether what may be without a value has one, as an optional: 0 if not, and
+// -1 if it's nothing like that. Its rule says when it does (bool), and shows
+// the value under a condition.
+static i32 viewmay(DwView *v, Arena *a, DwObj *o)
+{
+    ViewRule *r   = o->raw ? 0 : viewrule(v, o->type);
+    b32       may = 0;
+    Str       no  = {};
+    for (i32 i = r ? r->first : 0; r && i<r->end && !may; i++) {
+        ViewClause *c = &v->rules->clauses[i];
+        may = c->kind==VIEW_SHOW && c->cond.data;
+    }
+    i32 is = may ? viewbool(v, a, o, &no) : -1;
+    return no.len ? 1 : is;  // what tells isn't there, but it may have one
+}
+
+// Why what a view would have of something isn't there, null if that's not it.
+static Str viewgone(DwView *v, Arena *a, DwObj *o)
+{
+    ViewShown w = viewof(v, a, o);
+    return dwaway(w.why) ? w.why : Str{};
 }
 
 // What stands for something in its view, if there is such a thing: a smart
@@ -900,7 +962,8 @@ static DwObj viewitem(DwView *v, Arena *a, DwObj *o, i64 i, DwObj *key, b32 *is)
     ViewShown w = viewof(v, a, o);
     *is = w.c && w.c->kind!=VIEW_SHOW && w.c->kind!=VIEW_NTHOF;
     if (!*is) {
-        return {};
+        *is = dwaway(w.why);
+        return *is ? dwnone({}, w.why) : DwObj{};
     }
     i32 kind = w.c->kind;
     b32 at   = kind==VIEW_TEXT || kind==VIEW_ARRAY || kind==VIEW_BITS || (kind==VIEW_EACH && !w.c->where.data);
@@ -915,6 +978,14 @@ static DwObj viewitem(DwView *v, Arena *a, DwObj *o, i64 i, DwObj *key, b32 *is)
     ViewWalk k    = viewwalk(v, a, &w, o);
     i32      size = 0;  // of the keys that are integers, so that most are
     u64      want = 0;  // passed by for having other bytes
+    DwObj    as   = {};
+    if (key && w.c->key.data) {  // a number is taken as one of the keys' type first
+        ViewWalk one = viewwalk(v, a, &w, o);
+        DwObj    has = viewmove(&one, *a) ? viewpart(&one, a, VIEW_KEY, w.c->key) : DwObj{};
+        DwDie    of  = dwbare(v->d, dwreferred(v, has).type);
+        as  = of.tag==DW_TAG_base ? dwcast(v, a, of, key, 0) : *key;
+        key = as.why.len ? key : &as;
+    }
     for (i64 n = 0; viewmove(&k, *a); n++) {
         Arena t  = *a;
         b32   it = n == i;
@@ -938,7 +1009,7 @@ static DwObj viewitem(DwView *v, Arena *a, DwObj *o, i64 i, DwObj *key, b32 *is)
                     y = dwrepoint(v, y, x.to);
                 }
                 size = y.kind==NUM_INT || y.kind==NUM_UINT || y.kind==NUM_POINTER ? each : 0;
-                want = size ? dwmask(y.u, size) : 0;
+                want = size ? dwmask((u64)y.u, size) : 0;
             }
         }
         if (it) {
@@ -950,8 +1021,8 @@ static DwObj viewitem(DwView *v, Arena *a, DwObj *o, i64 i, DwObj *key, b32 *is)
 }
 
 // What a call of the library's would return, if a view tells: how many items
-// there are, the first or the last of them, or what a pointer or an optional
-// has. The call itself isn't made.
+// there are, the first or the last of them, where they are if in a row, or
+// what a pointer or an optional has. The call itself isn't made.
 static DwObj viewcall(DwView *v, Arena *a, DwObj o, Str name, b32 arrow)
 {
     b32 none = name == "empty";
@@ -967,7 +1038,7 @@ static DwObj viewcall(DwView *v, Arena *a, DwObj o, Str name, b32 arrow)
         return o;
     } else if (name=="get" || name=="value") {
         b32 say = viewof(v, a, &o).say != 0;
-        return viewthrough(v, a, &o) ? o : say ? dwnone({}, "it is empty")
+        return viewthrough(v, a, &o) ? o : say ? dwnone({}, dwempty)
                                                : dwbad(a, {}, name, "() can't be called");
     }
     o = viewshown(v, a, o);
@@ -975,14 +1046,22 @@ static DwObj viewcall(DwView *v, Arena *a, DwObj o, Str name, b32 arrow)
     DwDie     t    = dwbare(v->d, o.type);
     Str       more = {};
     i64       n    = w.c                  ? viewcount(v, a, &w, &o, &more)
+                   : w.gone               ? w.n
                    : t.tag==DW_TAG_array ? dwdim(v, t, o.dim).count : -1;
-    if (n<0 || !(none || back || name=="size" || name=="length" || name=="front")) {
+    b32 row = w.c ? w.c->kind==VIEW_TEXT || w.c->kind==VIEW_ARRAY : t.tag==DW_TAG_array;
+    if (row && (name=="data" || name=="c_str")) {
+        Str   why = {};
+        DwNum at  = dwoperand(v, a, w.c ? &w.o : &o, &why);
+        return why.len ? dwnone({}, why) : dwresult(v, a, at);
+    } else if (!(none || back || name=="size" || name=="length" || name=="front")) {
         return dwbad(a, {}, name, "() can't be called");
+    } else if (n < 0) {
+        return dwaway(w.why) ? dwnone({}, w.why) : dwbad(a, {}, name, "() can't be called");
     } else if (more.len && !(n && (none || name=="front"))) {
         return dwnone({}, more);
     } else if (back || name=="front") {
         b32   is = 0;
-        DwObj r  = n ? viewitem(v, a, &o, back ? n-1 : 0, 0, &is) : dwnone({}, "it is empty");
+        DwObj r  = n ? viewitem(v, a, &o, back ? n-1 : 0, 0, &is) : dwnone({}, dwempty);
         return is || !n ? r : dwelement(v, &o, back ? n-1 : 0);
     }
     return dwnumber(v, a, none ? OWN_BOOL : OWN_UPTR, none ? !n : (u64)n);
@@ -1087,6 +1166,10 @@ static void viewsay(DwView *v, Arena a, Buf *b, DwObj *o, ViewShown *w, i32 deep
         DwType is = x.why.len && !x.type.tag ? dwtyped(v, &t, &q) : DwType{};
         if (is.ok) {
             dwtypename(v, b, is.type);
+        } else if (x.why.len) {
+            putbyte(b, '<');
+            print(b, x.why);
+            putbyte(b, '>');
         } else {
             dwvalue(v, t, b, &x, deep);
         }
@@ -1201,6 +1284,27 @@ static b32 viewvalue(DwView *v, Arena a, Buf *b, DwObj *o, i32 deep)
     return 1;
 }
 
+// The nth of a template's arguments as its name has it, null if it has none.
+static Str viewargtext(Str name, i32 nth)
+{
+    iz  beg = find(name, "<") + 1;
+    i32 in  = beg > 0;  // how deep in brackets
+    for (iz i = beg; i<name.len && in; i++) {
+        u8  c     = name[i];
+        b32 arrow = c=='>' && name[i-1]=='-';
+        if (c=='"' || c=='\'') {
+            for (i++; i<name.len && name[i]!=c; i += 1 + (name[i]=='\\')) {}
+        } else if (in==1 && (c==',' || (c=='>' && !arrow))) {
+            if (!nth--) {
+                return trim(takehead(cuthead(name, beg), i-beg));
+            }
+            beg = i + 1;
+        }
+        in += cpin("<([{", c) ? 1 : cpin(">)]}", c) && !arrow ? -1 : 0;
+    }
+    return {};
+}
+
 // A template's name with only the arguments that aren't what they would be
 // anyway, or what a rule calls it.
 static b32 viewtypename(DwView *v, Buf *b, DwDie t, i32 deep)
@@ -1235,10 +1339,11 @@ static b32 viewtypename(DwView *v, Buf *b, DwDie t, i32 deep)
     in[0] = dwkids(v->d, &t);
     i32    level = 0;
     b32    any   = 0;
+    i32    nth   = -1;
     while (level>=0 && b->len<=DW_VALUE) {
-        static u64 const want[] = {DW_AT_type, DW_AT_dflt, DW_AT_value, DW_AT_name};
+        static u64 const want[] = {DW_AT_type, DW_AT_dflt, DW_AT_value};
         DwDie e     = dwkid(v->d, &in[level]);
-        DwVal at[4] = {};
+        DwVal at[3] = {};
         if (e.tag==DW_TAG_argpack && !level) {
             in[++level] = dwkids(v->d, &e);
             continue;
@@ -1246,7 +1351,8 @@ static b32 viewtypename(DwView *v, Buf *b, DwDie t, i32 deep)
             level -= !e.tag || any ? 1 : 0;
             continue;
         }
-        dwattrs(v->d, &e, want, at, 4);
+        nth++;
+        dwattrs(v->d, &e, want, at, 3);
         if (at[1].form) {
             continue;
         }
@@ -1258,10 +1364,15 @@ static b32 viewtypename(DwView *v, Buf *b, DwDie t, i32 deep)
             print(b, utf8head(dwtext(&v->d->in, e.u->strbase, is), DW_VALUE));
         } else if (e.tag == DW_TAG_typearg) {
             dwtypename(v, b, of, 0, deep+1);
+        } else if (!at[2].form || dwbare(v->d, of).tag==DW_TAG_memberptr || !fits(&v->tmp, 80<<10)) {
+            Str said = viewargtext(name, nth);  // of an object, or an address, &x
+            print(b, said.len ? utf8head(said, DW_VALUE) : Str("..."));
         } else {
-            Arena a = v->tmp;
-            DwObj x = dwmade(&a, of, at[2].u);
+            Arena was = v->tmp;
+            Arena a   = carve(&v->tmp, (v->tmp.end - v->tmp.beg)/2);
+            DwObj x   = dwargvalue(v, &a, e);
             dwvalue(v, a, b, &x, 2);
+            v->tmp = was;
         }
     }
     print(b, b->len>DW_VALUE ? Str("...>") : Str(">"));
@@ -1322,8 +1433,9 @@ static void viewformat(DwView *v, Arena *a, DwPath *p, DwObj *o)
         } else {
             DwObj r = {dwarrayof(v->d, to, n)};
             r.mem = 1;
-            r.at  = at.u;
-            r.why = !r.type.tag ? Str("it is too much") : !at.u && n ? dwnull : Str{};
+            r.at  = (u64)at.u;
+            r.why = !to.tag     ? Str("the size of what it points to isn't known") :
+                    !r.type.tag ? Str("it is too much") : !at.u && n ? dwnull : Str{};
             *o = r;
         }
     }

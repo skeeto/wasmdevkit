@@ -21,6 +21,9 @@
 //
 // This is free and unencumbered software released into the public domain.
 
+typedef __int128          i128;
+typedef unsigned __int128 u128;
+
 enum : i64 {
     DW_WORK = (i64)1 << 25,  // attributes read for the index, at most,
     DW_LOOK = (i64)1 << 20,  // and for a listing
@@ -39,7 +42,6 @@ enum : iz {
     DW_VARS   = 1000,         // variables in scope
     DW_PIECES = 4096,         // bytes of a variable put together from pieces
     DW_ENUMS  = 256,          // enumerators kept that were found (a power of two)
-    DW_NOWHERE = -2,          // no scope, not even the outermost, which is -1
 };
 
 enum : u32 {
@@ -139,6 +141,10 @@ struct DwNest {
     b32 some;         // other classes of its whole name have another size
     b32 clear;        // an inline namespace, or an enum that is no enum class: what
                       // is in it is in the one around it too
+    b32 more;         // a class with names that are no member's: static ones, enumerators
+    i32 wide;         // of an enum's greatest: 1 if it is more than an int's, 2 than an
+                      // unsigned's, 3 than one of 8 bytes that has a sign can be
+    i32 func;         // the function that it is in, by its entry, or 0
     i32 field;        // its first in DwInfo.fields,
     i32 fields;       // and how many: members and bases, but for static ones
     u64 full;         // the hash of its whole name; one's own, if it has none
@@ -149,10 +155,12 @@ struct DwField {
     i32 off;          // its entry
 };
 
-// A type's name that is no class's, or an enumerator's.
+// A type's name, or an enumerator's. A template's is there twice, the second
+// time by dwbasehash.
 struct DwName {
     u32 name;         // its hash
     i32 off;          // its entry
+    i32 func;         // the function that it is in, by its entry, or 0
 };
 
 // Types that the debug info needn't have, in a unit after the module's: what
@@ -160,7 +168,10 @@ struct DwName {
 // made as they are needed.
 enum : i32 {
     OWN_LONG, OWN_ULONG, OWN_BOOL, OWN_DOUBLE, OWN_CHAR, OWN_UCHAR, OWN_SHORT, OWN_USHORT,
-    OWN_INT, OWN_UINT, OWN_FLOAT, OWN_IPTR, OWN_UPTR, OWN_QUAD, OWN_VOIDPTR, OWN_COUNT,
+    OWN_INT, OWN_UINT, OWN_FLOAT, OWN_IPTR, OWN_UPTR, OWN_QUAD, OWN_WIDE, OWN_UWIDE,
+    OWN_TRUTH,  // C's int, for what C++ has a bool for
+    OWN_CONST,  // void const
+    OWN_VOIDPTR, OWN_COUNT, OWN_PLAIN,  // void, and the program's char: no entries of these
     OWN_ROOM = 1<<16,  // bytes for those made,
     OWN_UNIT = OWN_ROOM + 1024,  // and for their unit, the last of the module's
 };
@@ -567,6 +578,12 @@ static u32 dwhash(Str s)
     return s.len ? (u32)h | 1 : 0;
 }
 
+static u32 dwbasehash(Str s)  // of a name up to its <, and never dwhash's of one
+{
+    iz n = find(s, "<");
+    return n>0 ? ~dwhash(takehead(s, n)) : 0;
+}
+
 static u64 dwfullname(Slice<DwNest> all, i32 up, u64 name)  // of one in another
 {
     u64 h = ((up<0 ? 0 : all[up].full) ^ name) * 1111111111111111111u;
@@ -688,6 +705,7 @@ static void dwreadcalls(DwBuild *x, Arena *a, iz unit)
     i32     deep[DW_DEEP] = {};
     i32     nest[DW_DEEP] = {};  // the one that each entry at hand is in, and one
     i32     mine[DW_DEEP] = {};  // and that which its parent is, likewise
+    i32     func[DW_DEEP] = {};  // the function that each is in, by its entry
     iz      depth       = 0;
     for (iz off = u->die; !x->x.err.len;) {
         DwDie e = dwdie(d, u, off);
@@ -710,15 +728,27 @@ static void dwreadcalls(DwBuild *x, Arena *a, iz unit)
         b32 var  = e.tag==DW_TAG_variable && !call;
         b32 type = dwisstruct(e.tag);
         b32 scope  = type || e.tag==DW_TAG_namespace || e.tag==DW_TAG_enum;
-        b32 named  = e.tag==DW_TAG_typedef || e.tag==DW_TAG_base || e.tag==DW_TAG_enum ||
-                     e.tag==DW_TAG_enumerator;
+        b32 item   = e.tag == DW_TAG_enumerator;
+        b32 named  = item || e.tag==DW_TAG_typedef || e.tag==DW_TAG_base || e.tag==DW_TAG_enum;
         b32 field  = mine[at] && (e.tag==DW_TAG_member || e.tag==DW_TAG_inherit ||
                                   e.tag==DW_TAG_variants);
         i32 self = 0;
         DwVal v[countof(wantcall)] = {};
         i32   want = code ? (i32)countof(wantcall) : var || scope ? (i32)countof(wantvar) : named;
         static u64 const wantfield[] = {DW_AT_external, DW_AT_declared};
-        off = dwattrs(d, &e, field ? wantfield : code ? wantcall : wantvar, v, field ? 2 : want);
+        static u64 const wantitem[]  = {DW_AT_name, DW_AT_value};
+        off = dwattrs(d, &e, field ? wantfield : item ? wantitem : code ? wantcall : wantvar, v,
+                      field || item ? 2 : want);
+        if (mine[at]) {
+            b32 none = field ? v[0].u || v[1].u : var ? v[2].u!=0 :
+                       e.tag==DW_TAG_enum && !dwattr(d, &e, DW_AT_enumclass).u;
+            b32 neg  = v[1].form==DW_FORM_sdata && (i64)v[1].u<0;
+            u64 u    = item && !neg ? v[1].u : 0;
+            i32 wide = u>>63 ? 3 : u>>32 ? 2 : u>>31 ? 1 : 0;
+            DwNest *in = &d->nests[mine[at]-1];
+            in->more |= none;
+            in->wide  = wide>in->wide ? wide : in->wide;
+        }
         if (code) {
             DwCall k = {};
             k.off  = (i32)e.off;
@@ -764,7 +794,7 @@ static void dwreadcalls(DwBuild *x, Arena *a, iz unit)
             d->fields = v[0].u || v[1].u ? d->fields : linepush(&x->x, a, d->fields, k);
         } else if (named) {
             Str    is = dwtext(&d->in, u->strbase, v[0]);
-            DwName n  = {dwhash(is), (i32)e.off};
+            DwName n  = {dwhash(is), (i32)e.off, func[at]};
             d->names = is.len ? linepush(&x->x, a, d->names, n) : d->names;
         }
         if (scope) {
@@ -774,12 +804,15 @@ static void dwreadcalls(DwBuild *x, Arena *a, iz unit)
             k.end  = (i32)off;
             k.up   = nest[at] - 1;
             k.size = type && size>=0 && size<=0x7fffffff ? (i32)size : -1;
-            k.name = dwhash(dwname(d, e));
+            Str is = dwname(d, e);
+            k.name = dwhash(is);
+            k.func = func[at];
             k.full = dwfullname(d->nests, k.up, k.name ? k.name : (u64)e.off<<32);
             k.size = k.name ? k.size : -1;
             k.clear = e.tag==DW_TAG_enum ? !dwattr(d, &e, DW_AT_enumclass).u : v[5].u!=0;
-            if (k.size >= 0) {
-                d->names = linepush(&x->x, a, d->names, DwName{k.name, (i32)e.off});
+            for (i32 i = 0; i<2 && k.size>=0; i++) {
+                DwName n = {i ? dwbasehash(is) : k.name, (i32)e.off, k.func};
+                d->names = n.name ? linepush(&x->x, a, d->names, n) : d->names;
             }
             if (e.kids || k.size>=0) {
                 x->ntypes += k.size >= 0;
@@ -794,6 +827,7 @@ static void dwreadcalls(DwBuild *x, Arena *a, iz unit)
                 deep[depth] = many;
                 nest[depth] = self ? self : nest[at];
                 mine[depth] = self;
+                func[depth] = e.tag==DW_TAG_function ? (i32)e.off : func[at];
             }
         } else if (!depth) {
             break;
@@ -894,6 +928,8 @@ static LineInput dwownunit(Arena *perm, LineInput in)
         {"int", DW_ATE_signed, 4},       {"unsigned int", DW_ATE_unsigned, 4},
         {"float", DW_ATE_float, 4},      {"long", DW_ATE_signed, 0},
         {"unsigned long", DW_ATE_unsigned, 0}, {"long double", DW_ATE_float, 16},
+        {"__int128", DW_ATE_signed, 16}, {"unsigned __int128", DW_ATE_unsigned, 16},
+        {"int", DW_ATE_boolean, 4},
     };
     static u8 const abbrev[] = {
         1, DW_TAG_unit, 1, 0, 0,
@@ -903,6 +939,9 @@ static LineInput dwownunit(Arena *perm, LineInput in)
         4, DW_TAG_pointer, 0, 0, 0,
         5, DW_TAG_array, 1, DW_AT_type, DW_FORM_refaddr, 0, 0,
         6, DW_TAG_subrange, 0, DW_AT_count, DW_FORM_data8, 0, 0,
+        7, DW_TAG_const, 0, 0, 0,
+        8, DW_TAG_const, 0, DW_AT_type, DW_FORM_refaddr, 0, 0,
+        9, DW_TAG_volatile, 0, DW_AT_type, DW_FORM_refaddr, 0, 0,
         0,
     };
     DwCur h   = {in.info, 4};
@@ -925,6 +964,7 @@ static LineInput dwownunit(Arena *perm, LineInput in)
         putbyte(&b, all[i].enc);
         putbyte(&b, all[i].size ? all[i].size : asz);
     }
+    putbyte(&b, 7);
     putbyte(&b, 4);
     __builtin_memset(b.data+b.len, 0, (uz)(beg + 4 + len - b.len));
     in.info = {b.data, beg + 4 + len};
@@ -1050,22 +1090,38 @@ static DwDie dwentry(DwInfo *d, i32 off)  // by its offset alone
     return dwref(d, 0, at);
 }
 
-// A class's members and bases.
-static Slice<DwField> dwfields(DwInfo *d, DwDie t)
+// The innermost of the scopes that an entry is in, or -1.
+static i32 dwnestof(DwInfo *d, i32 off)
 {
     iz lo = 0;
     for (iz hi = d->nests.len; lo < hi;) {
         iz mid = lo + (hi - lo)/2;
-        if (d->nests[mid].off < t.off) {
+        if (d->nests[mid].off < off) {
             lo = mid + 1;
         } else {
             hi = mid;
         }
     }
+    i32 r = (i32)lo - 1;
+    for (; r>=0 && d->nests[r].end<=off; r = d->nests[r].up) {}
+    return r;
+}
+
+// The scope that an entry itself is, if it is in DwInfo.nests, or -1.
+static i32 dwnestat(DwInfo *d, iz off)
+{
+    i32 r = dwnestof(d, (i32)off+1);
+    return r>=0 && d->nests[r].off==off ? r : -1;
+}
+
+// A class's members and bases.
+static Slice<DwField> dwfields(DwInfo *d, DwDie t)
+{
+    i32            k = t.tag ? dwnestat(d, t.off) : -1;
     Slice<DwField> r = {};
-    if (t.tag && lo<d->nests.len && d->nests[lo].off==t.off) {
-        r.data = d->fields.data + d->nests[lo].field;
-        r.len  = r.cap = d->nests[lo].fields;
+    if (k >= 0) {
+        r.data = d->fields.data + d->nests[k].field;
+        r.len  = r.cap = d->nests[k].fields;
     }
     return r;
 }
@@ -1075,7 +1131,7 @@ static DwDie dwmake(DwInfo *d, Str s)
 {
     Str all = takehead(d->in.info, d->next);
     for (iz at = d->made; at < d->next;) {
-        iz len = all[at]==3 ? 5 : 15;
+        iz len = all[at]==5 ? 15 : 5;
         if (len==s.len && takehead(cuthead(all, at), len)==s) {
             return dwentry(d, (i32)at);
         }
@@ -1095,6 +1151,14 @@ static DwDie dwpointerto(DwInfo *d, DwDie t)  // to void for none
     u32 off = (u32)t.off;
     u8  s[] = {3, (u8)off, (u8)(off>>8), (u8)(off>>16), (u8)(off>>24)};
     return t.tag ? dwmake(d, {s, countof(s)}) : dwentry(d, d->own[OWN_VOIDPTR]);
+}
+
+static DwDie dwconstof(DwInfo *d, DwDie t, b32 more = 0)  // or volatile, with more
+{
+    u32 off = (u32)t.off;
+    u8  s[] = {(u8)(more ? 9 : 8), (u8)off, (u8)(off>>8), (u8)(off>>16), (u8)(off>>24)};
+    b32 is  = t.tag==(more ? DW_TAG_volatile : DW_TAG_const) || (more && !t.tag);
+    return is ? t : t.tag ? dwmake(d, {s, countof(s)}) : dwentry(d, d->own[OWN_CONST]);
 }
 
 static DwDie dwarrayof(DwInfo *d, DwDie t, i64 n)
@@ -1182,6 +1246,13 @@ struct DwEnum {  // an enumerator that was found
     u64 value;
 };
 
+// A scope: a function's body, by its entry, or a class, an enum or a
+// namespace, in DwInfo.nests. The file's is neither: 0 and -1.
+struct DwScope {
+    i32 func;
+    i32 nest;
+};
+
 typedef iz DwPlacer(void *ctx, u64 i);  // where in the file a table's function is, or -1
 
 struct ViewRules;  // dwviews.cpp
@@ -1205,15 +1276,18 @@ struct DwView {
     b32       early;  // before the end of its function's prologue
     iz        most;   // bytes of a value's text, 0 for DW_VALUE
 
+    i32       line;   // which that is, 0 if it isn't known
+
     // By dwview
-    Arena        tmp;    // for what is done with at once
-    Slice<DwVar> vars;   // in scope, the outermost first
-    DwUnit      *unit;
-    iz           from;   // the entry that has its function's own types,
-    iz           to;     // and where that ends
-    Str          frame;  // its function's DW_AT_frame_base
-    i32          nest;   // what its function is in, in DwInfo.nests, or -1
-    b32          part;   // there may be more in scope than was looked through
+    Arena          tmp;    // for what is done with at once
+    Slice<DwVar>   vars;   // in scope, the outermost first
+    DwUnit        *unit;
+    Str            frame;  // its function's DW_AT_frame_base
+    Slice<DwScope> scopes; // whose names it sees, from its function's body out
+    b32            c;      // it's in C
+    b32            args;   // its function is a template's
+    b32            apart;  // its function has blocks that it isn't in
+    b32            part;   // there may be more in scope than was looked through
     Str          unfit;  // why its function's locals can't be trusted, if so
     b32          count;  // an array's is being read from a variable
     DwEnum      *enums;  // DW_ENUMS
@@ -1275,21 +1349,73 @@ static b32 dwnamesonly(u32 tag)  // it only names or qualifies another
     return 0;
 }
 
-// The innermost of the scopes that an entry is in, or -1.
-static i32 dwnestof(DwInfo *d, i32 off)
+static DwDie dworigin(DwInfo *d, DwDie e);
+
+// The inner one of a function, or none (0), and a nest, or none (-1), that
+// something is in.
+static DwScope dwinner(DwInfo *d, i32 func, i32 nest)
 {
-    iz lo = 0;
-    for (iz hi = d->nests.len; lo < hi;) {
-        iz mid = lo + (hi - lo)/2;
-        if (d->nests[mid].off < off) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
+    b32 body = func && (nest<0 || d->nests[nest].func!=func);
+    return {body ? func : 0, body ? -1 : nest};
+}
+
+static b32 dwisfile(DwScope s)
+{
+    return !s.func && s.nest<0;
+}
+
+static DwScope dwaround(DwInfo *d, DwScope s)  // the one that it is in
+{
+    if (s.func) {
+        return {0, dwnestof(d, (i32)dworigin(d, dwentry(d, s.func)).off)};
     }
-    i32 r = (i32)lo - 1;
-    for (; r>=0 && d->nests[r].end<=off; r = d->nests[r].up) {}
-    return r;
+    return s.nest<0 ? s : dwinner(d, d->nests[s.nest].func, d->nests[s.nest].up);
+}
+
+static b32 dwclear(DwInfo *d, DwScope s)  // what is in it is seen as if it were outside
+{
+    return s.nest>=0 && (!d->nests[s.nest].name || d->nests[s.nest].clear);
+}
+
+static DwDie dwscopedie(DwInfo *d, DwScope s)
+{
+    return dwisfile(s) ? DwDie{} : dwentry(d, s.func ? s.func : d->nests[s.nest].off);
+}
+
+static iz dwscopelen(Str whole)  // up to the name itself: of a::b<c::d>::e, 11
+{
+    iz  cut = whole.len;
+    i32 in  = 0;  // <> that it is in
+    for (; cut && (in || whole[cut-1]!=':'); cut--) {
+        in += whole[cut-1]=='>' ? 1 : whole[cut-1]=='<' ? -1 : 0;
+    }
+    return cut;
+}
+
+// Whether what precedes a name (a::b::) is what a scope that has it is, or
+// ends so, and then the scope that a is in; from the outermost on if that
+// begins with ::. What is in a function has its name before it.
+static b32 dwisin(DwInfo *d, DwScope *s, Str in)
+{
+    b32 whole = startswith(in, "::");
+    in = cuthead(in, 2*whole);
+    while (in.len) {
+        if (!endswith(in, "::")) {
+            return 0;  // a ':' alone
+        }
+        in = cuttail(in, 2);
+        iz  beg = dwscopelen(in);
+        u32 is  = dwhash(cuthead(in, beg));
+        for (; dwclear(d, *s) && d->nests[s->nest].name!=is; *s = dwaround(d, *s)) {}
+        u32 name = s->func ? dwhash(dwname(d, dwscopedie(d, *s))) : s->nest<0 ? 0 : d->nests[s->nest].name;
+        if (!is || name!=is) {
+            return 0;
+        }
+        *s = dwaround(d, *s);
+        in = takehead(in, beg);
+    }
+    for (; dwclear(d, *s); *s = dwaround(d, *s)) {}
+    return !whole || dwisfile(*s);
 }
 
 static b32 dwdeclared(DwInfo *d, DwDie *t)  // a class, defined elsewhere
@@ -1422,22 +1548,29 @@ static i64 dwbytesof(DwView *v, DwDie type, i32 dim = 0, i32 deep = 0)
 // its dimensions.
 static b32  viewtypename(DwView *v, Buf *b, DwDie t, i32 deep);
 static iz dwtypename(DwView *v, Buf *b, DwDie t, i32 dim = 0, i32 deep = 0);
-static i32  dwisin(DwInfo *d, i32 nest, Str in);
 
 static void dwparamnames(DwView *v, Buf *b, DwDie func, i32 deep)  // a function's
 {
     putbyte(b, '(');
-    DwKids k   = dwkids(v->d, &func);
-    Str    sep = {};
-    for (DwDie e; b->len<=DW_VALUE && (e = dwkid(v->d, &k)).tag; sep = ", ") {
+    DwKids k     = dwkids(v->d, &func);
+    Str    sep   = {};
+    b32    fixed = 0;  // it's a const method's
+    for (DwDie e; b->len<=DW_VALUE && (e = dwkid(v->d, &k)).tag;) {
+        DwDie of = dwfollow(v->d, &e, DW_AT_type);
+        if (e.tag==DW_TAG_param && dwattr(v->d, &e, DW_AT_artificial).u) {  // this
+            of    = dwbare(v->d, of);
+            fixed = dwfollow(v->d, &of, DW_AT_type).tag == DW_TAG_const;
+            continue;
+        }
         print(b, sep);
+        sep = ", ";
         if (e.tag == DW_TAG_param) {
-            dwtypename(v, b, dwfollow(v->d, &e, DW_AT_type), 0, deep+1);
+            dwtypename(v, b, of, 0, deep+1);
         } else {
             print(b, "...");
         }
     }
-    putbyte(b, ')');
+    print(b, fixed ? Str(") const") : Str(")"));
 }
 
 // What a class of C++'s library has a name of its own for, as value_type:
@@ -1446,8 +1579,10 @@ static DwDie dwaliased(DwInfo *d, DwDie t)
 {
     DwDie r = t;
     for (i32 i = 0; i<DW_DEEP && r.tag==DW_TAG_typedef; i++) {
-        i32 nest = dwnestof(d, (i32)r.off);
-        if (nest<0 || d->nests[nest].size<0 || dwisin(d, d->nests[nest].up, "std::")==DW_NOWHERE) {
+        DwScope s = {0, dwnestof(d, (i32)r.off)};
+        b32     is = s.nest>=0 && d->nests[s.nest].size>=0;
+        s = dwaround(d, s);
+        if (!is || !dwisin(d, &s, "std::")) {
             break;
         }
         r = dwfollow(d, &r, DW_AT_type);
@@ -2015,26 +2150,31 @@ static Str dwunread(DwView *v, DwObj *o)
     return why;
 }
 
+// A bit-field's bits, of 128 at most.
+static u128 dwfield(DwView *v, DwObj *o, Str *why)
+{
+    Str  s = dwload(v, o, (o->bit + o->bits + 7)/8, why);
+    u128 r = 0;
+    for (i32 i = 0; i<o->bits && s.len; i++) {
+        i32 k = o->bit + i;
+        r |= (u128)(s[k/8]>>(k%8) & 1) << i;
+    }
+    return r;
+}
+
 // A number's bits, or a pointer's, an enumerator's: at most 8 bytes,
 // zero-extended. A bit field's are its own alone.
 static u64 dwbits(DwView *v, DwObj *o, Str *why)
 {
-    i64 n = o->bits ? (o->bit + o->bits + 7)/8 : dwbytesof(v, o->type, o->dim);
-    if (n > (o->bits ? 9 : 8)) {
+    i64 n = o->bits ? 0 : dwbytesof(v, o->type, o->dim);
+    if (n>8 || o->bits>64) {
         *why = "it isn't a number";
         return 0;
+    } else if (o->bits) {
+        return (u64)dwfield(v, o, why);
     }
-    Str   s = dwload(v, o, n, why);
-    DwCur c = {s};
-    if (!o->bits) {
-        return dwint(&c, (i32)s.len);
-    }
-    u64 r = 0;
-    for (i32 i = 0; i<o->bits && s.len; i++) {
-        i32 k = o->bit + i;
-        r |= (u64)(s[k/8]>>(k%8) & 1) << i;
-    }
-    return r;
+    DwCur c = {dwload(v, o, n, why)};
+    return dwint(&c, (i32)c.b.len);
 }
 
 static b32 dwissigned(DwView *v, DwDie type)
@@ -2136,6 +2276,8 @@ struct DwPart {
     i32   base;     // how many bases away it is, 0 for the class's own
     b32   variant;  // the one that an enum of Rust's is
     b32   part;     // a base class as a whole, as it has a view
+    i32   of;       // the class that has it, by its entry
+    u64   shared;   // where the virtual base is that it's in, or 0
 };
 
 // A member, at its place in what has it.
@@ -2162,7 +2304,7 @@ static DwObj dwmember(DwView *v, DwObj *o, DwDie *e)
     i64 bits = dwnum(at[2], 0);
     if (bits <= 0) {
         return dwwithin(o, off, type);
-    } else if (bits > 64) {
+    } else if (bits > 128) {
         return dwnone(type, o->why.len ? o->why : dwwide);
     }
     i64 bit = dwnum(at[3], 0);
@@ -2189,7 +2331,7 @@ static Str dwbasename(DwInfo *d, DwDie t)
 // in a member without a name, or in a base, as if it were its own, and of
 // Rust's enums the variant that it is.
 static Slice<DwPart> dwparts(DwView *v, Arena *a, DwObj *o, Slice<DwPart> r, iz most,
-                             i32 deep = 0, i32 base = 0);
+                             i32 deep = 0, i32 base = 0, u64 shared = 0);
 
 static b32 dwroom(Arena *a, Slice<DwPart> r, iz most)  // for another
 {
@@ -2197,7 +2339,7 @@ static b32 dwroom(Arena *a, Slice<DwPart> r, iz most)  // for another
 }
 
 static Slice<DwPart> dwparts(DwView *v, Arena *a, DwObj *o, Slice<DwPart> r, iz most, i32 deep,
-                             i32 base)
+                             i32 base, u64 shared)
 {
     DwInfo        *d = v->d;
     DwDie          t = dwbare(d, o->type);
@@ -2211,10 +2353,18 @@ static Slice<DwPart> dwparts(DwView *v, Arena *a, DwObj *o, Slice<DwPart> r, iz 
                      dwbasename(d, dwbare(d, p.o.type)) : Str{};
             p.part = e.tag==DW_TAG_inherit;
             p.base = base + p.part;
-            if (p.name.len) {
+            p.of   = (i32)t.off;
+            b32 again = 0;
+            p.shared = p.part && p.o.mem && dwattr(d, &e, DW_AT_virtual).u ? p.o.at : shared;
+            for (iz k = 0; k<r.len && p.shared!=shared && !again; k++) {
+                again = r[k].shared == p.shared;
+            }
+            if (again) {
+                // it's the same as another base's
+            } else if (p.name.len) {
                 r = push(a, r, p);
             } else if (dwisstruct(dwbare(d, p.o.type).tag)) {
-                r = dwparts(v, a, &p.o, r, most, deep+1, base+(e.tag==DW_TAG_inherit));
+                r = dwparts(v, a, &p.o, r, most, deep+1, p.base, p.shared);
             }
         } else if (e.tag == DW_TAG_variants) {
             DwDie by   = dwfollow(d, &e, DW_AT_discr);
@@ -2616,11 +2766,14 @@ static void dwformatted(DwView *v, Buf *b, DwObj *o, u64 u, b32 sign)
 static void dwbasevalue(DwView *v, Buf *b, DwObj *o, DwDie t)
 {
     u64 as   = (u64)dwnum(dwattr(v->d, &t, DW_AT_encoding), 0);
-    i64 size = o->bits ? 8 : dwbytesof(v, o->type);
+    i64 size = o->bits>64 ? 16 : o->bits ? 8 : dwbytesof(v, o->type);
     Str why  = {};
     b32 pair = as==DW_ATE_csigned || as==DW_ATE_cunsigned;
     if (pair || (size>8 && as!=DW_ATE_float && as!=DW_ATE_complex)) {
-        Str s    = dwload(v, o, size, &why);
+        u128 all = o->bits ? dwfield(v, o, &why) : 0;
+        i32  up  = o->bits ? 128 - o->bits : 0;
+        all = as==DW_ATE_signed ? (u128)((i128)(all<<up)>>up) : all;
+        Str s    = !o->bits ? dwload(v, o, size, &why) : Str{(u8 *)&all, why.len ? 0 : 16};
         iz  each = pair ? s.len/2 : s.len;
         b32 sign = as==DW_ATE_signed || as==DW_ATE_csigned;
         if (why.len || each>DW_STRING/2) {
@@ -2813,10 +2966,20 @@ static void dwvalue(DwView *v, Arena a, Buf *b, DwObj *of, i32 deep)
     v->radix = radix;
 }
 
+// What a reference is to, as what that really is (dwdynamic), and anything
+// else as it is.
+static DwObj dwreally(DwView *v, DwObj *o)
+{
+    DwObj r   = dwreferred(v, *o);
+    u32   tag = dwbare(v->d, o->type).tag;
+    b32   ref = (tag==DW_TAG_reference || tag==DW_TAG_rvalue) && !r.why.len;
+    return ref && dwisstruct(dwbare(v->d, r.type).tag) ? dwdynamic(v, r) : r;
+}
+
 static void dwplain(DwView *v, Arena a, Buf *b, DwObj *of, i32 deep)
 {
     DwInfo *d  = v->d;
-    DwObj   at = dwreferred(v, *of);
+    DwObj   at = dwreally(v, of);
     DwObj  *o  = &at;
     DwDie   t  = dwbare(d, o->type);
     if (o->why.len) {
@@ -2825,7 +2988,13 @@ static void dwplain(DwView *v, Arena a, Buf *b, DwObj *of, i32 deep)
     } else if (deep>(v->most ? 8 : 3) || b->len>dwlong(v, DW_VALUE) || !fits(&a, 8<<10)) {
         print(b, "...");
         return;
-    } else if (viewvalue(v, a, b, o, deep)) {
+    }
+    DwDie said = dwreferred(v, *of).type;
+    if (said.off != o->type.off) {
+        dwtypename(v, b, o->type);
+        putbyte(b, ' ');
+    }
+    if (viewvalue(v, a, b, o, deep)) {
         return;
     }
     if (dwismethod(d, &t)) {
@@ -3031,32 +3200,50 @@ static DwVar dwvar(DwInfo *d, DwDie e)
     return r;
 }
 
+static b32 dwistmplarg(u32 tag)
+{
+    return tag==DW_TAG_typearg || tag==DW_TAG_valuearg || tag==DW_TAG_argpack;
+}
+
+static DwDie dworigin(DwInfo *d, DwDie e);
+
+// The line that declares a variable, less than 0 if that is yet to come.
+static i64 dwdeclline(DwView *v, DwDie e)
+{
+    DwDie is = dworigin(v->d, e);
+    i64   r  = dwnum(dwattr(v->d, &is, DW_AT_declline), 0);
+    return v->line && r>v->line ? -r : r;
+}
+
 // Add what a call, or a block of its, declares, and then what the blocks
 // in it do that the place is in. A call inlined, or a function that was
 // inlined elsewhere, is a copy: what it lacks of the original was
 // optimized away.
 static void dwscope(DwView *v, Arena *a, DwDie of, i32 deep)
 {
-    DwInfo      *d = v->d;
-    Arena        t = v->tmp;  // the blocks', once these are in vars
+    DwInfo      *d   = v->d;
+    iz           had = v->vars.len;
+    Arena        t   = v->tmp;  // the blocks', once these are in vars
     Slice<DwVar> mine = {};
     DwDie        blocks[4];
     i32          n = 0;
     DwKids       k = dwkids(d, &of);
     for (DwDie e; v->vars.len+mine.len<DW_VARS && (e = dwkid(d, &k)).tag;) {
-        DwVar x = dwvar(d, e);
+        DwVar x  = dwvar(d, e);
+        b32   in = e.tag==DW_TAG_block && n<countof(blocks) && dwcovers(d, &e, v->pc);
         if (x.name.len) {
             mine = push(&t, mine, x);
-        } else if (e.tag==DW_TAG_block && n<countof(blocks) && dwcovers(d, &e, v->pc)) {
+        } else if (in) {
             blocks[n++] = e;
         }
+        v->apart |= e.tag==DW_TAG_block && !in;
+        v->args  |= dwistmplarg(e.tag);
     }
     DwDie from = dwfollow(d, &of, DW_AT_origin);
-    v->from = deep || from.tag ? v->from : of.off;
-    v->to   = deep || from.tag ? v->to   : k.at;
     k = dwkids(d, &from);
     for (DwDie e; v->vars.len<DW_VARS && (e = dwkid(d, &k)).tag;) {
         DwVar x = dwvar(d, e);
+        v->args |= dwistmplarg(e.tag);
         for (iz i = 0; i<mine.len && x.name.len; i++) {
             if (mine[i].from == e.off) {
                 x = mine[i];
@@ -3066,10 +3253,22 @@ static void dwscope(DwView *v, Arena *a, DwDie of, i32 deep)
         }
         v->vars = x.name.len ? push(a, v->vars, x) : v->vars;
     }
-    v->from = deep || !from.tag ? v->from : from.off;
-    v->to   = deep || !from.tag ? v->to   : k.at;
     for (iz i = 0; i<mine.len && v->vars.len<DW_VARS; i++) {
         v->vars = mine[i].name.len ? push(a, v->vars, mine[i]) : v->vars;
+    }
+
+    // Clang has the static variables of all blocks here. Of those of one name
+    // the last is to be what that means.
+    for (iz i = had; i < v->vars.len; i++) {
+        for (iz j = i+1; j < v->vars.len; j++) {
+            DwVar *x = &v->vars[i];
+            DwVar *y = &v->vars[j];
+            if (x->name==y->name && dwdeclline(v, x->e)>dwdeclline(v, y->e)) {
+                DwVar was = *x;
+                *x = *y;
+                *y = was;
+            }
+        }
     }
     for (i32 i = 0; i<n && deep<DW_DEEP; i++) {
         dwscope(v, a, blocks[i], deep+1);
@@ -3211,33 +3410,56 @@ static Str dwmisfits(DwView *v, DwDie func)
     return d->work>0 ? Str{} : dwspent;
 }
 
+// Whether a unit is in C, where enumerators are ints and comparisons too, and
+// an unsigned enum's stay so: C++ has those be an int, if that has all of them.
+static b32 dwisc(DwInfo *d, DwUnit *u)
+{
+    DwDie e = u ? dwdie(d, u, u->die) : DwDie{};
+    i64   k = e.tag ? dwnum(dwattr(d, &e, DW_AT_language), 0) : 0;
+    return k==1 || k==2 || k==0x0c || k==0x1d || k==0x2c || k==0x3e;
+}
+
+// A scope and those around it, but for the file's.
+static Slice<DwScope> dwscopes(DwInfo *d, Arena *a, DwScope s)
+{
+    Slice<DwScope> r = {};
+    for (; !dwisfile(s) && r.len<DW_DEEP; s = dwaround(d, s)) {
+        r = push(a, r, s);
+    }
+    return r;
+}
+
 // Begin to look at a call. The arena is to have 512 KiB. A listing, or a
 // path, may then read as much again (DwInfo.work), unless it is told less.
 static void dwview(DwView *v, Arena *a)
 {
     DwInfo *d   = v->d;
-    Arena   tmp = carve(a, 32<<10);
+    Arena   tmp = carve(a, 256<<10);
     d->work  = DW_LOOK;
-    v->tmp   = carve(a, 256<<10);  // for dwscope
+    v->tmp   = tmp;
     v->enums = alloc<DwEnum>(a, DW_ENUMS);
     v->hits  = viewhits(a);
     d->next  = d->made;
-    v->vars  = {};
-    v->nest  = -1;
-    v->from  = 0;
-    v->to    = 0;
-    v->part  = 0;
-    v->unfit = {};
+    v->vars   = {};
+    v->scopes = {};
+    v->c      = 0;
+    v->args   = 0;
+    v->apart  = 0;
+    v->part   = 0;
+    v->unfit  = {};
     if (v->call < 0) {
         return;
     }
-    v->nest = dwnestof(d, (i32)dworigin(d, dwcalldie(d, v->call)).off);
+    DwDie at   = dwcalldie(d, v->call);
+    DwDie from = dwfollow(d, &at, DW_AT_origin);  // which has the types of its own
+    v->scopes = dwscopes(d, a, {(i32)(from.tag ? from : at).off, -1});
     i32 f = v->call;
     for (; d->calls[f].up >= 0; f = d->calls[f].up) {}
     DwDie func = dwcalldie(d, f);
     v->unit  = func.u;
+    v->c     = dwisc(d, v->unit);
     v->frame = dwattr(d, &func, DW_AT_frame).s;
-    dwscope(v, a, dwcalldie(d, v->call), 0);
+    dwscope(v, a, at, 0);
     v->tmp  = tmp;
     v->part = d->work<0 || v->vars.len>=DW_VARS;
     d->work = DW_LOOK;
@@ -3267,6 +3489,7 @@ struct DwPath {
     DwObj    *of    = {};  // what a rule is for: $0 and on are its type's
     ViewRule *rule  = {};
     i64       index = {};  // $i
+    b32       bad   = {};  // it isn't written right, or has a name of nothing
 };
 
 static u8 dwpeek(DwPath *p)  // past spaces, 0 at its end
@@ -3283,75 +3506,81 @@ static Str dwword(DwPath *p)
     return takehead(cuthead(p->s, beg), p->i-beg);
 }
 
+static DwObj dwwrong(DwPath *p, Str why)
+{
+    p->bad = 1;
+    return dwnone({}, why);
+}
+
 static DwObj dwbad(Arena *a, Str head, Str name, Str tail)
 {
     Str s = concat(a, head, utf8head(name, 80));
     return dwnone({}, concat(a, s, tail));
 }
 
-// How a name that is in a scope is seen from the function: how many scopes
-// that one is in, and one, if the function is in it too, else 0. What is in
-// a scope without a name, or a clear one, is seen as if it were outside.
-static i32 dwseen(DwView *v, i32 nest)
+enum : i32 { DW_NEAR = 16 };  // how much nearer one scope is than the next, and its bases
+
+// How far up a class has one of a whole name (DwNest.full) among its bases:
+// 1 for its own, 2 for one of these, and so on, or 0 if it hasn't.
+static i32 dwinherits(DwInfo *d, DwDie t, u64 full, i32 deep = 1)
+{
+    i32            r = 0;
+    Slice<DwField> f = dwfields(d, t);
+    for (iz i = 0; i<f.len && deep<DW_NEAR-1 && r!=deep && d->work-->0; i++) {
+        DwDie e = dwdie(d, t.u, f[i].off);
+        DwDie b = e.tag==DW_TAG_inherit ? dwbare(d, dwfollow(d, &e, DW_AT_type)) : DwDie{};
+        i32   n = b.tag ? dwnestat(d, b.off) : -1;
+        i32   k = n>=0 && d->nests[n].full==full ? deep : b.tag ? dwinherits(d, b, full, deep+1) : 0;
+        r = k && (!r || k<r) ? k : r;
+    }
+    return r;
+}
+
+// How the names of a scope that the call is in are seen from it, the more
+// the nearer that is: C++ looks for one from the inside out.
+static i32 dwnear(DwView *v, iz scope)
+{
+    return DW_NEAR*(i32)(v->scopes.len - scope) + 1;
+}
+
+// The same of any scope: 1 for the file's, and 0 for one that it isn't in.
+// The names of a class's bases come after its own, those of the nearest first.
+static i32 dwseen(DwView *v, DwScope s)
 {
     DwInfo *d = v->d;
-    for (;; nest = d->nests[nest].up) {
-        i32 at = v->nest;
-        for (; at>=0 && nest>=0 && d->nests[at].full!=d->nests[nest].full;) {
-            at = d->nests[at].up;
-        }
-        if (nest<0 || at>=0) {
-            i32 r = 1;
-            for (; nest >= 0; nest = d->nests[nest].up) {
-                r++;
+    for (;; s = dwaround(d, s)) {
+        u64 full = s.nest<0 ? 0 : d->nests[s.nest].full;
+        b32 cls  = s.nest>=0 && d->nests[s.nest].size>=0;
+        for (iz i = 0; i < v->scopes.len; i++) {
+            DwScope at = v->scopes[i];
+            b32     is = s.func ? at.func==s.func : full && at.nest>=0 && d->nests[at.nest].full==full;
+            i32     up = !is && cls && at.nest>=0 ? dwinherits(d, dwscopedie(d, at), full) : 0;
+            if (is || up) {
+                return dwnear(v, i) - up;
             }
-            return r;
-        } else if (d->nests[nest].name && !d->nests[nest].clear) {
-            return 0;
+        }
+        if (dwisfile(s) || !dwclear(d, s)) {
+            return dwisfile(s);
         }
     }
 }
 
-// The scope that what precedes a name (a::b::) is in, if a scope is so, or
-// ends so, or DW_NOWHERE; from the outermost on if that begins with ::.
-static i32 dwisin(DwInfo *d, i32 nest, Str in)
-{
-    b32 whole = startswith(in, "::");
-    in = cuthead(in, 2*whole);
-    while (in.len) {
-        if (!endswith(in, "::")) {
-            return DW_NOWHERE;  // a ':' alone
-        }
-        in = cuttail(in, 2);
-        iz beg = in.len;
-        for (; beg && in[beg-1]!=':'; beg--) {}
-        u32 is = dwhash(cuthead(in, beg));
-        for (; nest>=0 && d->nests[nest].name!=is && (!d->nests[nest].name ||
-                d->nests[nest].clear); nest = d->nests[nest].up) {}
-        if (nest<0 || d->nests[nest].name!=is) {
-            return DW_NOWHERE;
-        }
-        nest = d->nests[nest].up;
-        in   = takehead(in, beg);
-    }
-    for (; nest>=0 && (!d->nests[nest].name || d->nests[nest].clear); nest = d->nests[nest].up) {}
-    return whole && nest>=0 ? (i32)DW_NOWHERE : nest;
-}
-
-// A global by its name, as the function would have it: of those in scopes
-// that it is in too, the innermost's, else one that is alone. Those of its
-// own source file come first, and of the others' those that it could be
-// linked with. None if several are as good.
+// What a name is of, as the function would have it: of those in scopes that
+// it is in too, the innermost's, else one that is alone. Those of its own
+// source file come first. None if several are as good.
 struct DwFound {
-    DwDie e;
+    b32   ok;
     b32   many;
+    i32   seen;   // how its scope is (dwseen)
+    DwDie e;      // none if it is void
+    b32   arg;    // it is a template's argument, and a value
 };
 
+// A global so. Of other source files' it is one that could be linked with.
 static DwFound dwglobalof(DwView *v, Str whole)
 {
     DwInfo *d    = v->d;
-    iz      cut  = whole.len;
-    for (; cut && whole[cut-1]!=':'; cut--) {}
+    iz      cut  = dwscopelen(whole);
     Str     in   = takehead(whole, cut);
     u32     name = dwhash(cuthead(whole, cut));
     DwFound r    = {};
@@ -3366,16 +3595,18 @@ static DwFound dwglobalof(DwView *v, Str whole)
         DwUnit *u    = &d->units[g->unit];
         DwDie   e    = dwdie(d, u, g->off);
         DwDie   is   = dworigin(d, e);
-        i32     nest = dwisin(d, dwnestof(d, (i32)is.off), in);
-        b32     own  = u == v->unit;
-        b32     link = dwattr(d, &is, DW_AT_external).u != 0;
-        i32     seen = own || link ? dwseen(v, nest) : 0;
-        i32     k    = 4*seen + 2*own + link;
-        if (nest == DW_NOWHERE) {
+        DwScope s    = {0, dwnestof(d, (i32)is.off)};
+        if (!dwisin(d, &s, in)) {
             continue;
         }
+        b32     own  = u == v->unit;
+        b32     link = dwattr(d, &is, DW_AT_external).u != 0;
+        i32     seen = own || link ? dwseen(v, s) : 0;
+        i32     k    = 4*seen + 2*own + link;
+        r.ok   = 1;
         r.many = k>most ? 0 : r.many | (k==most && !seen);
         r.e    = k>most ? e : r.e;
+        r.seen = k>most ? seen : r.seen;
         most   = k>most ? k : most;
     }
     return r;
@@ -3387,71 +3618,39 @@ static DwObj dwglobal(DwView *v, Arena *a, Str whole)
     if (v->d->work<0 || (!f.e.tag && v->part)) {
         return dwnone({}, dwspent);
     } else if (f.many) {
-        iz cut = whole.len;
-        for (; cut && whole[cut-1]!=':'; cut--) {}
-        return dwbad(a, "there are several: name its scope too, as in a::", cuthead(whole, cut), {});
+        Str name = cuthead(whole, dwscopelen(whole));
+        return dwbad(a, "there are several: name its scope too, as in a::", name, {});
     }
     return f.e.tag ? dwvariable(v, a, f.e) : dwbad(a, "there is no ", whole, " here");
 }
 
-static DwObj dwstatic(DwView *v, Arena *a, DwDie t, Str name, i32 deep = 0);
-
-// A variable by its name, the nth of it from the innermost out: one in
-// scope, one of the object that a method is of, or its class's, or a global.
-static DwObj dwnamed(DwView *v, Arena *a, Str name, i32 nth)
+// Past what begins with a bracket, up to the one that ends it: the place
+// itself, if none does.
+static iz dwpastargs(Str s, iz at)
 {
-    i32   n    = nth;
-    DwDie self = {};
-    for (iz i = v->vars.len-1; i >= 0; i--) {
-        Str is = v->vars[i].name;
-        if (is==name && !--n) {
-            v->local = 1;
-            return dwvariable(v, a, v->vars[i].e);
-        }
-        self = is=="this" ? v->vars[i].e : self;
-    }
-    if (self.tag && nth==1) {
-        DwObj at = dwvariable(v, a, self);
-        for (i32 i = 0; i < 2; i++) {  // a lambda has that of the method that it's in
-            at = dwderef(v, &at);
-            Slice<DwPart> p = dwparts(v, a, &at, {}, DW_VARS);
-            iz            k = dwpart(v, p, name);
-            if (k >= 0) {
-                v->local = 1;
-                return p[k].o;
-            }
-            DwObj own = dwstatic(v, a, dwbare(v->d, at.type), name);
-            if (own.type.tag) {
-                return own;
-            }
-            k = dwpart(v, p, "this");
-            if (k < 0) {
-                break;
-            }
-            at = p[k].o;
+    i32 in = 0;
+    for (iz i = at; i < s.len; i++) {
+        u8 c = s[i];
+        in += c=='<' || c=='(' || c=='[' ? 1 : c=='>' || c==')' || c==']' ? -1 : 0;
+        if (!in) {
+            return i + 1;
         }
     }
-    for (i32 k = nth==1 ? v->nest : -1; k >= 0; k = v->d->nests[k].up) {
-        DwDie t = dwentry(v->d, v->d->nests[k].off);
-        DwObj r = dwisstruct(t.tag) ? dwstatic(v, a, t, name) : DwObj{};
-        if (r.type.tag) {
-            return r;
-        }
-    }
-    return nth==1 ? dwglobal(v, a, name) : dwbad(a, "there is no ", name, " here");
+    return at;
 }
 
-// Past a name in a path, and what it is in: a::b::name, ::name.
+// Past a name in a path, and what it is in: a::b::name, a<int>::name, ::name.
 static Str dwscoped(DwPath *p)
 {
     dwpeek(p);
     iz beg = p->i;
     for (;;) {
         dwword(p);
-        if (!startswith(cuthead(p->s, p->i), "::")) {
+        iz end = p->i>beg && p->i<p->s.len && p->s[p->i]=='<' ? dwpastargs(p->s, p->i) : p->i;
+        if (!startswith(cuthead(p->s, end), "::")) {
             return takehead(cuthead(p->s, beg), p->i-beg);
         }
-        p->i += 2;
+        p->i = end + 2;
     }
 }
 
@@ -3508,7 +3707,7 @@ static void dwlistmore(DwListing *l, Str path, i32 depth)
 // Whether there is anything to open.
 static b32 dwopens(DwView *v, Arena scratch, DwObj *of)
 {
-    DwObj o = dwreferred(v, *of);
+    DwObj o = dwreally(v, of);
     DwDie t = dwbare(v->d, o.type);
     if (o.why.len) {
         return 0;
@@ -3534,6 +3733,12 @@ static b32 dwopens(DwView *v, Arena scratch, DwObj *of)
 }
 
 static void dwlistat(DwListing *l, Arena scratch, Str name, Str path, DwObj *o, i32 depth);
+
+static b32 dwsameplace(DwObj *x, DwObj *y)
+{
+    b32 at = x->mem ? x->at==y->at : x->bytes==y->bytes && x->why==y->why;
+    return x->type.tag && x->type.off==y->type.off && x->mem==y->mem && at && x->bit==y->bit;
+}
 
 // Whether a path can have more after it as it is: a name, members, elements.
 // One such as *p, (T *)p, p + 1 or p,3 needs ( ) for that.
@@ -3653,9 +3858,13 @@ static b32 viewlistin(DwListing *l, Arena scratch, Str name, Str path, DwObj *o,
             name = concat(l->perm, "*", name);
             path = dwstarred(l, path);
         }
+        b32 to = dwbare(v->d, dwreferred(v, w.o).type).tag == DW_TAG_pointer;
+        to = to && viewmay(v, &scratch, o)>=0;  // that itself is *o then
+        Str is = to ? concat(l->perm, "*", name) : name;
+        Str at = to ? dwstarred(l, path) : path;
         v->deep++;
         if (v->deep < DW_DEEP) {
-            dwlistin(l, scratch, name, path, &w.o, depth, most, o, IN_VIEW);
+            dwlistin(l, scratch, is, at, &w.o, depth, most, o, IN_VIEW);
         }
         v->deep--;
     } else {
@@ -3714,7 +3923,7 @@ static void dwlistin(DwListing *l, Arena scratch, Str name, Str path, DwObj *o, 
                      iz most, DwObj *outer, i32 inner)
 {
     DwView *v    = l->v;
-    DwObj   at   = dwreferred(v, *o);
+    DwObj   at   = dwreally(v, o);
     Str     link = ".";
     i64     n    = 0;
     if (viewlistin(l, scratch, name, path, &at, depth, most, inner)) {
@@ -3747,9 +3956,20 @@ static void dwlistin(DwListing *l, Arena scratch, Str name, Str path, DwObj *o, 
             base |= p[i].base;
         }
         for (iz i = 0; i<p.len && i<most && !dwfull(l); i++) {
-            b32 is = dwisname(p[i].name) && (!base || dwpart(v, p, p[i].name)==i);
-            is = is && !(outer && dwmemberof(v, outer, p[i].name).type.tag);
-            Str by = is ? concat(l->perm, stem, p[i].name) : Str{};
+            b32 is = dwisname(p[i].name);
+            Str in = {};  // of one that is hidden: x.Base::y
+            if (base && is && !p[i].variant) {
+                DwObj m = dwmemberof(v, &at, p[i].name);
+                if (!dwsameplace(&m, &p[i].o)) {
+                    in = dwbasename(v->d, dwentry(v->d, p[i].of));
+                    m  = dwasbase(v, &at, in);
+                    m  = m.type.tag ? dwmemberof(v, &m, p[i].name) : m;
+                    is = dwisname(in) && dwsameplace(&m, &p[i].o);
+                    in = is ? concat(&scratch, in, "::") : in;
+                }
+            }
+            is = is && !(outer && !in.len && dwmemberof(v, outer, p[i].name).type.tag);
+            Str by = is ? concat(l->perm, concat(l->perm, stem, in), p[i].name) : Str{};
             dwlistat(l, scratch, p[i].name, by, &p[i].o, depth);
         }
         n = p.len;
@@ -3828,6 +4048,10 @@ static Slice<DwRow> dwlistvars(DwView *v, Arena *perm, Arena scratch, Slice<DwOp
         Str   name = v->vars[i].name;
         Str   path = dwisname(name) ? clone(perm, name) : Str{};
         i32   nth  = path.len ? dwnth(v, i) : 1;
+        if (name == "this") {  // a lambda's own, if that has its method's
+            DwObj of[2] = {};
+            nth += dwobjects(v, &t, of) > 1;
+        }
         if (nth > 1) {
             Buf b(perm, name.len+16);
             print(&b, name);
@@ -3863,23 +4087,18 @@ static Str dwwhole(DwInfo *d, Arena *a, DwDie e)
 }
 
 // The path that a global has in the function: its name, but where that is
-// another's, or a variable's in scope, from the outermost scope on. Null
-// if neither is to it.
-static Str dwglobalpath(DwView *v, Arena *a, DwDie e, Str name)
+// another's, a variable's in scope or a member's, from the outermost scope
+// on. Null if neither is to it.
+static Str dwglobalpath(DwView *v, Arena *a, DwObj *o, Str name)
 {
-    b32 is     = name.len && !digit(name[0]);
-    b32 scoped = find(name, "::") >= 0;
-    b32 hidden = 0;
+    b32 is = name.len && !digit(name[0]);
     for (iz i = 0; i < name.len; i++) {
         is &= dwnamebyte(name[i]) || name[i]==':';
     }
-    for (iz i = 0; i<v->vars.len && !scoped; i++) {
-        hidden |= v->vars[i].name==name || v->vars[i].name=="this";
-    }
-    for (i32 i = hidden; i<2 && is; i++) {
-        Str     path = i ? concat(a, "::", name) : name;
-        DwFound f    = dwglobalof(v, path);
-        if (f.e.tag && !f.many && f.e.off==e.off) {
+    for (i32 i = 0; i<2 && is; i++) {
+        Str   path = i ? concat(a, "::", name) : name;
+        DwObj x    = dwfind(v, a, path);
+        if (dwsameplace(&x, o)) {
             return path;
         }
     }
@@ -3935,8 +4154,8 @@ static Slice<DwRow> dwlistglobals(DwView *v, Arena *perm, Arena scratch, Slice<D
     for (iz i = 0; i<all.len && !dwfull(&l); i++) {
         Arena t    = scratch;
         Str   name = dwwhole(d, &t, all[i].e);
-        Str   path = clone(perm, dwglobalpath(v, &t, all[i].e, name));
         DwObj o    = dwvariable(v, &t, all[i].e);
+        Str   path = clone(perm, dwglobalpath(v, &t, &o, name));
         l.entry = (i32)all[i].e.off;
         dwlistat(&l, t, name, path.len ? path : Str{}, &o, 0);
     }

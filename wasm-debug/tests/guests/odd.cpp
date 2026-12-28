@@ -47,6 +47,8 @@ template<typename T>        struct Box  { T x; };
 template<template<typename> class B, typename T> struct Boxes { B<T> b; };
 template<typename T, typename U> struct Two  { T a; U b; };
 template<typename T>        struct Nest { T x; };
+template<typename T>        struct Case { T v; };     // with rules by what it is of
+template<typename K, typename V> struct Dict { K k; V v; };
 
 enum class Kind  { None, Num, Text };
 enum class Other { Num = 7, Text = 9 };
@@ -57,6 +59,20 @@ typedef u32 Ticket;
 
 namespace a { enum Color { RED = 1, BLUE = 2 }; }
 namespace b { enum Color { RED = 11 }; struct Pen { enum Tip { FINE = 5 }; Tip tip; }; }
+
+namespace tree {        // whose rule has names that others have, too
+    enum Sort { LEAF, FORK };
+    struct Node  { int v; Node *next; };
+    struct Value { Sort sort; int num; void *of; };
+}
+enum { FORK = 0, LEAF = 1 };
+struct Node { char c[3]; };
+
+struct Point {
+    int x, y;
+    int  sum(int n) const { return x + y + n; }
+    int  twice()          { return 2*x; }
+};
 
 static Item pool[4] = {{{"zero"}, 0}, {{"one"}, 1}, {{"two"}, 2}, {{"three"}, 3}};
 static Slot slots[1<<14];
@@ -163,6 +179,29 @@ __attribute((noinline)) static int run(int n)
     struct Same { char a; short c; } inside = {4, 5};  // not the other one
     Table t5         = {dense, 1<<16};
     struct Twin twin = {"twin"};
+    Case<unsigned>         cu = {5};
+    Case<int>              ci = {6};
+    Case<char const *>     cc = {"text"};
+    Case<char *>           cm = {full.buf};
+    Case<a::Color>         ce = {a::BLUE};
+    Case<int[3]>           cv = {{7, 8, 9}};
+    Case<Case<int>>        cn = {{10}};
+    Dict<unsigned, int>    du = {1, 2};
+    Dict<int, unsigned>    di = {3, 4};
+    tree::Node             tn = {42, 0};
+    tree::Value            leafy  = {tree::LEAF, 11, 0};
+    tree::Value            forked = {tree::FORK, 12, &tn};
+    Node                   other3 = {{1, 2, 3}};
+    Point point  = {3, 4};
+    int (Point::*sum)(int) const = &Point::sum;
+    int (Point::*dbl)()          = &Point::twice;
+    int Point::*py               = &Point::y;
+    int (*fp)(int, char const *) = 0;
+    int (*rows)[3]               = &cv.v;
+    int (&row)[3]                = cv.v;
+    char const *const *names     = &cc.v;
+    unsigned _BitInt(100) wide1  = (unsigned _BitInt(100))1 << 99 | 5;
+    __int128 minus               = -((__int128)1 << 100);
     int   end    = 77;
     stop(1);
     n += chain.count + more.count + fewer.count + wheel.head->v + line.head->v + (int)huge.len +
@@ -172,7 +211,9 @@ __attribute((noinline)) static int run(int n)
          t4.slots->key + dump.data[0] + base->id() + end + rights.items->val + right->r +
          aliases.items->val + lasso.head->v + astray.head->v + (int)halves.hi + money.$x +
          colon.c[0] + comma.c[0] + brace.c[0] + bytes.s[0] + near.x.x + far.x.b + (int)quad + (nowhere ? **nowhere : 0) + inside.c + outside.a +
-         t5.slots->key + Twin + twin.c[0];
+         t5.slots->key + Twin + twin.c[0] + (int)cu.v + ci.v + cc.v[0] + cm.v[0] + ce.v + cv.v[0] + cn.v.v +
+         (int)du.k + di.k + tn.v + leafy.num + forked.num + other3.c[0] + (point.*sum)(1) + (point.*dbl)() + point.*py +
+         (fp != 0) + rows[0][0] + row[1] + **names + (int)wide1 + (int)minus + FORK + LEAF;
     return n + rings[0].v + circles[0].v + (int)regs.size + after + (int)word.bits + (int)bank.r[0]
              + (int)kind + (int)other + tagged.num + small.slots->key + sparse.slots->key + last
              + label.buf[0] + full.buf[0] + halved.data[0] + pairs.items[0].key

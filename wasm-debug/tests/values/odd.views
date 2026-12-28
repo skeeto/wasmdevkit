@@ -79,3 +79,18 @@ Dump        array[len] data,x
 
 # Before libc++'s own
 std::vector<*>  say mine
+
+# By what a template is of, however that is written
+Case<unsigned>          say unsigned {v}
+Case<char const *>      say text {v}
+Case<a::Color>          say color {v}
+Case<int[*]>            say {v[1]} in the middle
+Case<Case<*>>           say a case of {v.v}
+Case<*>                 say other {v}
+Dict<unsigned, *>       say by number {k}
+
+# A name in a rule is what it is where the type is
+tree::Value
+    let n = (Node *)of
+    if sort == LEAF: say leaf {num}
+    if sort == FORK: say fork of {n->v}

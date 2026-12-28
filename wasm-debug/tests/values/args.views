@@ -1,0 +1,3 @@
+# By an argument that is a value, and by one that only the type's name has
+Sized<*>    say {$0} of {v}
+Moved<*>    say by {$0.x}

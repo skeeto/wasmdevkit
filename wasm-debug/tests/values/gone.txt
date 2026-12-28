@@ -1,0 +1,60 @@
+# gone.cpp, optimized: members whose object is gone aren't the globals
+
+== 1
+  this = <optimized away here>   : const class {...} *
+  m = 1   : int
+> k
+  k = <optimized away here>   : int
+> m
+  m = 1   : int
+> n
+  n = 1   : int
+> size
+  size = 2000   : int
+== 2
+  this = <optimized away here>   : Box *
+  n = <optimized away here>   : int
+  k = <optimized away here>   : int
+  r = <optimized away>   : int
+> n
+  n = <optimized away here>   : int
+> r
+  r = <optimized away>   : int
+> this
+  this = <optimized away here>   : Box *
+> size
+  size = <optimized away here>   : int
+> width
+  width = <optimized away here>   : int
+> ::size
+  ::size = 2000   : int
+> ::width
+  ::width = 2003   : int
+> this->size
+  this->size = <optimized away here>   : int
+> Box::size
+  Box::size = <optimized away here>   : int
+> total
+  total = 8   : int
+> LIMIT
+  LIMIT = 9   : enum {...}
+> sizeof(size)
+  sizeof(size) = 4   : unsigned long
+> sizeof(*this)
+  sizeof(*this) = 12   : unsigned long
+> only
+  only = <there is no only here>   : 
+== 3
++ this = 0x* {size=5, count=6010, width=7}   : Box *
+  n = <optimized away here>   : int
+  r = <optimized away>   : int
+> size
+  size = 5   : int
+> count
+  count = 6010   : int
+> ::count
+  ::count = 2002   : int
+> this->count
+  this->count = 6010   : int
+> Box::total
+  Box::total = 8   : int

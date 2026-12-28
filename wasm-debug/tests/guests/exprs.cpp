@@ -1,4 +1,4 @@
-// exprs: what C++ has expressions come to (exprs.h), its own too
+// exprs: what C++ has expressions come to (checked.h), its own too
 #include "exprs.h"
 
 extern "C" int other(int);
@@ -149,10 +149,129 @@ __attribute((noinline)) static int own(int n)
            neg + (int)f + (int)dneg;
 }
 
+// Bases that are shared, far up, there twice, or empty: a pointer to one is
+// elsewhere than the object, also where it's compared.
+struct Peak   { int t = 1; };
+struct Pad    { int pad = 99; };
+struct East   : virtual Peak { int a = 2; };
+struct West   : virtual Peak { int b = 3; };
+struct Hill   : Pad, East, West { int d = 5; virtual int id() { return d; } };
+struct Range  : Pad, Hill { int e = 6; };            // it has two Pads
+struct Flat   : Pad, Peak { int nv = 7; };
+struct Mixed  : Pad, East, Flat { int m = 8; };      // two Peaks, one of them virtual
+struct Empty  {};
+struct E1     : virtual Empty { int x = 1; };
+struct E2     : virtual Empty { int y = 2; };
+struct Hollow : Pad, E1, E2 { int z = 3; };
+struct Ios    { int state = 11; virtual int id() { return state; } };
+struct In     : virtual Ios { int in = 12; };
+struct Out    : virtual Ios { int out = 13; };
+struct InOut  : In, Out { int io = 14; };
+struct Stream : InOut { int s = 15; };
+
+__attribute((noinline)) static int shared(int n)
+{
+    Hill    h, *ph = &h;
+    Peak   *top = ph;
+    East   *pe = ph;
+    West   *pw = ph;
+    Pad    *pp = ph;
+    Range   r, *pr = &r;
+    Peak   *rt = pr;
+    Hill   *rh = pr;
+    Mixed   m, *pm = &m;
+    Flat   *mf = pm;
+    East   *me = pm;
+    Peak   *mt1 = mf, *mt2 = me;
+    Hollow  b, *pb = &b;
+    Empty  *pn = pb;
+    Stream  ss, *ps = &ss;
+    Ios    *ios = ps;
+    Out    *out = ps;
+    In     *in = ps;
+    Peak   *null = 0;
+    Hill   *none = 0;
+    P((Peak *)ph) C(((Peak *)ph)->t) C(top == ph) C(ph == top) C(top == &h) C(top == pe) C(top == pw)
+    C(((Peak *)pe)->t) C(((East *)ph)->a) C(((West *)ph)->b) C(((Pad *)ph)->pad) C(((Hill *)pp)->d)
+    C(((Peak &)h).t) C(((West &)*ph).b) P((Peak *)pr) C(((Peak *)pr)->t) C(rt == pr) C(rt == rh) C(rh == pr)
+    C(((Range *)rh)->e) P(static_cast<Peak *>(pr)) C(((East *)pm)->a) C(((Flat *)pm)->nv) C(mf == pm) C(me == pm)
+    C(((Mixed *)mf)->m) C(mt1 == mf) C(mt2 == me) P((Empty *)pb) C(pn == pb) P((Empty *)(E1 *)pb)
+    C(((Ios *)ps)->state) C(ios == ps) C(&ss == ios) C(((Ios &)ss).state) C(ios == out) C(ios == in)
+    C((Ios *)ps == ios) C(ios != ps) C((Peak *)none == 0) C(null == none) C(ps->state) C(ss.state) C(h.t) C(r.t)
+    C(r.d) C((void *)ph == (void *)top) C(sizeof(Empty)) C(sizeof(m)) P(&h.t) P(&ss.state)
+    stop(6);
+    return n + (rt == top) + (mt1 == mt2) + (pn == 0) + (in == 0) + (null == none);
+}
+
+// Types as they may be written, and what templates are of
+struct Knot { int val; Knot *next; };
+typedef Knot *KnotP;
+enum class Tone : char { Low, High = 'h' };
+namespace kit {
+    template<typename T>             struct Box { T v; };
+    template<typename T, typename U> struct Two { T a; U b; };
+}
+template<unsigned N>   struct Num  { int v; };
+template<auto N>       struct Any  { int v; };
+template<Tone M>       struct Of   { int v; };
+template<char C, bool B, long long L> struct Vals { int v; };
+template<typename...T> struct Pack { int v; };
+
+__attribute((noinline)) static int spelled(int n)
+{
+    Knot  b = {2, 0}, a = {1, &b}, *pn = &a, *pp[2] = {&a, &b};
+    void *vp = &a, *vpp = pp;
+    int   arr[4] = {1, 2, 3, 4}, grid[2][4] = {{5, 6, 7, 8}, {9, 10, 11, 12}}, k = 1;
+    void *va = arr, *vg = grid;
+    unsigned char bytes[4] = {5, 6, 7, 8};
+    void *vb = bytes;
+    float f = 2.5f;
+    long long ll = 0x100000002;
+    kit::Box<unsigned>             bu   = {21};
+    kit::Box<unsigned long>        bl   = {22};
+    kit::Box<char const *>         bc   = {"text"};
+    kit::Box<Knot const *>         bn   = {&a};
+    kit::Box<kit::Box<int>>        bb   = {{23}};
+    kit::Box<int[3]>               ba   = {{24, 25, 26}};
+    kit::Box<int (*)(int)>         bf   = {twice};
+    kit::Two<short, Knot>          two  = {27, {28, 0}};
+    Num<7>                         num  = {29};
+    Any<7>                         any  = {30};
+    Any<7u>                        anu  = {31};
+    Any<Tone::High>                ant  = {32};
+    Of<Tone::High>                 of   = {33};
+    Vals<'x', true, -5>            val  = {34};
+    Pack<int, char, kit::Box<int>> pack = {35};
+    Pack<>                         nil  = {36};
+    void *p[] = {&bu, &bl, &bc, &bn, &bb, &ba, &bf, &two, &num, &any, &anu, &ant, &of, &val, &pack, &nil};
+    C(((Knot const *)vp)->val) C(((const Knot *)vp)->val) C(((Knot const *const)vp)->val)
+    C(((struct Knot const *)vp)->val) C(((Knot volatile *)vp)->val) C((*(Knot *const *)vpp)->val)
+    C(((Knot const *const *)vpp)[1]->val) C(((KnotP)vp)->next->val) C((*(KnotP const *)vpp)->val)
+    C(*(unsigned char const *)vb) C(((u8 const *)vb)[1]) C((int const)k) C((const int)k)
+    C(static_cast<Knot const *>(vp)->val) C(reinterpret_cast<Knot const *>(vp)->val) C(const_cast<Knot const *>(pn)->val)
+    C((*(int (*)[4])va)[2]) C(((int (*)[4])vg)[1][3]) C(sizeof(Knot const)) C(sizeof(Knot const *))
+    C(sizeof(int *const)) C(sizeof(Knot const [2])) C(sizeof(int[4])) C(sizeof(int *[4])) C(sizeof(int (*)[4]))
+    C(alignof(Knot const)) C(sizeof(int[2][3])) C(((Knot &)a).val) C(((Knot const &)*pn).val) C((int &)f)
+    C(static_cast<Knot &>(a).val) C(reinterpret_cast<int &>(f)) C((int)ll) C(int(f)) C(unsigned(k) - 2)
+    C((int)pn->val) C((bool)pn) C((int)-k) C(-(k)) C((k)*2) C((a.val)*2) C((Tone)104 == Tone::High)
+    C(((kit::Box<unsigned> *)p[0])->v) C(((kit::Box<unsigned int> *)p[0])->v) C(((kit::Box<unsigned long> *)p[1])->v)
+    C(((kit::Box<char const *> *)p[2])->v[1]) C(((kit::Box<const char *> *)p[2])->v[1])
+    C(((kit::Box<const char*>*)p[2])->v[1]) C(((kit::Box<Knot const *> *)p[3])->v->val)
+    C(((kit::Box<kit::Box<int>> *)p[4])->v.v) C(((kit::Box<kit::Box<int> > *)p[4])->v.v)
+    C(((kit::Box<int[3]> *)p[5])->v[2]) C(((kit::Box<int (*)(int)> *)p[6])->v != 0)
+    C(((kit::Two<short, Knot> *)p[7])->b.val) C(((kit::Two<short,Knot> *)p[7])->a)
+    C(((Num<7> *)p[8])->v) C(((Num<7u> *)p[8])->v) C(((Any<7> *)p[9])->v) C(((Any<7u> *)p[10])->v)
+    C(((Any<Tone::High> *)p[11])->v) C(((Of<Tone::High> *)p[12])->v) C(((Vals<'x', true, -5> *)p[13])->v)
+    C(((Pack<int, char, kit::Box<int>> *)p[14])->v) C(((Pack<> *)p[15])->v)
+    C(sizeof(kit::Two<short, Knot>)) C(sizeof(kit::Box<int[3]>))
+    stop(7);
+    return n + a.val + *(int *)va + bytes[0] + (vg != 0) + (int)f + (p[0] == vp);
+}
+
 extern "C" __attribute((export_name("run"))) int run(int n)
 {
     ns::S s;
     ::S   t = {{n}};
-    int   r = common(n) + s.method(n) + own(n) + other(n);
+    int   r = common(n) + s.method(n) + own(n) + shared(n) + spelled(n) + other(n);
     return r + t.s[0];
 }

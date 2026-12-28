@@ -1,0 +1,250 @@
+# names.cpp: what is shown and said of names that hide others
+
+== 1
+  n = 5   : int
++ d = {size=56, x=57, y=58, both=59, state=RUNNING, mode=On, rec={s=7}, item={x=8, y=9}, word=3, k=1}   : Derived
++ mid = 0x* {size=56, x=57, y=58, both=59, state=RUNNING, mode=On, rec={s=7}, item={x=8, y=9}, word=3}   : Mid *
++ both = {e=1, f=2, st2=11, rt={c=""}, st2=14, at={c=""}, g=15, h=16}   : Both
++ two = {first=99, t=21, l=2, t=22, r=3, d=4}   : Twice
++ left = 0x* {t=21, l=2}   : Left *
++ right = 0x* {t=22, r=3}   : Right *
++ shut = {first=99, p=10}   : Shut
++ h = {plain=3}   : Holder
++ tops = {{t=1}, {t=17}, {t=1}}   : Top[3]
++ four = {1, 2, 3, 4}   : int[4]
+  target = 5   : int
++ var = {kind=1, i=196610, lo=2, hi=3, nested={c="\x02", d=0, ud=0}, named={tail=44}, ref=5, aref={1, 2, 3, 4}, arr={{1, 2, 3}, {4, 5, 6}}}   : Var
++ pv = 0x* {kind=1, i=196610, lo=2, hi=3, nested={c="\x02", d=0, ud=0}, named={tail=44}, ref=5, aref={1, 2, 3, 4}, arr={{..., ..., ...}, {..., ..., ...}}}   : Var *
+@ d
+  d.size = 56
+  d.Base::x = 57
+  d.Base::y = 58
+  d.Base::both = 59
+  d.state = RUNNING
+  d.mode = On
+  d.rec = {s=7}
+  d.item = {x=8, y=9}
+  d.word = 3
+  d.k = 1
+@ both
+  both.Root::e = 1
+  both.f = 2
+  both.Root::st2 = 11
+  both.rt = {c=""}
+  both._vptr$Arm = 0x* {0x*}
+  both.st2 = 14
+  both.at = {c=""}
+  both.g = 15
+  both.h = 16
+@ two
+  two.first = 99
+  two.t = 21
+  two.l = 2
+   = 22
+  two.r = 3
+  two.d = 4
+@ var
+  var.kind = 1
+  var.i = 196610
+  var.lo = 2
+  var.hi = 3
+  var.nested = {c="\x02", d=0, ud=0}
+  var.named = {tail=44}
+  var.ref = 5
+  var.aref = {1, 2, 3, 4}
+  var.arr = {{1, 2, 3}, {4, 5, 6}}
+> d.Item
+  d.Item = <it has no Item>   : 
+> d.Base::nosuch
+  d.Base::nosuch = <it has no nosuch>   : 
+> Base::size
+  Base::size = <it is a member, and there is no object here>   : int
+> Mid::nosuch
+  Mid::nosuch = <there is no Mid::nosuch here>   : 
+> Nosuch::x
+  Nosuch::x = <there is no Nosuch::x here>   : 
+> Holder::plain
+  Holder::plain = <it is a member, and there is no object here>   : int
+> ONLY
+  ONLY = 79   : enum {...}
+> COMMON
+  COMMON = <there are several of that name: say which, as in a::name>   : 
+> ONE
+  ONE = 501   : Sub
+> Sub
+  Sub = <there is no Sub here>   : 
+> sizeof(Sub)
+  sizeof(Sub) = 4   : unsigned long
+> sizeof(Item)
+  sizeof(Item) = <there are several of that name: say which, as in a::name>   : 
+> sizeof(Tri)
+  sizeof(Tri) = <there are several of that name: say which, as in a::name>   : 
+> sizeof(Loc)
+  sizeof(Loc) = <there are several of that name: say which, as in a::name>   : 
+> method
+  method = <it is a function that no pointer is to>   : void *
+> Derived::method
+  Derived::method = <there is no Derived::method here>   : 
+== 2
++ this = 0x* {size=56, x=57, y=58, both=59, state=RUNNING, mode=On, rec={s=7}, item={x=8, y=9}, word=3, k=1}   : Derived *
+  n = 5   : int
+  here = 65541   : int
+@ this
+  this->size = 56
+  this->Base::x = 57
+  this->Base::y = 58
+  this->Base::both = 59
+  this->state = RUNNING
+  this->mode = On
+  this->rec = {s=7}
+  this->item = {x=8, y=9}
+  this->word = 3
+  this->k = 1
+> n
+  n = 5   : int
+> this
++ this = 0x* {size=56, x=57, y=58, both=59, state=RUNNING, mode=On, rec={s=7}, item={x=8, y=9}, word=3, k=1}   : Derived *
+> *this
++ *this = {size=56, x=57, y=58, both=59, state=RUNNING, mode=On, rec={s=7}, item={x=8, y=9}, word=3, k=1}   : Derived
+> this->k
+  this->k = 1   : int
+> k
+  k = 1   : int
+> Base::x
+  Base::x = 57   : int
+> nosuch
+  nosuch = <there is no nosuch here>   : 
+== 4
++ this = 0x* {e=1, f=2, st2=11, rt={c=""}, st2=14, at={c=""}, g=15, h=16}   : Both *
+  n = 5   : int
+@ this
+  this->Root::e = 1
+  this->f = 2
+  this->Root::st2 = 11
+  this->rt = {c=""}
+  this->_vptr$Arm = 0x* {0x*}
+  this->st2 = 14
+  this->at = {c=""}
+  this->g = 15
+  this->h = 16
+== 13 this
+- this = 0x* {m1=61, m2=62, size=63}   : Lam *
+    m1 = 61   : int
+    m2 = 62   : int
+    size = 63   : int
+> n
+  n = <it is the outer function's, and not captured>   : int
+> this
++ this = 0x* {m1=61, m2=62, size=63}   : Lam *
+> this#2
++ this#2 = 0x* {z=11, b=2, this={m1=61, m2=62, size=63}, a=1, arr={5, 6, 7}}   : class {...} *
+> m1
+  m1 = 61   : int
+> this->m1
+  this->m1 = 61   : int
+> arr
++ arr = {5, 6, 7}   : int[3]
+@ this
+  this->m1 = 61
+  this->m2 = 62
+  this->size = 63
+== 14
++ this = 0x* {y=12, a=1, b=2, k=5, z=11, this=0x*, arr={5, 6, 7}}   : const class {...} *
+> n
+  n = <it is the outer function's, and not captured>   : int
+> z
+  z = 11   : int &
+> y
+  y = 12   : int
+> this
++ this = 0x* {m1=64, m2=62, size=63}   : Lam *
+> m2
+  m2 = 62   : int
+== 15
++ this = 0x* {this=0x*, a=1}   : const class {...} *
+  p = 2.5   : double
+  rest = 1   : int
+  rest = 2   : int
+> n
+  n = <it is the outer function's, and not captured>   : int
+> b
+  b = <it is the outer function's, and not captured>   : int
+> arr
+  arr = <it is the outer function's, and not captured>   : int[3]
+> this
++ this = 0x* {m1=61, m2=62, size=63}   : Lam *
+> this#2
++ this#2 = 0x* {this=0x*, a=1}   : const class {...} *
+> this->m1
+  this->m1 = 61   : int
+> rest
+  rest = 2   : int
+@ this
+  this->m1 = 61
+  this->m2 = 62
+  this->size = 63
+== 16
++ this = 0x* {sum=23}   : const class {...} *
+  x = 1   : int
+> p
+  p = <there is no p here>   : 
+> n
+  n = <it is the outer function's, and not captured>   : int
+> depth
+  depth = 9   : int
+> x
+  x = 1   : int
+== 20
+  n = 5   : int
++ tri = {a=1, b=2.5, c=120 'x'}   : Tri
+  ba = 1   : int
+  bb = 2.5   : double
+  bc = 120 'x'   : char
+  ra = 1   : int
+  rb = 2.5   : double
+  rc = 120 'x'   : char
++ arr = {8, 9}   : int[2]
+  a0 = 8   : int
+  a1 = 9   : int
+  shadow = 1   : int
+  hid = 2   : int
+  st = 44   : int
+  st = 41   : int
+  st = 43   : int
++ mine = {c=""}   : Tri
+  shadow = 5   : int
+> st
+  st = 43   : int
+> st#2
+  st#2 = 41   : int
+> st#3
+  st#3 = 44   : int
+> shadow
+  shadow = 5   : int
+> shadow#2
+  shadow#2 = 1   : int
+> shadow#3
+  shadow#3 = <there is no shadow here>   : 
+> tri
++ tri = {a=1, b=2.5, c=120 'x'}   : Tri
+== 22
+  n = 97   : int
++ tri = {a=1, b=2.5, c=120 'x'}   : Tri
+  ba = 1   : int
+  bb = 2.5   : double
+  bc = 120 'x'   : char
+  ra = 1   : int
+  rb = 2.5   : double
+  rc = 120 'x'   : char
++ arr = {8, 9}   : int[2]
+  a0 = 8   : int
+  a1 = 9   : int
+  shadow = 1   : int
+  hid = 2   : int
+  st = 41   : int
+  st = 43   : int
+  st = 44   : int
+> st#2
+  st#2 = 43   : int
+> st#3
+  st#3 = 41   : int

@@ -208,6 +208,7 @@ static DwView frameview(Dbg *g, Arena *a, Arena scratch, DbgFrame *f)
     r.ctx    = v;
     r.pc     = (u64)(at->frame.offset - g->code.off);
     r.call   = f->call;
+    r.line   = f->line;
     r.early  = !f->frame && k>=0 && at->frame.offset<lineprologue(&g->src, k);
     dwview(&r, a);
     return r;

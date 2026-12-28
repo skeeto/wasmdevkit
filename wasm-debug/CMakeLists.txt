@@ -234,7 +234,8 @@ if(missing)
   add_test(NAME fuzz COMMAND fuzz_test ${found})
 else()
   set(guests)
-  set(headers "${TESTS}/guests/exprs.h" "${TESTS}/guests/other.c"
+  set(headers "${TESTS}/guests/checked.h" "${TESTS}/guests/exprs.h"
+              "${TESTS}/guests/other.c"
               "${TESTS}/guests/unit.c"
               "${TESTS}/guests/two.h" "${TESTS}/guests/more/two.h"
               "${TESTS}/guests/include/c++/shelf.h")
@@ -281,10 +282,16 @@ else()
   guest(mine64  mine.cpp    wasm64-c++ -g -O0)
   guest(odd32   odd.cpp     wasm32-c++ -g -O0)
   guest(odd64   odd.cpp     wasm64-c++ -g -O0)
+  guest(args32  args.cpp    wasm32-c++ -g -O0 -std=c++20)
+  guest(args64  args.cpp    wasm64-c++ -g -O0 -std=c++20)
+  guest(gone    gone.cpp    wasm32-c++ -g -O2)
   foreach(bits 32 64)
     set(other "${TESTS}/guests/other.c")  # with types of the same names
     guest(exprs-c${bits}   exprs.c   wasm${bits}-cc  -g -O0 -std=c23 -w "${other}")
     guest(exprs-cpp${bits} exprs.cpp wasm${bits}-c++ -g -O0 -std=c++23 -w "${other}")
+    guest(names${bits}     names.cpp wasm${bits}-c++ -g -O0 -std=c++23 -w)
+    guest(wide-c${bits}    wide.c    wasm${bits}-cc  -g -O0 -std=c23 -w)
+    guest(wide-cpp${bits}  wide.c    wasm${bits}-c++ -x c++ -g -O0 -std=c++23 -w)
   endforeach()
   guest(refs    refs.wat    wat2wasm --debug-names)
   guest(raw     raw.wat     wat2wasm --debug-names)
@@ -294,6 +301,7 @@ else()
       guest(${name}-${level} ${name}.cpp wasm-c++ -g -${level})
     endforeach()
   endforeach()
+  guest(holds   holds.cpp   wasm-c++ -g -O0 -std=c++26 -w -mexec-model=reactor)
   foreach(level O0 Og O2)
     guest(types-${level} types.cpp wasm-c++ -g -${level} -std=c++26)
     set(flags -g -${level} "-I${TESTS}/guests/include")
@@ -342,7 +350,7 @@ else()
   guesttest(values        values_test "${GUESTS}")
   guesttest(damage        values_test "${GUESTS}" damage 40 1)
   set(small ${guests})
-  list(FILTER small EXCLUDE REGEX "/types-")  # which need more than ROOM_SIZE
+  list(FILTER small EXCLUDE REGEX "/(types-|holds)")  # which need more than ROOM_SIZE
   guesttest(fuzz          fuzz_test ${found} ${small})
   guesttest(joint-stops   joint_test "${GUESTS}" session raw here waits pause throw
                           return unwind count marks lines visits close dying
