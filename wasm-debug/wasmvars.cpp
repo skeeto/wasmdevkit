@@ -243,6 +243,8 @@ struct WasmView {
     swashm_Val      *vals;    // its locals
     iz               nvals;
     iz               most;    // bytes of a value's text, 0 for DW_VALUE
+    b32              hex;     // whole numbers are in hexadecimal
+    b32              local;   // as DwView.local
 
     // By wasmview
     Slice<WasmVar> vars;
@@ -800,7 +802,11 @@ static void wasmvalue(WasmView *v, Arena a, Buf *b, WasmObj *o, i32 deep)
     case SWASHM_I32: {
         i32 u = o->v.as.i32;
         u8  raw[4];
-        print(b, o->pack ? (i64)(u32)u : (i64)u);
+        if (v->hex) {
+            dwhex(b, (u32)u);
+        } else {
+            print(b, o->pack ? (i64)(u32)u : (i64)u);
+        }
         if (o->text && u>=0x20 && u!=0x7f && (u<0x7f || o->pack==SWASHM_I16) &&
                 (u<0xd800 || u>0xdfff)) {
             print(b, " '");
@@ -810,7 +816,11 @@ static void wasmvalue(WasmView *v, Arena a, Buf *b, WasmObj *o, i32 deep)
         return;
     }
     case SWASHM_I64:
-        print(b, (i64)o->v.as.i64);
+        if (v->hex) {
+            dwhex(b, (u64)o->v.as.i64);
+        } else {
+            print(b, (i64)o->v.as.i64);
+        }
         return;
     case SWASHM_F32: {
         f32 f;
@@ -977,6 +987,7 @@ static WasmObj wasmpath(WasmView *v, Arena *a, DwPath *p)
             o = wasmglobal(v, *a, name);
         }
         o = at>=0 ? wasmlocal(v, *a, at) : o;
+        v->local |= at >= 0;
         if (at<0 && !o.v.type) {
             o = wasmnone(v->work<0 ? dwspent : dwbad(a, "there is no ", name, " here").why);
         }
@@ -1244,10 +1255,11 @@ static Slice<DwRow> wasmlistpath(WasmView *v, Arena *perm, Arena scratch, Str pa
     l.work = &v->work;
     l.perm = perm;
     l.open = open;
+    v->local = 0;
     WasmObj o = wasmfind(v, &scratch, path);
     wasmlistat(v, &l, scratch, path, path, &o, 0);
     if (dwfull(&l) && l.rows.len>1) {
         dwlistmore(&l, {}, 0);
     }
-    return l.rows;
+    return dwshared(l.rows, !v->local);
 }

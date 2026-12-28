@@ -73,6 +73,7 @@ struct Dbg {
     DwInfo            vars;
     Slice<DbgPlace>   places;
     Slice<DbgScope>   scopes;
+    ViewRules        *rules;     // how values of some types show, or null
 
     // What stops the guest
     Slice<DbgPoint>   points;    // by dbgpoints

@@ -1,0 +1,610 @@
+# odd.cpp, by odd.views
+== 1
+  n = 5   : int
++ rings = {{next=0x*, v=3}, {next=0x*, v=1}, {next=0x*, v=2}}   : Ring[3]
++ circles = {1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then ..., ...}   : Circle[2]
++ regs = 200 bytes, 0x4d2, 200   : Regs
+  after = 1234   : int
+  word = 0x*   : Word
++ bank = [4] {0xa, 0x14, 0x1e, 0x28}   : Bank
+  kind = Num   : Kind
+  other = Num   : Other
++ tagged = number 42   : Tagged
++ small = [1] {5: 50}   : Table
++ sparse = [2] {5: 50, 6000: 60}   : Table
+  last = 99   : int
++ label = "abc"   : Label
++ full = "0123456789abcdef"   : Label
++ data = {1, 2, 3, 4, 5, 6}   : int[6]
++ halved = [3] {1, 2, 3}   : Halved
++ items = {{key=1, val=10}, {key=22, val=20}, {key=1, val=30}, {key=333, val=40}}   : Pair[4]
++ pairs = [4] {1: 10, 22: 20, 1: 30, 333: 40}   : Pairs
++ handle = {name="two", hits=2}   : Handle
++ ticket = 0x* {name="three", hits=3}   : Ticket
++ shut = {data=0x* (outside of memory), len=3}   : Shut
+  red = RED   : Color
+  ink = RED   : Color
++ pen = {tip=FINE}   : Pen
++ links = {{next=0x*, v=1}, {next=0x*, v=2}, {next=0x0, v=3}}   : Link[3]
++ wheels = {{next=0x*, v=1}, {next=0x*, v=2}}   : Link[2]
++ chain = [3] {1, 2, 3}   : Chain
++ more = [5] {1, 2, 3, <it ends too soon>}   : Chain
++ fewer = [2] {1, 2}   : Chain
++ wheel = [2] {1, 2}   : Wheel
++ line = [3] {1, 2, 3}   : Wheel
++ huge = {data=0x*, len=4294967280}   : Huge
+  empty = {}   : Huge
++ lost = {data=0x0, len=2}   : Huge
++ units = "😀 ok"   : char16_t[6]
++ face = "😀 ok"   : Units
++ half = "�"   : Units
+  yes = 0   : Maybe
++ no = nothing   : Maybe
++ h1 = {sum={18, 0, 85 'U', 0, 0, 0, 0, 0}}   : Blob
++ h2 = {sum={18, 0, 153, 0, 0, 0, 0, 0}}   : Blob
++ h3 = {sum={18, 0, 85 'U', 0, 0, 0, 0, 0}}   : Blob
++ raw = "hi"   : unsigned char[8]
++ text = 0x* "hello"   : const char *
+  any = 0x*   : void *
+  zero = 0   : int
+  null = 0x0   : int *
+  least = -2147483648   : int
+  later = 0x0   : Later<int, 3> *
++ boxes = {b={x=5}}   : Boxes<Box, int>
+  t1 = {}   : Table
+  t2 = {}   : Table
+  t3 = {}   : Table
+  t4 = {}   : Table
++ dump = [4] {0x12, 0x0, 0x55 'U', 0x0}   : Dump
++ leaf = {b=1, m=2, l=3}   : Leaf
++ base = 0x* {b=1}   : Base *
++ both = {{l=1, r=2, b=3}, {l=4, r=5, b=6}, {l=7, r=8, b=9}}   : Both[3]
++ byright = {{key=0x*, val=10}, {key=0x*, val=20}, {key=0x*, val=30}}   : ByRight[3]
++ rights = [3] {0x*: 10, 0x*: 20, 0x*: 30}   : Rights
++ right = 0x* {r=5}   : Right *
+  off = 0   : int
+  on = 1   : int
++ alias = {{key=5, used=0, val=1}, {key=0, used=1, val=2}, {key=1234, used=0, val=3}, {key=5, used=1, val=4}}   : Alias[4]
++ aliases = [2] {0: 2, 5: 4}   : Aliases
++ loop = {{next=0x*, v=1}, {next=0x*, v=2}, {next=0x*, v=3}}   : Link[3]
++ lasso = [3+] {1, 2, 3, <it goes in circles>}   : Lasso
++ astray = [1+] {1, <it has no nosuch>}   : Astray
++ halves = {lo=3, hi=9}   : Halves
++ money = 5 dollars   : Money
++ colon = colon   : Mark
++ comma = comma 1   : Mark
++ brace = other "brace"   : Mark
++ bytes = 0x* "hi"   : Bytes
++ near = a box   : Nest<Box<int>>
++ far = {x={a={x=2}, b=3}}   : Nest<Two<Box<int>, int>>
+  nowhere = 0x0   : int **
+  quad = 2.5   : long double
++ inside = {a=4, c=5}   : Same
++ t5 = [1000+] {0: 0, 1: 2, 2: 4, 3: 6, 4: 8, 5: 10, 6: 12, 7: 14, 8: 16, 9: 18, 10: 20, 11: 22, 12: 24, 13: 26, 14: 28, 15: 30, ...}   : Table
++ twin = {c="twin"}   : Twin
+  end = 77   : int
+> after
+  after = 1234   : int
+> regs
++ regs = 200 bytes, 0x4d2, 200   : Regs
+> regs.flags
+  regs.flags = 1234   : u32
+> word
+  word = 0x*   : Word
+> word + 1
+  word + 1 = 43982   : unsigned int
+> bank
++ bank = [4] {0xa, 0x14, 0x1e, 0x28}   : Bank
+> bank.r,x
++ bank.r,x = {0xa, 0x14, 0x1e, 0x28}   : u32[4]
+> bank.r[1],x
+  bank.r[1],x = 0x14   : u32
+> kind == Kind::Num
+  kind == Kind::Num = true   : bool
+> other == Kind::Num
+  other == Kind::Num = false   : bool
+> other == Other::Num
+  other == Other::Num = true   : bool
+> Kind::Text
+  Kind::Text = 2   : int
+> Other::Text
+  Other::Text = 9   : int
+> a::Color::RED
+  a::Color::RED = 1   : int
+> b::RED
+  b::RED = 11   : int
+> b::Color::RED
+  b::Color::RED = 11   : int
+> b::Pen::Tip::FINE
+  b::Pen::Tip::FINE = 5   : int
+> b::Pen::FINE
+  b::Pen::FINE = 5   : int
+> Kind::Red
+  Kind::Red = <there is no Kind::Red here>   : 
+> sparse[6000]
+  sparse[6000] = 60   : int
+> small[5]
+  small[5] = 50   : int
+> label == "abc"
+  label == "abc" = true   : bool
+> label.size()
+  label.size() = 3   : unsigned long
+> full.size()
+  full.size() = 16   : unsigned long
+> handle
++ handle = {name="two", hits=2}   : Handle
+> handle.hits
+  handle.hits = 2   : int
+> handle.name
++ handle.name = "two"   : Label
+> handle->hits
+  handle->hits = 2   : int
+> handle + 1
+  handle + 1 = 3   : unsigned int
+> ticket
++ ticket = 0x* {name="three", hits=3}   : Ticket
+> *ticket
++ *ticket = {name="three", hits=3}   : Item
+> ticket->name
++ ticket->name = "three"   : Label
+> (*ticket).hits
+  (*ticket).hits = 3   : int
+> &*ticket
++ &*ticket = 0x* {name="three", hits=3}   : Item *
+> alignof(Item)
+  alignof(Item) = 4   : unsigned long
+> alignof(iz) == sizeof(iz)
+  alignof(iz) == sizeof(iz) = true   : bool
+> is(Label, L*l)
+  is(Label, L*l) = true   : bool
+> is(Label, Item)
+  is(Label, Item) = false   : bool
+> is(Label
+  is(Label = <it is to be: is(type, name)>   : 
+> pairs[1]
+  pairs[1] = 10   : int
+> pairs[22]
+  pairs[22] = 20   : int
+> pairs[#2]
+  pairs[#2] = 30   : int
+> rights[&both[2]]
+  rights[&both[2]] = 30   : int
+> rights[right]
+  rights[right] = 20   : int
+> rights[right + 1]
+  rights[right + 1] = <it has no such key>   : 
+> rights[0]
+  rights[0] = <it has no such key>   : 
+> aliases[5]
+  aliases[5] = 4   : int
+> aliases[0]
+  aliases[0] = 2   : int
+> aliases[1234]
+  aliases[1234] = <it has no such key>   : 
+> aliases.size()
+  aliases.size() = 2   : unsigned long
+> sizeof(**nowhere)
+  sizeof(**nowhere) = 4   : unsigned long
+> sizeof(nowhere[0][0])
+  sizeof(nowhere[0][0]) = 4   : unsigned long
+> **nowhere
+  **nowhere = <it is a null pointer>   : int
+> quad*2
+  quad*2 = 5   : double
+> quad + 1 > 3
+  quad + 1 > 3 = true   : bool
+> sizeof(Same)
+  sizeof(Same) = 4   : unsigned long
+> ((Same *)&inside)->c
+  ((Same *)&inside)->c = 5   : short
+> outside.b
+  outside.b = 2   : int
+> t5[65535]
+  t5[65535] = 131070   : int
+> t5[65536]
+  t5[65536] = <it has no such key>   : 
+> (Twin)-1
+  (Twin)-1 = 5   : int
+> (Twin)*2
+  (Twin)*2 = 12   : int
+> sizeof(Twin)
+  sizeof(Twin) = 4   : unsigned long
+> sizeof(struct Twin)
+  sizeof(struct Twin) = 16   : unsigned long
+> &halves.hi
+  &halves.hi = <it has no address of its own>   : 
+> halves.hi*2
+  halves.hi*2 = 18   : int
+> h1.sum,s
++ h1.sum,s = 0x* "\x12"   : char *
+> bytes.s,s
++ bytes.s,s = 0x* "hi"   : char *
+> lasso.empty()
+  lasso.empty() = false   : bool
+> lasso.front()
+  lasso.front() = 1   : int
+> lasso.back()
+  lasso.back() = <it goes in circles>   : 
+> astray.empty()
+  astray.empty() = false   : bool
+> t1.empty()
+  t1.empty() = true   : bool
+> t1.front()
+  t1.front() = <it is empty>   : 
+> shut.front()
+  shut.front() = <front() can't be called>   : 
+> lasso.size()
+  lasso.size() = <it goes in circles>   : 
+> n & 4 == 0
+  n & 4 == 0 = 0   : int
+> &unused
+  &unused = <the linker left it out, as nothing uses it>   : int
+> yes ? 1 : 2
+  yes ? 1 : 2 = 1   : int
+> !yes
+  !yes = false   : bool
+> yes && 1
+  yes && 1 = true   : bool
+> no ? 1 : 2
+  no ? 1 : 2 = 2   : int
+> no || 0
+  no || 0 = false   : bool
+> yes == 0
+  yes == 0 = true   : bool
+> chain[2]
+  chain[2] = 3   : int
+> more[4]
+  more[4] = <it ends too soon>   : 
+> wheel[5]
+  wheel[5] = <it is past the end>   : 
+> line.size()
+  line.size() = 3   : unsigned long
+> wheel.size()
+  wheel.size() = 2   : unsigned long
+> face == "\U0001f600 ok"
+  face == "\U0001f600 ok" = true   : bool
+> h1.sum == h2.sum
+  h1.sum == h2.sum = false   : bool
+> h1.sum != h2.sum
+  h1.sum != h2.sum = true   : bool
+> h1.sum == h3.sum
+  h1.sum == h3.sum = true   : bool
+> raw == "hi"
+  raw == "hi" = true   : bool
+> (char *)label.buf == "abc"
+  (char *)label.buf == "abc" = true   : bool
+> &label.buf[0] == "abc"
+  &label.buf[0] == "abc" = true   : bool
+> text == "hello"
+  text == "hello" = true   : bool
+> text + 1 == "ello"
+  text + 1 == "ello" = true   : bool
+> text == "hell"
+  text == "hell" = false   : bool
+> (void *)text == text
+  (void *)text == text = true   : bool
+> "abc" == "abc"
+  "abc" == "abc" = true   : bool
+> n = 5
+  n = 5 = <nothing is changed here>   : 
+> n += 1
+  n += 1 = <nothing is changed here>   : 
+> n <<= 1
+  n <<= 1 = <nothing is changed here>   : 
+> n == 5
+  n == 5 = true   : bool
+> n >= 5
+  n >= 5 = true   : bool
+> n++
+  n++ = <nothing is changed here>   : 
+> --n
+  --n = <nothing is changed here>   : 
+> - -n
+  - -n = 5   : int
+> run(1)
+  run(1) = <nothing is called here>   : 
+> odd(2)
+  odd(2) = <nothing is called here>   : 
+> nosuch(2)
+  nosuch(2) = <nothing is called here>   : 
+> (nosuch)(2)
+  (nosuch)(2) = <there is no nosuch here>   : 
+> ((Leaf *)base)->l
+  ((Leaf *)base)->l = <it can't be cast to that>   : 
+> (Leaf *)base == &leaf
+  (Leaf *)base == &leaf = <it can't be cast to that>   : 
+> ((Mid *)base)->m
+  ((Mid *)base)->m = <it can't be cast to that>   : 
+> dump[2]
+  dump[2] = 0x55 'U'   : unsigned char
+> any(1)
+  any(1) = <nothing is called here>   : 
+> nosuch
+  nosuch = <there is no nosuch here>   : 
+> nosuch::x
+  nosuch::x = <there is no nosuch::x here>   : 
+> (nosuch)n
+  (nosuch)n = <there is no nosuch here>   : 
+> (nosuch *)any
+  (nosuch *)any = <there is no nosuch here>   : 
+> static_cast<nosuch>(n)
+  static_cast<nosuch>(n) = <there is no such type here>   : 
+> sizeof(nosuch)
+  sizeof(nosuch) = <there is no nosuch here>   : 
+> alignof(nosuch)
+  alignof(nosuch) = <its alignment isn't known>   : 
+> '\q'
+  '\q' = <there is no such escape>   : 
+> 'ab'
+  'ab' = <it isn't a character>   : 
+> ''
+  '' = <it isn't a character>   : 
+> 'a
+  'a = <it lacks its closing quote>   : 
+> "abc
+  "abc = <it lacks its closing quote>   : 
+> 08
+  08 = <it isn't a number>   : 
+> 0x
+  0x = <it isn't a number>   : 
+> 0b12
+  0b12 = <it isn't a number>   : 
+> 12q
+  12q = <it isn't a number>   : 
+> 1.5.2
+  1.5.2 = <it isn't a number>   : 
+> 0x1.8p3
+  0x1.8p3 = <it isn't a number>   : 
+> 99999999999999999999
+  99999999999999999999 = <it isn't a number>   : 
+> 18446744073709551615
+  18446744073709551615 = 18446744073709551615   : unsigned long long
+> 1 << 32
+  1 << 32 = <it shifts by more bits than there are>   : 
+> 1 << -1
+  1 << -1 = <it shifts by more bits than there are>   : 
+> 1ll << 32
+  1ll << 32 = 4294967296   : long long
+> 1/zero
+  1/zero = <it divides by zero>   : 
+> 1%zero
+  1%zero = <it divides by zero>   : 
+> 1.0/zero
+  1.0/zero = inf   : double
+> least/-1
+  least/-1 = <it is more than its type can have>   : 
+> least%-1
+  least%-1 = 0   : int
+> (int)1e300
+  (int)1e300 = <it is more than its type can have>   : int
+> (unsigned)-1.5
+  (unsigned)-1.5 = <it is more than its type can have>   : unsigned int
+> (unsigned char)255.9
+  (unsigned char)255.9 = 255   : unsigned char
+> (int)(1.0/zero)
+  (int)(1.0/zero) = <it is more than its type can have>   : int
+> n ? 1
+  n ? 1 = <it lacks a :>   : 
+> (n
+  (n = <it lacks a )>   : 
+> data[1
+  data[1 = <it lacks a ]>   : 
+> n 5
+  n 5 = <there is more after it than it can have>   : 
+> data + 1.5
+  data + 1.5 = <it isn't for fractions>   : 
+> -data
+  -data = <it isn't for pointers>   : 
+> data*2
+  data*2 = <it isn't for pointers>   : 
+> data + data
+  data + data = <it isn't for pointers>   : 
+> ~1.5
+  ~1.5 = <it isn't for fractions>   : 
+> 1.5 % 2
+  1.5 % 2 = <it isn't for fractions>   : 
+> 1.5 << 1
+  1.5 << 1 = <it isn't for fractions>   : 
+> *n
+  *n = <it isn't a pointer>   : 
+> n.x
+  n.x = <it has no members>   : 
+> n->x
+  n->x = <it has no members>   : 
+> n[0]
+  n[0] = <it has no elements>   : 
+> data[1.5]
+  data[1.5] = <its index isn't a whole number>   : 
+> data[9]
+  data[9] = <it is past the array's end>   : int
+> &data[9] == data + 9
+  &data[9] == data + 9 = true   : bool
+> *null
+  *null = <it is a null pointer>   : int
+> null[2]
+  null[2] = <it is a null pointer>   : int
+> &null[2]
++ &null[2] = 0x8 {0}   : int *
+> null,3
+  null,3 = <it is a null pointer>   : int[3]
+> data,3
++ data,3 = {1, 2, 3}   : int[3]
+> data,0
+  data,0 = {}   : int[0]
+> data,[n]
++ data,[n] = {1, 2, 3, 4, 5}   : int[5]
+> data,2,x
++ data,2,x = {0x1, 0x2}   : int[2]
+> data,z
+  data,z = <there is no such format>   : int[6]
+> data,-1
+  data,-1 = <there is no such format>   : int[6]
+> (void)n
+  (void)n = <it can't be cast to that>   : 
+> (Pair)n
+  (Pair)n = <it can't be cast to that>   : Pair
+> (Pair)items[1]
++ (Pair)items[1] = {key=22, val=20}   : Pair
+> chain == chain
+  chain == chain = <it isn't a number>   : 
+> regs == word
+  regs == word = <it isn't a number>   : 
+> later
+  later = 0x0   : Later<int, 3> *
+> boxes
++ boxes = {b={x=5}}   : Boxes<Box, int>
+> this
+  this = <there is no this here>   : 
+> #
+  # = <it isn't a variable>   : 
+> n#2
+  n#2 = <there is no n here>   : 
+== 1 rings[0]
+- rings[0] = {next=0x*, v=3}   : Ring
+    [view] = <line 4: it is nested too deep>   : 
+    next = 0x* {next=0x*, v=1}   : Ring *
+    v = 3   : int
+  + [raw]
+== 1 circles[0]
+- circles[0] = 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then ...   : Circle
+  + next = 0x* 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then 2 then 1 then ...   : Circle *
+    v = 1   : int
+== 1 bank
+- bank = [4] {0xa, 0x14, 0x1e, 0x28}   : Bank
+    [0] = 0xa   : u32
+    [1] = 0x14   : u32
+    [2] = 0x1e   : u32
+    [3] = 0x28   : u32
+  + [raw]
+== 1 astray
+- astray = [1+] {1, <it has no nosuch>}   : Astray
+    [0] = 1   : int
+     = <it has no nosuch>   : 
+  + [raw]
+== 1 lasso
+- lasso = [3+] {1, 2, 3, <it goes in circles>}   : Lasso
+    [0] = 1   : int
+    [1] = 2   : int
+    [2] = 3   : int
+     = <it goes in circles>   : 
+  + [raw]
+== 1 word
+  word = 0x*   : Word
+== 1 small
+- small = [1] {5: 50}   : Table
+    [5] = 50   : int
+  + [raw]
+== 1 halved
+- halved = [3] {1, 2, 3}   : Halved
+    [0] = 1   : int
+    [1] = 2   : int
+    [2] = 3   : int
+  + [raw]
+== 1 handle
+- handle = {name="two", hits=2}   : Handle
+  + name = "two"   : Label
+    hits = 2   : int
+    [raw]
+== 1 ticket ticket.name
+- ticket = 0x* {name="three", hits=3}   : Ticket
+  + name = "three"   : Label
+    hits = 3   : int
+    [raw]
+== 1 shut
+- shut = {data=0x* (outside of memory), len=3}   : Shut
+    [view] = <line 40: its address is outside of memory>   : 
+    data = 0x* (outside of memory)   : int *
+    len = 3   : iz
+@ pairs
+  pairs[1] = 10
+  pairs[22] = 20
+  pairs[#2] = 30
+  pairs[333] = 40
+  pairs,! = ...
+@ small
+  small[5] = 50
+  small,! = ...
+@ handle
+  handle.name = "two"
+  handle.hits = 2
+  handle,! = ...
+@ ticket
+  ticket->name = "three"
+  ticket->hits = 3
+  ticket,! = ...
+@ halved
+  halved[0] = 1
+  halved[1] = 2
+  halved[2] = 3
+  halved,! = ...
+@ (Pair *)any
+  ((Pair *)any)->key = 1
+  ((Pair *)any)->val = 10
+@ items + 1
+  (items + 1)->key = 22
+  (items + 1)->val = 20
+@ n ? &pool[1] : 0
+  (n ? &pool[1] : 0)->name = "one"
+  (n ? &pool[1] : 0)->hits = 1
+@ data + 1
+  *(data + 1) = 2
+@ n ? data : 0
+  (n ? data : 0)[0] = 1
+  (n ? data : 0)[1] = 2
+  (n ? data : 0)[2] = 3
+  (n ? data : 0)[3] = 4
+  (n ? data : 0)[4] = 5
+  (n ? data : 0)[5] = 6
+@ dump
+  dump[0] = 0x12
+  dump[1] = 0x0
+  dump[2] = 0x55 'U'
+  dump[3] = 0x0
+  dump,! = ...
+@ data,3
+  (data,3)[0] = 1
+  (data,3)[1] = 2
+  (data,3)[2] = 3
+@ *(Pairs *)&pairs
+  (*(Pairs *)&pairs)[1] = 10
+  (*(Pairs *)&pairs)[22] = 20
+  (*(Pairs *)&pairs)[#2] = 30
+  (*(Pairs *)&pairs)[333] = 40
+  *(Pairs *)&pairs,! = ...
+@ (Pairs *)&pairs
+  (*((Pairs *)&pairs))[1] = 10
+  (*((Pairs *)&pairs))[22] = 20
+  (*((Pairs *)&pairs))[#2] = 30
+  (*((Pairs *)&pairs))[333] = 40
+  *((Pairs *)&pairs),! = ...
+@ chain
+  chain[0] = 1
+  chain[1] = 2
+  chain[2] = 3
+  chain,! = ...
+@ more
+  more[0] = 1
+  more[1] = 2
+  more[2] = 3
+   = it ends too soon
+  more,! = ...
+@ yes
+== 1 wheel
+- wheel = [2] {1, 2}   : Wheel
+    [0] = 1   : int
+    [1] = 2   : int
+  + [raw]
+== 1 huge
+- huge = {data=0x*, len=4294967280}   : Huge
+    [view] = <line 51: its count can't be right>   : 
+  + data = 0x* {1}   : int *
+    len = 4294967280   : u32
+== 1 lost
+- lost = {data=0x0, len=2}   : Huge
+    [view] = <line 51: its address is outside of memory>   : 
+    data = 0x0   : int *
+    len = 2   : u32
+== 1 no
+- no = nothing   : Maybe
+    ok = false   : bool
+    val = 7   : int

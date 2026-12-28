@@ -1,0 +1,81 @@
+# For tests/guests/odd.cpp: rules that are unusual, or wrong
+
+# They lead around in circles
+Ring        show *next
+Circle      say {v} then {*next}
+
+# Formats, which are for what they follow alone
+Regs        say {size} bytes, {flags,x}, {size}
+Word        show bits,x
+Bank        each[4] r[$i],x
+
+# A hash table with open addressing
+Table       each[cap] slots[$i].key => slots[$i].val where slots[$i].used
+
+# Keys that are pointers, and ones that are references, as are the flags
+Rights      each[len] items[$i].key => items[$i].val
+Aliases     each[len] items[$i].key => items[$i].val where items[$i].used
+
+# An array of text, up to a null
+Label       text buf
+
+# A name that is a member's too
+Halved
+    let size = size/2
+    array[size] data
+
+# Keys that come more than once
+Pairs       each[len] items[$i].key => items[$i].val
+
+Tagged
+    if kind == Kind::Num:  say wrong
+    if kind == Other::Num: say number {num}
+    say none
+
+# Numbers that stand for something
+Handle      show ::pool[*this]
+Ticket      show &::pool[*this]
+
+# What it's to show is nowhere
+Shut        array[len] data
+
+# Lists whose count is right or wrong, or that have none
+Chain       list[count] head, next, v
+Wheel       list head, next, v
+
+# One that goes in circles further on, and one whose link isn't there
+Lasso       list head, next, v
+Astray      list head, nosuch, v
+
+# A count that can't be right
+Huge        array[len] data
+
+# Text of units of 16 bits, with a surrogate pair
+Units       text[n] s
+
+# A name that begins with a $
+Money       say {$x} dollars
+
+# Quotes, in which there is what else would end that
+Mark
+    if c == ": ": say colon
+    if c == ",": say comma {c == "," ? 1 : 2}
+    say other {c == "}" ? "brace" : "}"}
+
+# Bytes that are text
+Bytes       show s,s
+
+# In the *, all < have their >
+Nest<*Box<*>>  say a box
+
+# What holds though its value is 0
+Maybe
+    bool ok
+    if ok: show val
+    say nothing
+
+# In hexadecimal, each of them
+Dump        array[len] data,x
+
+# Before libc++'s own
+std::vector<*>  say mine

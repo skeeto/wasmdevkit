@@ -15,7 +15,7 @@ frames 40
 expect hover 79:34 s=25
 click 19 654
 frames 2
-expect vars argc=1|v={x=3, y=4}|x=3|y=4|s=25|t=104|f=24|g=100|list={__layout_={__begin_=0x11880, __size_=3, __capacity_=3, __alloc_={}}}|text={__rep_={__s={__data_="hi", __padding_={}, __size_=2, __is_long_=0}, __l={__data_=0x6968 "", __size_=0, __cap_=33554432, __is_long_=0}}, __alloc_={}}
+expect vars argc=1|v={x=3, y=4}|x=3|y=4|s=25|t=104|f=24|g=100|list=[3] {3, 2, 1}|text="hi"
 click 19 654
 key Ctrl+Shift+F5
 wait ready

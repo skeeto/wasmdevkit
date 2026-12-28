@@ -1,0 +1,83 @@
+# types.views: how wasm-debug shows values of a program's own types
+#
+# An example, for the types of tests/guests/mine.cpp. The debugger looks for
+# a file named types.views in the module's folder, then in those above it, and
+# takes the first. After an edit it reads that again once its window has the
+# keyboard. Rules for C++'s library are built in, and come after these.
+#
+# A rule is a type's name and what to show for it: on the same line, or on
+# lines after it that are indented. In the name, * stands for anything and \*
+# for a star, and its namespace can be left out. Only the first rule for a
+# type counts. It's also for what a pointer to the type points to.
+#
+#     show EXPR                         another value in place of this one
+#     text[N] POINTER                   N characters, or without [N] up to a 0
+#     array[N] POINTER                  N elements
+#     bits[N] POINTER                   N bits
+#     each[N] ITEM                      N items, $i being the number of each
+#     list[N] HEAD, NEXT, ITEM          a linked list
+#     tree[N] ROOT, LEFT, RIGHT, ITEM   a binary tree, in order
+#     trie[N] ROOT, LINKS, ITEM         a tree whose nodes have arrays of links
+#     nth[N] HEAD, NEXT, ITEM           the item of a list that has N before it
+#     bases EXPR                        the value's base classes
+#     say TEXT                          text, where {EXPR} is a value
+#     bool EXPR                         whether it holds, for !x and x && y
+#     name TEXT                         what to call the type
+#     let NAME = EXPR                   a name for the lines after it to use
+#
+# A list, tree or trie without [N] goes on to its end. ITEM can be KEY =>
+# ITEM, and can be followed by "where COND", which leaves out the others.
+#
+# If there are several lines, the first that works is what shows. A line that
+# begins with "if COND:" needs that to be true, and all need what they read to
+# be in memory. After a "say", the next that works is what opens under it. If
+# none does, as with a variable that has no value yet, the members show.
+#
+# Expressions are those of the Watch pane. Their names are the members of the
+# value, or for NEXT, LEFT, RIGHT, LINKS, ITEM, KEY and COND those of a node,
+# and "this" is its address. $0 is the type's first template argument, $1 the
+# second, and $# how many there are. Of another type, those are T<0>, T<1> and
+# so on. A type can also be typeof(EXPR), and is(T, NAME) tells whether its
+# name is that, where * stands for anything as well.
+
+# A hash trie that is a map. The order is that of its hashes
+Map<*>
+    trie this, child, key => val
+
+# One that is a set
+IntSet
+    trie this, link, key
+
+# A list from any of its nodes on
+Node
+    list this, next, value
+
+# A ring, which ends where it began
+Task
+    list this, next, name
+
+Tree
+    tree this, left, right, key
+
+# A pointer with a length, and perhaps a capacity, shows what it points to
+# without a rule, as Str does. With one it opens to only its elements
+Slice<*>
+    array[len] data
+
+# And this has more in it
+Buf
+    text[len] data
+
+Arena
+    say {end - beg} bytes left
+
+# A circular buffer, with room for $1
+Ring<*>
+    each[count] items[(head + $i)%$1]
+
+# A tagged union
+Value
+    if kind == K_NUM:  show num
+    if kind == K_STR:  show str
+    if kind == K_LIST: show list
+    say none

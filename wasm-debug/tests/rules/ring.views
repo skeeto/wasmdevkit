@@ -1,0 +1,3 @@
+# Ours
+Ring<*>
+    each[count] items[(head + $i)%$1]

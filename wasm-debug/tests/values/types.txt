@@ -1,0 +1,765 @@
+# What values_test.cpp is to find in types.cpp, built with -O0
+
+== 1
++ s = "hello"   : string
++ big = "a long string that does not fit in the small buffer"   : string
+  none = ""   : string
++ nul = "a\0b"   : string
++ exact = "qqqqqqqqqq"   : string
++ sv = "a long string that does not fit in the small buffer"   : string_view
+  svnull = ""   : string_view
++ w = "wide"   : wstring
++ u16 = "sixteen é"   : u16string
++ u32 = "32"   : u32string
++ u8s = "été"   : u8string
++ ref = "hello"   : string &
++ ptr = 0x* "a long string that does not fit in the small buffer"   : string *
++ path = "/usr/local/include"   : path
+  oss = <its type isn't defined in the debug info>   : ostringstream
+> s[1]
+  s[1] = 101 'e'   : char
+> s == "hello"
+  s == "hello" = true   : bool
+> big == s
+  big == s = false   : bool
+> *ptr
++ *ptr = "a long string that does not fit in the small buffer"   : string
+> ptr->__rep_.__s.__is_long_
+  ptr->__rep_.__s.__is_long_ = 1   : unsigned char
+> s,!
++ s,! = {__rep_={__s={__data_="hello", __padding_={}, __size_=5, __is_long_=0}, __l={__data_=0x* (outside of memory), __size_=111, __cap_=83886080, __is_long_=0}}, __alloc_={}}   : string
+> nul[1]
+  nul[1] = 0   : char
+> s[5]
+  s[5] = <it is past the end>   : 
+> w[1]
+  w[1] = 105   : wchar_t
+> u16
++ u16 = "sixteen é"   : u16string
+> s.size()
+  s.size() = 5   : unsigned long
+> s.empty()
+  s.empty() = false   : bool
+> none.empty()
+  none.empty() = true   : bool
+> big.length() == s.size()
+  big.length() == s.size() = false   : bool
+> s.find("l")
+  s.find("l") = <find() can't be called>   : 
+> s.find()
+  s.find() = <find() can't be called>   : 
+> w == L"wide"
+  w == L"wide" = true   : bool
+> u16 == u"sixteen \u00e9"
+  u16 == u"sixteen \u00e9" = true   : bool
+> u16 == "sixteen \u00e9"
+  u16 == "sixteen \u00e9" = true   : bool
+> u16 == "sixteen"
+  u16 == "sixteen" = false   : bool
+> sv == big
+  sv == big = true   : bool
+> nul == "a\0b"
+  nul == "a\0b" = true   : bool
+> nul == "a"
+  nul == "a" = false   : bool
+> ptr->size()
+  ptr->size() = 51   : unsigned long
+> s.back(),c
+  s.back(),c = 111 'o'   : char
+> sizeof(s)
+  sizeof(s) = 12   : unsigned long
+== 1 s
+- s = "hello"   : string
+    [0] = 104 'h'   : char
+    [1] = 101 'e'   : char
+    [2] = 108 'l'   : char
+    [3] = 108 'l'   : char
+    [4] = 111 'o'   : char
+  + [raw]
+== 1 big big[3]
+- big = "a long string that does not fit in the small buffer"   : string
+    [0] = 97 'a'   : char
+    [1] = 32 ' '   : char
+    [2] = 108 'l'   : char
+    [3] = 111 'o'   : char
+    [4] = 110 'n'   : char
+    [5] = 103 'g'   : char
+    [6] = 32 ' '   : char
+    [7] = 115 's'   : char
+    [8] = 116 't'   : char
+    [9] = 114 'r'   : char
+    [10] = 105 'i'   : char
+    [11] = 110 'n'   : char
+    [12] = 103 'g'   : char
+    [13] = 32 ' '   : char
+    [14] = 116 't'   : char
+    [15] = 104 'h'   : char
+    [16] = 97 'a'   : char
+    [17] = 116 't'   : char
+    [18] = 32 ' '   : char
+    [19] = 100 'd'   : char
+    ...
+  + [raw]
+== 2
++ vi = [5] {1, 2, 3, 4, 5}   : vector<int>
+  vnone = {}   : vector<int>
++ vb = [4] 1011   : vector<bool>
++ vbig = [70] 1110111111111111111111111111111111111111111111111111111111111111...   : vector<bool>
++ vv = [3] {{1}, {2, 3}, {}}   : vector<vector<int>>
++ vs = [3] {"one", "two", "a string of more than ten bytes"}   : vector<string>
++ vp = [2] {{x=1, y=2}, {x=3, y=4}}   : vector<Point>
++ vc = [2] {97 'a', 98 'b'}   : vector<char>
++ vu = [4] {255, 254, 1, 2}   : vector<unsigned char>
++ a4 = {4, 3, 2, 1}   : array<int, 4>
++ a0 = {}   : array<int, 0>
++ as = {"x", "y"}   : array<string, 2>
++ sp = [5] {1, 2, 3, 4, 5}   : span<int>
++ sp3 = [3] {2, 3, 4}   : span<int, 3>
++ dq = [1470] {1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037, 1038, 1039, 1040, 1041, 1042, 1043, 1044, 1045, ...}   : deque<int>
+  dnone = {}   : deque<int>
++ ds = [2] {"p", "q"}   : deque<string>
++ li = [3] {10, 20, 30}   : list<int>
+  lnone = {}   : list<int>
++ ls = [2] {"L1", "L2"}   : list<string>
++ fl = [3] {7, 8, 9}   : forward_list<int>
+  fnone = {}   : forward_list<int>
++ il = [3] {5, 6, 7}   : initializer_list<int>
++ st = [2] {1, 2}   : stack<int>
++ qu = [2] {3, 4}   : queue<int>
++ pq = [3] {9, 3, 4}   : priority_queue<int>
+> vi[2] + 1
+  vi[2] + 1 = 4   : int
+> vi[5]
+  vi[5] = <it is past the end>   : 
+> vi[-1]
+  vi[-1] = <it is past the end>   : 
+> vv[1][1]
+  vv[1][1] = 3   : int
+> vs[2]
++ vs[2] = "a string of more than ten bytes"   : string
+> vs[2][3]
+  vs[2][3] = 116 't'   : char
+> vp[1].x <= vp[0].y
+  vp[1].x <= vp[0].y = false   : bool
+> dq[0]
+  dq[0] = 1030   : int
+> dq[1469]
+  dq[1469] = 2499   : int
+> dq[1470]
+  dq[1470] = <it is past the end>   : 
+> li[2]
+  li[2] = 30   : int
+> ls[1]
++ ls[1] = "L2"   : string
+> fl[1]
+  fl[1] = 8   : int
+> vb[1]
+  vb[1] = false   : bool
+> vbig[3]
+  vbig[3] = false   : bool
+> st[0]
+  st[0] = 1   : int
+> as[1]
++ as[1] = "y"   : string
+> sp3[2],x
+  sp3[2],x = 0x4   : int
+> a4[1] * 2.5
+  a4[1] * 2.5 = 7.5   : double
+> vi,!
++ vi,! = {__layout_={__begin_=0x*, __size_=5, __capacity_=5, __alloc_={}}}   : vector<int>
+> vi.size()
+  vi.size() = 5   : unsigned long
+> vi.back()
+  vi.back() = 5   : int
+> vi.front()
+  vi.front() = 1   : int
+> vi.size() - 1
+  vi.size() - 1 = 4   : unsigned long
+> vi.empty()
+  vi.empty() = false   : bool
+> vi.at(1)
+  vi.at(1) = <at() can't be called>   : 
+> dq.size()
+  dq.size() = 1470   : unsigned long
+> dq.back()
+  dq.back() = 2499   : int
+> li.size()
+  li.size() = 3   : unsigned long
+> li.back()
+  li.back() = 30   : int
+> fl.size()
+  fl.size() = 3   : unsigned long
+> fl.back()
+  fl.back() = 9   : int
+> vb.back()
+  vb.back() = true   : bool
+> st.size()
+  st.size() = 2   : unsigned long
+> a4.size()
+  a4.size() = 4   : unsigned long
+> a4.back()
+  a4.back() = 1   : int
+== 2 vi
+- vi = [5] {1, 2, 3, 4, 5}   : vector<int>
+    [0] = 1   : int
+    [1] = 2   : int
+    [2] = 3   : int
+    [3] = 4   : int
+    [4] = 5   : int
+  + [raw]
+== 2 vp vp[1]
+- vp = [2] {{x=1, y=2}, {x=3, y=4}}   : vector<Point>
+  + [0] = {x=1, y=2}   : Point
+  - [1] = {x=3, y=4}   : Point
+      x = 3   : int
+      y = 4   : int
+  + [raw]
+== 2 dq
+- dq = [1470] {1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037, 1038, 1039, 1040, 1041, 1042, 1043, 1044, 1045, ...}   : deque<int>
+    [0] = 1030   : int
+    [1] = 1031   : int
+    [2] = 1032   : int
+    [3] = 1033   : int
+    [4] = 1034   : int
+    [5] = 1035   : int
+    [6] = 1036   : int
+    [7] = 1037   : int
+    [8] = 1038   : int
+    [9] = 1039   : int
+    [10] = 1040   : int
+    [11] = 1041   : int
+    [12] = 1042   : int
+    [13] = 1043   : int
+    [14] = 1044   : int
+    [15] = 1045   : int
+    [16] = 1046   : int
+    [17] = 1047   : int
+    [18] = 1048   : int
+    [19] = 1049   : int
+    ...
+  + [raw]
+== 2 li
+- li = [3] {10, 20, 30}   : list<int>
+    [0] = 10   : int
+    [1] = 20   : int
+    [2] = 30   : int
+  + [raw]
+== 2 vb
+- vb = [4] 1011   : vector<bool>
+    [0] = true   : bool
+    [1] = false   : bool
+    [2] = true   : bool
+    [3] = true   : bool
+  + [raw]
+== 2 vi,!
+- vi,! = {__layout_={__begin_=0x*, __size_=5, __capacity_=5, __alloc_={}}}   : vector<int>
+  + __layout_ = {__begin_=0x*, __size_=5, __capacity_=5, __alloc_={}}   : __vector_layout<int, allocator<int>>
+== 3
++ m = [4] {1: "one", 2: "two", 3: "three", 5: "five"}   : map<int, string>
++ ms = [3] {"a": 1, "b": 2, "c": 3}   : map<string, int>
+  mnone = {}   : map<int, int>
++ s = [3] {7, 8, 9}   : set<int>
++ ss = [2] {"alpha", "beta"}   : set<string>
++ mm = [3] {0: 122 'z', 1: 120 'x', 1: 121 'y'}   : multimap<int, char>
++ mst = [3] {2, 4, 4}   : multiset<int>
++ um = [3] {"three": 3, "two": 2, "one": 1}   : unordered_map<string, int>
+  unone = {}   : unordered_map<int, int>
++ us = [3] {300, 200, 100}   : unordered_set<int>
++ umm = [2] {1: 10, 1: 11}   : unordered_multimap<int, int>
++ uss = [2] {"s2", "s1"}   : unordered_set<string>
++ mm2 = [2] {1: {2: 3}, 4: {}}   : map<int, map<int, int>>
++ mn = [1] {{first="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", last="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}: 1}   : map<Name, int>
+> m[3]
++ m[3] = "three"   : string
+> m[4]
+  m[4] = <it has no such key>   : 
+> ms["b"]
+  ms["b"] = 2   : int
+> ms["d"]
+  ms["d"] = <it has no such key>   : 
+> um["three"]
+  um["three"] = 3   : int
+> um["three"] == 3 && !unone[1]
+  um["three"] == 3 && !unone[1] = <it has no such key>   : 
+> mm[1]
+  mm[1] = 120 'x'   : char
+> mm2[1][2]
+  mm2[1][2] = 3   : int
+> mm2[4]
+  mm2[4] = {}   : map<int, int>
+> s[#0]
+  s[#0] = 7   : int
+> m[#3]
++ m[#3] = "five"   : string
+> us[200]
+  us[200] = <it is past the end>   : 
+> m.size()
+  m.size() = 4   : unsigned long
+> mm.size()
+  mm.size() = 3   : unsigned long
+> um.empty()
+  um.empty() = false   : bool
+> m.back()
++ m.back() = "five"   : string
+== 3 m m["2"]
+- m = [4] {1: "one", 2: "two", 3: "three", 5: "five"}   : map<int, string>
+  + [1] = "one"   : string
+  + [2] = "two"   : string
+  + [3] = "three"   : string
+  + [5] = "five"   : string
+  + [raw]
+== 3 ms
+- ms = [3] {"a": 1, "b": 2, "c": 3}   : map<string, int>
+    ["a"] = 1   : int
+    ["b"] = 2   : int
+    ["c"] = 3   : int
+  + [raw]
+== 3 s
+- s = [3] {7, 8, 9}   : set<int>
+    [0] = 7   : int
+    [1] = 8   : int
+    [2] = 9   : int
+  + [raw]
+== 3 mn
+- mn = [1] {{first="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", last="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}: 1}   : map<Name, int>
+    [{first="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", last="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}] = 1   : int
+  + [raw]
+== 3 mm2 mm2[1]
+- mm2 = [2] {1: {2: 3}, 4: {}}   : map<int, map<int, int>>
+  - [1] = [1] {2: 3}   : map<int, int>
+      [2] = 3   : int
+    + [raw]
+    [4] = {}   : map<int, int>
+  + [raw]
+== 4
++ p = (1, "pair")   : pair<int, string>
++ t = (1, 2.5, "tuple")   : tuple<int, double, string>
+  o = 42   : optional<int>
++ on = nullopt   : optional<int>
++ os = "opt"   : optional<string>
+  v0 = 5   : variant<int, double, string>
+  v1 = 2.5   : variant<int, double, string>
++ v2 = "variant"   : variant<int, double, string>
+  vm = monostate   : variant<monostate, int>
+  vbad = 1   : variant<int, Oops>
+  ok = 3   : expected<int, string>
++ er = unexpected "no"   : expected<int, string>
++ an = empty   : any
+  ai = 5   : any
++ ab = "any"   : any
+> p.second
++ p.second = "pair"   : string
+> *o
+  *o = 42   : int
+> on ? 1 : 2
+  on ? 1 : 2 = 2   : int
+> os
++ os = "opt"   : optional<string>
+> *os
++ *os = "opt"   : string
+> v2
++ v2 = "variant"   : variant<int, double, string>
+> v2 == "variant"
+  v2 == "variant" = true   : bool
+> ok
+  ok = 3   : expected<int, string>
+> ab == "any"
+  ab == "any" = true   : bool
+> o.value()
+  o.value() = 42   : int
+> os.value().size()
+  os.value().size() = 3   : unsigned long
+> on.value()
+  on.value() = <it is empty>   : 
+== 4 p
+- p = (1, "pair")   : pair<int, string>
+    first = 1   : int
+  + second = "pair"   : string
+== 4 t
+- t = (1, 2.5, "tuple")   : tuple<int, double, string>
+    [0] = 1   : int
+    [1] = 2.5   : double
+  + [2] = "tuple"   : string
+  + [raw]
+== 4 os
+- os = "opt"   : optional<string>
+    [0] = 111 'o'   : char
+    [1] = 112 'p'   : char
+    [2] = 116 't'   : char
+  + [raw]
+== 4 v2
+- v2 = "variant"   : variant<int, double, string>
+    [0] = 118 'v'   : char
+    [1] = 97 'a'   : char
+    [2] = 114 'r'   : char
+    [3] = 105 'i'   : char
+    [4] = 97 'a'   : char
+    [5] = 110 'n'   : char
+    [6] = 116 't'   : char
+  + [raw]
+== 4 ab
+- ab = "any"   : any
+    [0] = 97 'a'   : char
+    [1] = 110 'n'   : char
+    [2] = 121 'y'   : char
+  + [raw]
+== 5
++ up = 0x* {x=1, y=2}   : unique_ptr<Point>
+  un = 0x0   : unique_ptr<Point>
++ ud = 0x* {x=3, y=4}   : unique_ptr<Point, Del>
++ ua = 0x* {11}   : unique_ptr<int[]>
++ us = 0x* Circle {id=7, r=2.5}   : unique_ptr<Shape>
++ ustr = 0x* "owned"   : unique_ptr<string>
++ sp = 0x* {x=5, y=6} (3 owners)   : shared_ptr<Point>
++ sp2 = 0x* {x=5, y=6} (3 owners)   : shared_ptr<Point>
+  sn = 0x0   : shared_ptr<Point>
++ alias = 0x* {5} (3 owners)   : shared_ptr<int>
++ wp = 0x* {x=5, y=6} (3 owners)   : weak_ptr<Point>
++ wx = expired   : weak_ptr<Point>
+  k = 10   : int
++ cap = {a={1, 2, 3, 0, 0, 0, 0, 0}}   : Big
++ f0 = empty   : function<int (int)>
++ f1 = int (*)(int) 0x1 twice(int)   : function<int (int)>
++ f2 = class {...} {k=10}   : function<int (int)>
++ f3 = class {...} {cap={a={1, 2, 3, 0, 0, 0, 0, 0}}}   : function<int (int)>
+  rw = 10   : reference_wrapper<int>
+  fp = 0x1 twice(int)   : int (*)(int)
+  mp = 0x4   : int Point::*
+> up->x + up->y
+  up->x + up->y = 3   : int
+> *up
++ *up = {x=1, y=2}   : Point
+> us->id
+  us->id = 7   : int
+> us->r
+  us->r = 2.5   : double
+> ((Circle *)us.__ptr_)->r
+  ((Circle *)us.__ptr_)->r = 2.5   : double
+> ua.__ptr_,4
++ ua.__ptr_,4 = {11, 22, 0, 0}   : int[4]
+> *sp
++ *sp = {x=5, y=6}   : Point
+> sp->y
+  sp->y = 6   : int
+> sp == alias
+  sp == alias = true   : bool
+> ustr
++ ustr = 0x* "owned"   : unique_ptr<string>
+> *fp
+  *fp = 0x1 twice(int)   : int (*)(int)
+> k,x
+  k,x = 0xa   : int
+> k,b
+  k,b = 0b1010   : int
+> -k,x
+  -k,x = 0x*   : int
+> (char)(k + 87)
+  (char)(k + 87) = 97 'a'   : char
+> cap.a[2]
+  cap.a[2] = 3   : long long
+> cap.a[8]
+  cap.a[8] = <it is past the array's end>   : long long
+> sizeof(cap)/sizeof(cap.a[0])
+  sizeof(cap)/sizeof(cap.a[0]) = 8   : unsigned long
+> us.get()
++ us.get() = 0x* Circle {id=7, r=2.5}   : Shape *
+> us.get()->r
+  us.get()->r = 2.5   : double
+> sp.get()->x
+  sp.get()->x = 5   : int
+> ustr->size()
+  ustr->size() = 5   : unsigned long
+== 5 us
+- us = 0x* Circle {id=7, r=2.5}   : unique_ptr<Shape>
+  + _vptr$Shape = 0x* {0x18 Circle::~Circle()}   : __vtbl_ptr_type *
+    id = 7   : int
+    r = 2.5   : double
+  + [raw]
+== 5 sp
+- sp = 0x* {x=5, y=6} (3 owners)   : shared_ptr<Point>
+    x = 5   : int
+    y = 6   : int
+  + [raw]
+== 5 ustr
+- ustr = 0x* "owned"   : unique_ptr<string>
+    [0] = 111 'o'   : char
+    [1] = 119 'w'   : char
+    [2] = 110 'n'   : char
+    [3] = 101 'e'   : char
+    [4] = 100 'd'   : char
+  + [raw]
+== 6
++ b10 = [10] 1010010101   : bitset<10>
++ b100 = [100] 1101000000000000000000000000000000000000000000000000000000000000...   : bitset<100>
++ sec = 90 s   : seconds
++ ms = 1500 ms   : milliseconds
++ ns = 1 ns   : nanoseconds
++ hr = 2 h   : hours
++ dd = 0.5 s   : duration<double>
++ tp = 1700000000000000 us   : time_point
+  ai = 5   : atomic<int>
+  ab = true   : atomic<bool>
+  ap = 0x0   : atomic<int *>
+  af = false   : atomic_flag
++ c = (1.5, -2)   : complex<double>
++ cf = (0.5, 3)   : complex<float>
+  ex = <its type isn't defined in the debug info>   : exception
++ re = "it is bad"   : runtime_error
++ le = "illogical"   : logic_error
++ oor = "range"   : out_of_range
++ oo = {runtime_error="oops", code=9}   : Oops
++ ep = {__ptr_=0x0}   : exception_ptr
++ ep2 = {__ptr_=0x*}   : exception_ptr
++ ec = 28   : error_code
+  col = Blue   : Color
+> sec
++ sec = 90 s   : seconds
+> ai + 1
+  ai + 1 = 6   : int
+> ab
+  ab = true   : atomic<bool>
+> c
++ c = (1.5, -2)   : complex<double>
+> oo.code
+  oo.code = 9   : int
+> oo
++ oo = {runtime_error="oops", code=9}   : Oops
+> col == Blue
+  col == Blue = true   : bool
+> col,d
+  col,d = 2   : Color
+> (Color)1
+  (Color)1 = Green   : Color
+> re
++ re = "it is bad"   : runtime_error
+== 6 b10
+- b10 = [10] 1010010101   : bitset<10>
+    [0] = true   : bool
+    [1] = false   : bool
+    [2] = true   : bool
+    [3] = false   : bool
+    [4] = false   : bool
+    [5] = true   : bool
+    [6] = false   : bool
+    [7] = true   : bool
+    [8] = false   : bool
+    [9] = true   : bool
+  + [raw]
+== 6 oo
+- oo = {runtime_error="oops", code=9}   : Oops
+  + runtime_error = "oops"   : runtime_error
+    code = 9   : int
+== 7
++ v = [3] {1, 2, 3}   : vector<int>
++ s = "iter"   : string
++ m = [2] {1: 2, 3: 4}   : map<int, int>
++ l = [2] {5, 6}   : list<int>
++ d = [2] {7, 8}   : deque<int>
++ u = [1] {9: 10}   : unordered_map<int, int>
++ t = [2] {11, 12}   : set<int>
++ f = [1] {13}   : forward_list<int>
++ iv = 0x* {2}   : __wrap_iter<int *>
++ ivc = 0x* {1}   : const_iterator
++ ie = 0x* {35}   : iterator
++ is = 0x* "iter"   : iterator
++ im = 0x* (1, 2)   : iterator
++ ime = end   : iterator
++ il = 0x* {5}   : iterator
++ ild = 0x* {2}   : iterator
++ id = 0x* {8}   : __deque_iterator<int, int *, int &, int **, long>
++ iu = 0x* (9, 10)   : iterator
++ it = 0x* {11}   : iterator
++ iff = 0x* {13}   : iterator
++ ir = 0x* {3}   : reverse_iterator<__wrap_iter<int *>>
+> *iv
+  *iv = 2   : int
+> *is
+  *is = 105 'i'   : char
+> *im
++ *im = (1, 2)   : pair<const int, int>
+> im->second
+  im->second = 2   : int
+> v.__layout_.__begin_ + 1 == iv
+  v.__layout_.__begin_ + 1 == iv = true   : bool
+
+== 8
++ keys = 0x* {1}   : int *
++ vals = 0x* {4}   : int *
+  len = 3   : long
++ two = {keys=0x*, vals=0x*, len=3}   : struct {...}
++ one = [3] {4, 5, 6}   : struct {...}
+  r = 7   : int
+== 8 one
+- one = [3] {4, 5, 6}   : struct {...}
+  + vals = 0x* {4}   : int *
+    len = 3   : long
+    [0] = 4   : int
+    [1] = 5   : int
+    [2] = 6   : int
+
+== 9
++ m = [6] {1: 10, 2: 20, 3: 30, 4: 40, 5: 50, 6: 60}   : map<int, int>
++ t = [5] {1, 2, 3, 4, 5}   : set<int>
++ ins = (0x* (6, 60), true)   : pair<__map_iterator<__tree_iterator<__value_type<int, int>, __tree_node<__value_type<int, int>, void *> *, long>>, bool>
++ m1 = 0x* (1, 10)   : iterator
++ m2 = 0x* (2, 20)   : iterator
++ m3 = 0x* (3, 30)   : iterator
++ m4 = 0x* (4, 40)   : iterator
++ m5 = 0x* (5, 50)   : iterator
++ t1 = 0x* {1}   : iterator
++ t2 = 0x* {2}   : iterator
++ t3 = 0x* {3}   : iterator
++ t4 = 0x* {4}   : iterator
++ t5 = 0x* {5}   : iterator
++ mx = end   : iterator
++ tx = end   : iterator
+  half = 1.5   : double
+  ll = 77   : long long
++ sp = 0x* {x=5, y=6} (2 owners)   : shared_ptr<Point>
++ fd = class {...} {half=1.5}   : function<int ()>
++ fl = class {...} {ll=77}   : function<int ()>
++ fs = class {...} {sp=0x* (2 owners)}   : function<int ()>
+  ad = 2.5   : any
+  al = 1234567890123   : any
++ ap = {x=1, y=2}   : any
+  x = 42   : int
++ str = "ref"   : string
+  orx = 42   : optional<int &>
++ orn = nullopt   : optional<int &>
++ ors = "ref"   : optional<string &>
++ vok = expected   : expected<void, int>
++ vno = unexpected 3   : expected<void, int>
+  vz = 0   : expected<int, int>
++ fno = empty   : function<int ()>
++ v = [3] {1, 2, 3}   : vector<int>
++ l = [3] {10, 20, 30}   : list<int>
++ d = [3] {7, 8, 9}   : deque<int>
++ raw = {4, 5, 6}   : int[3]
++ rv = 0x* {2}   : reverse_iterator<__wrap_iter<int *>>
++ rl = 0x* {30}   : reverse_iterator<__list_iterator<int, void *>>
++ rm = before end   : reverse_iterator<__map_iterator<__tree_iterator<__value_type<int, int>, __tree_node<__value_type<int, int>, void *> *, long>>>
++ rd = 0x* {9}   : reverse_iterator<__deque_iterator<int, int *, int &, int **, long>>
++ rr = 0x* {6}   : reverse_iterator<int *>
++ lld = [2] {1.5, 2.5}   : list<long double>
++ ild = 0x* {2.5}   : __list_iterator<long double, void *>
++ ou = 0x* {5}   : optional<unique_ptr<int>>
++ oo = {x=8, y=9}   : optional<optional<Point>>
++ vs = 0x* {6} (1 owners)   : variant<int, shared_ptr<int>>
+  np = nullptr   : nullptr_t
++ mk = [8] {"\0": 7, "\x012": 3, "\n\t\r": 6, "\"q\"\\": 5, "a\x001": 1, "r\xe9": 8, "r\xe9act": 2, "\x7f7": 4}   : map<string, int>
+  oz = 0   : optional<int>
++ on = nullopt   : optional<int>
++ db = [128] {3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, ...}   : deque<int>
++ rb = 0x* {4}   : reverse_iterator<__deque_iterator<int, int *, int &, int **, long>>
++ face = "😀!"   : u16string
++ none = 0   : error_code
++ some = 29   : error_code
++ both = {x=1, y=2, id=7, z=3}   : Both
++ square = {id=8, side=4}   : Square
++ figure = 0x* Square {id=8, side=4}   : Figure *
++ leaf = {id=7, mid=11, leaf=12}   : Leaf
++ vb = 0x* Leaf {id=7, mid=11, leaf=12}   : Shape *
++ wild = {__rep_={__s={__data_="\xf0\xff\xff\x7fd", __padding_={}, __size_=0, __is_long_=1}, __l={__data_=0x* (outside of memory), __size_=100, __cap_=112, __is_long_=1}}, __alloc_={}}   : string
++ was = 0x* "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"   : char *
+> (*ou)
++ (*ou) = 0x* {5}   : unique_ptr<int>
+> **ou
+  **ou = 5   : int
+> *vs
++ *vs = 0x* {6} (1 owners)   : shared_ptr<int>
+> oo->x
+  oo->x = 8   : int
+> sizeof(std::unique_ptr<int, std::default_delete<int>>)
+  sizeof(std::unique_ptr<int, std::default_delete<int>>) = 4   : unsigned long
+> alignof(long double)
+  alignof(long double) = 16   : unsigned long
+> oz ? 1 : 2
+  oz ? 1 : 2 = 1   : int
+> !oz
+  !oz = false   : bool
+> oz && 1
+  oz && 1 = true   : bool
+> on || 0
+  on || 0 = false   : bool
+> oz == 0
+  oz == 0 = true   : bool
+> orx ? 1 : 2
+  orx ? 1 : 2 = 1   : int
+> !orn
+  !orn = true   : bool
+> vok ? 1 : 2
+  vok ? 1 : 2 = 1   : int
+> !vno
+  !vno = true   : bool
+> vz ? 1 : 2
+  vz ? 1 : 2 = 1   : int
+> !vz
+  !vz = false   : bool
+> fd ? 1 : 2
+  fd ? 1 : 2 = 1   : int
+> !fno
+  !fno = true   : bool
+> !sp
+  !sp = false   : bool
+> !ou
+  !ou = false   : bool
+> none ? 1 : 2
+  none ? 1 : 2 = 2   : int
+> !some
+  !some = false   : bool
+> str ? 1 : 2
+  str ? 1 : 2 = <it isn't a number>   : 
+> face == "\U0001f600!"
+  face == "\U0001f600!" = true   : bool
+> face.size()
+  face.size() = 3   : unsigned long
+> figure->side
+  figure->side = 4   : int
+> ((Leaf *)vb)->leaf
+  ((Leaf *)vb)->leaf = 12   : int
+> ((Mid *)vb)->mid
+  ((Mid *)vb)->mid = 11   : int
+> (Leaf *)vb == &leaf
+  (Leaf *)vb == &leaf = true   : bool
+> vb == &leaf
+  vb == &leaf = true   : bool
+@ ou
+  **ou = 5
+  ou,! = ...
+@ oo
+  (*oo).x = 8
+  (*oo).y = 9
+  oo,! = ...
+@ vs
+  **vs = 6
+  vs,! = ...
+@ mk
+  mk["\0"] = 7
+  mk["\x012"] = 3
+  mk["\n\t\r"] = 6
+  mk["\"q\"\\"] = 5
+  mk["a\x001"] = 1
+  mk["r\xe9"] = 8
+  mk["r\xe9act"] = 2
+  mk["\x7f7"] = 4
+  mk,! = ...
+@ m
+  m[1] = 10
+  m[2] = 20
+  m[3] = 30
+  m[4] = 40
+  m[5] = 50
+  m[6] = 60
+  m,! = ...
+== 9 wild
+- wild = {__rep_={__s={__data_="\xf0\xff\xff\x7fd", __padding_={}, __size_=0, __is_long_=1}, __l={__data_=0x* (outside of memory), __size_=100, __cap_=112, __is_long_=1}}, __alloc_={}}   : string
+    [view] = <its address is outside of memory>   : 
+  + __rep_ = {__s={__data_="\xf0\xff\xff\x7fd", __padding_={}, __size_=0, __is_long_=1}, __l={__data_=0x* (outside of memory), __size_=100, __cap_=112, __is_long_=1}}   : __rep
+    __alloc_ = {}   : allocator<char>
+== 9 both
+- both = {x=1, y=2, id=7, z=3}   : Both
+    x = 1   : int
+    y = 2   : int
+  + _vptr$Shape = 0x* {0x30 more()::Both::~Both()}   : __vtbl_ptr_type *
+    id = 7   : int
+    z = 3   : int

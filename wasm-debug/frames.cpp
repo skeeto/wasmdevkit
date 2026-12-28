@@ -138,6 +138,19 @@ static Str framepointed(void *ctx, u64 i)
                                                    Str{};
 }
 
+// Where in the file the code of that function is, or -1.
+static iz frameplace(void *ctx, u64 i)
+{
+    FrameView    *v  = (FrameView *)ctx;
+    swashm_Table *t  = swashm_tableof(v->inst, 0);
+    swashm_Val    at = t ? swashm_tableget(t, i) : swashm_Val{};
+    if (at.type!=SWASHM_FUNCREF || !at.as.func) {
+        return -1;
+    }
+    swashm_Frame f = swashm_funcinfo(at.as.func);
+    return f.instance==v->inst ? (iz)swashm_debugfunc(v->g->module, f.funcidx).start : -1;
+}
+
 // Which of the locals of a frame hold something: its parameters, and what
 // the code before its place sets. No compiler has a variable in another,
 // but wasm-opt may move what sets one to past where the debug info has it.
@@ -186,14 +199,16 @@ static DwView frameview(Dbg *g, Arena *a, Arena scratch, DbgFrame *f)
     DwView         r = {};
     iz             k = linefunc(&g->src, at->frame.offset);
     swashm_Memory *m = swashm_memoryof(v->inst, 0);
-    r.d     = &g->vars;
-    r.mem   = m ? fromswashm(swashm_membytes(m)) : Str{};
-    r.read  = frameread;
-    r.namer = framepointed;
-    r.ctx   = v;
-    r.pc    = (u64)(at->frame.offset - g->code.off);
-    r.call  = f->call;
-    r.early = !f->frame && k>=0 && at->frame.offset<lineprologue(&g->src, k);
+    r.d      = &g->vars;
+    r.rules  = g->rules;
+    r.mem    = m ? fromswashm(swashm_membytes(m)) : Str{};
+    r.read   = frameread;
+    r.namer  = framepointed;
+    r.placer = frameplace;
+    r.ctx    = v;
+    r.pc     = (u64)(at->frame.offset - g->code.off);
+    r.call   = f->call;
+    r.early  = !f->frame && k>=0 && at->frame.offset<lineprologue(&g->src, k);
     dwview(&r, a);
     return r;
 }

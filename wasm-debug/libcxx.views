@@ -1,0 +1,198 @@
+R"views(# libc++'s types, as LLVM 23 has them with ABI version 2, the kit's, and in
+# the second lines or as std::__1 with version 1, that of others
+
+# Text
+std::basic_string<char, *>
+    name string
+    if __rep_.__s.__is_long_: text[__rep_.__l.__size_] __rep_.__l.__data_
+    if !__rep_.__s.__is_long_: text[__rep_.__s.__size_] __rep_.__s.__data_
+std::basic_string<*>
+    if __rep_.__s.__is_long_: text[__rep_.__l.__size_] __rep_.__l.__data_
+    if !__rep_.__s.__is_long_: text[__rep_.__s.__size_] __rep_.__s.__data_
+std::basic_string_view<char, *>
+    name string_view
+    text[__size_] __data_
+std::basic_string_view<*>       text[__size_] __data_
+std::filesystem::path           show __pn_
+
+# In a row
+std::vector<bool, *>            bits[__size_] __begin_
+std::vector<*>
+    array[__layout_.__size_] __layout_.__begin_
+    array[__layout_.__end_ - __layout_.__begin_] __layout_.__begin_
+std::array<*, 0>                say {{}}
+std::array<*>                   show __elems_
+std::span<*>
+    array[__size_] __data_
+    array[$1] __data_
+std::initializer_list<*>        array[__size_] __begin_
+std::bitset<0>                  say {{}}
+std::bitset<*>                  bits[$0] __first_
+std::__1::deque<*>
+    let block = sizeof($0)<256 ? 4096/sizeof($0) : 16
+    let at    = __start_ + $i
+    each[__size_] __map_.__begin_[at/block][at%block]
+std::deque<*>
+    let block = sizeof($0)<128 ? 512/sizeof($0) : 4
+    let at    = __start_ + $i
+    each[__size_] __map_.__begin_[at/block][at%block]
+std::stack<*>
+std::queue<*>
+std::priority_queue<*>          show c
+
+# Linked
+std::list<*>
+    let first = (typeof(__node_alloc_)<0> *)__end_.__next_
+    list[__size_] first, __next_, __value_
+std::forward_list<*>
+    let first = (typeof(__alloc_)<0> *)__before_begin_.__next_
+    list first, __next_, __value_
+std::map<*>
+std::multimap<*>
+    let root = (typeof(__tree_.__node_alloc_)<0> *)__tree_.__end_node_.__left_
+    tree[__tree_.__size_] root, __left_, __right_, __value_.first => __value_.second
+std::set<*>
+std::multiset<*>
+    let root = (typeof(__tree_.__node_alloc_)<0> *)__tree_.__end_node_.__left_
+    tree[__tree_.__size_] root, __left_, __right_, __value_
+std::unordered_map<*>
+std::unordered_multimap<*>
+    let first = (typeof(__table_.__node_alloc_)<0> *)__table_.__first_node_.__next_
+    list[__table_.__size_] first, __next_, __value_.first => __value_.second
+std::unordered_set<*>
+std::unordered_multiset<*>
+    let first = (typeof(__table_.__node_alloc_)<0> *)__table_.__first_node_.__next_
+    list[__table_.__size_] first, __next_, __value_
+
+# One of several, or none
+std::pair<*>                    say ({first}, {second})
+std::tuple<>                    say ()
+std::tuple<*>                   bases __base_
+std::__tuple_leaf<*>
+    show __value_
+    show *($1 *)this
+std::optional<*>
+    bool __engaged_
+    bool __value_
+    if __engaged_: show __val_
+    if __value_: show *__value_
+    say nullopt
+std::variant<*>
+    if __impl_.__index < $#: nth[__impl_.__index] __impl_.__data, __tail, __head.__value
+    say valueless
+std::monostate                  say monostate
+std::expected<*>
+    bool __repr_.__v.__has_val_
+    if __repr_.__v.__has_val_: show __repr_.__v.__union_.__v.__val_
+    if __repr_.__v.__has_val_: say expected
+    say unexpected {__repr_.__v.__union_.__v.__unex_}
+std::unexpected<*>              show __unex_
+std::any
+    let type = classof(__h_)<0>
+    if !__h_: say empty
+    if is(classof(__h_), _LargeHandler<*>): show *(type *)__s_.__ptr
+    show *(type *)&__s_
+std::function<*>
+    let type = funcof(__f_.__func_)<0>
+    bool !__f_.__policy_->__is_null
+    if __f_.__policy_->__is_null: say empty
+    if __f_.__policy_->__clone: say {type} {*(type *)__f_.__buf_.__large}
+    say {type} {*(type *)&__f_.__buf_}
+    say {__f_.__func_}
+
+# Pointers
+std::unique_ptr<*>              show __ptr_
+std::shared_ptr<*>
+    let owners = ((iptr *)__cntrl_)[1] + 1
+    if __cntrl_: say {__ptr_} ({owners} owners)
+    show __ptr_
+std::weak_ptr<*>
+    let owners = ((iptr *)__cntrl_)[1] + 1
+    if __cntrl_ && !owners: say expired
+    if __cntrl_: say {__ptr_} ({owners} owners)
+    show __ptr_
+std::reference_wrapper<*>       show *__f_
+
+# Iterators: what they are at
+std::__wrap_iter<*>             show __i_
+std::__deque_iterator<*>        show __ptr_
+std::reverse_iterator<*__wrap_iter<*>>
+std::reverse_iterator<*\*>
+std::reverse_iterator<*(\*)*>   show current - 1
+std::reverse_iterator<*__list_iterator<*>>
+std::reverse_iterator<*__list_const_iterator<*>>
+    let type = typeof(current)<0>
+    let most = alignof(type) - 1
+    show (type *)((uptr)(current.__ptr_->__prev_ + 1) + most & ~most)
+std::__1::reverse_iterator<*__deque_iterator<*>>
+    let type  = typeof(current)<0>
+    let block = sizeof(type)<256 ? 4096/sizeof(type) : 16
+    if current.__ptr_ != *current.__m_iter_: show current.__ptr_ - 1
+    show current.__m_iter_[-1] + (block - 1)
+std::reverse_iterator<*__deque_iterator<*>>
+    let type  = typeof(current)<0>
+    let block = sizeof(type)<128 ? 512/sizeof(type) : 4
+    if current.__ptr_ != *current.__m_iter_: show current.__ptr_ - 1
+    show current.__m_iter_[-1] + (block - 1)
+std::reverse_iterator<*>        say before {current}
+std::__list_iterator<*>
+std::__list_const_iterator<*>
+    let most = alignof($0) - 1
+    show ($0 *)((uptr)(__ptr_ + 1) + most & ~most)
+std::__forward_list_iterator<*>
+std::__forward_list_const_iterator<*>
+    if !__ptr_: say end
+    show &(($0)__ptr_)->__value_
+std::__tree_iterator<*>
+std::__tree_const_iterator<*>
+    let node = ($1)__ptr_
+    let up   = ($1)node->__parent_
+    if up->__left_ == node || up->__right_ == node: show &node->__value_
+    say end
+std::__hash_iterator<*>
+std::__hash_const_iterator<*>
+    if !__node_: say end
+    show &(($0)__node_)->__value_
+std::__map_iterator<*>
+std::__map_const_iterator<*>
+    let node = (typeof(__i_)<1>)__i_.__ptr_
+    let up   = (typeof(__i_)<1>)node->__parent_
+    if up->__left_ == node || up->__right_ == node: show &node->__value_
+    say end
+std::__hash_map_iterator<*>
+std::__hash_map_const_iterator<*>
+    if !__i_.__node_: say end
+    show &((typeof(__i_)<0>)__i_.__node_)->__value_
+
+# Numbers
+std::atomic<*>
+std::atomic_flag                show __a_.__a_value
+std::complex<*>                 say ({__re_}, {__im_})
+std::chrono::duration<*>
+    if $1<0> == 1 && $1<1> == 1000000000: say {__rep_} ns
+    if $1<0> == 1 && $1<1> == 1000000: say {__rep_} us
+    if $1<0> == 1 && $1<1> == 1000: say {__rep_} ms
+    if $1<0> == 1 && $1<1> == 1: say {__rep_} s
+    if $1<0> == 60: say {__rep_} min
+    if $1<0> == 3600: say {__rep_} h
+    if $1<0> == 86400: say {__rep_} days
+    say {__rep_} * {$1<0>}/{$1<1>} s
+std::chrono::time_point<*>      show __d_
+std::error_code
+std::error_condition
+    bool __val_
+    say {__val_}
+
+# Exceptions: the library has no debug info of them, and their text is
+# where a class of its own would have its first member
+std::logic_error
+std::domain_error
+std::invalid_argument
+std::length_error
+std::out_of_range
+std::runtime_error
+std::range_error
+std::overflow_error
+std::underflow_error            text ((char **)this)[1]
+std::system_error               say {((char **)this)[1]} (error {((int *)this)[2]})
+)views"

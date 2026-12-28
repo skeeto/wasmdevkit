@@ -47,11 +47,14 @@ enum : u32 {
     DW_TAG_param     = 0x05, DW_TAG_block     = 0x0b, DW_TAG_member    = 0x0d,
     DW_TAG_pointer   = 0x0f, DW_TAG_reference = 0x10, DW_TAG_struct    = 0x13,
     DW_TAG_functype  = 0x15, DW_TAG_typedef   = 0x16, DW_TAG_union     = 0x17,
-    DW_TAG_variant   = 0x19, DW_TAG_inherit   = 0x1c, DW_TAG_inlined   = 0x1d,
+    DW_TAG_varargs   = 0x18, DW_TAG_variant   = 0x19, DW_TAG_inherit   = 0x1c, DW_TAG_inlined   = 0x1d,
     DW_TAG_memberptr = 0x1f, DW_TAG_subrange  = 0x21, DW_TAG_base      = 0x24,
     DW_TAG_const     = 0x26, DW_TAG_enumerator = 0x28, DW_TAG_function = 0x2e,
     DW_TAG_variants  = 0x33, DW_TAG_variable  = 0x34, DW_TAG_volatile  = 0x35,
     DW_TAG_restrict  = 0x37, DW_TAG_namespace = 0x39, DW_TAG_unknown   = 0x3b,
+    DW_TAG_unit      = 0x11,
+    DW_TAG_typearg   = 0x2f, DW_TAG_valuearg  = 0x30, DW_TAG_argpack   = 0x4107,
+    DW_TAG_tmplarg   = 0x4106,
     DW_TAG_rvalue    = 0x42,
     DW_TAG_atomic    = 0x47,
 };
@@ -69,7 +72,9 @@ enum : u64 {
     DW_AT_callcolumn = 0x57, DW_AT_callfile   = 0x58, DW_AT_callline   = 0x59,
     DW_AT_databit    = 0x6b,
     DW_AT_strbase    = 0x72, DW_AT_addrbase   = 0x73, DW_AT_rangebase  = 0x74,
-    DW_AT_locbase    = 0x8c,
+    DW_AT_containing = 0x1d, DW_AT_dflt       = 0x1e, DW_AT_exports    = 0x89,
+    DW_AT_locbase    = 0x8c, DW_AT_alignment  = 0x88, DW_AT_language   = 0x13,
+    DW_AT_virtual    = 0x4c, DW_AT_enumclass  = 0x6d, DW_AT_tmplname   = 0x2110,
 };
 
 enum : u64 {  // DW_AT_encoding's
@@ -124,7 +129,7 @@ struct DwGlobal {
     b32 own;          // declared in a source of the plugin's own
 };
 
-// A namespace, or a class, which has names of its own.
+// A namespace, a class, or an enumeration, which has names of its own.
 struct DwNest {
     i32 off;          // its entry,
     i32 end;          // and where what is in that ends
@@ -132,7 +137,32 @@ struct DwNest {
     i32 size;         // a class's that is defined, else -1
     u32 name;         // its name's hash, 0 for none
     b32 some;         // other classes of its whole name have another size
+    b32 clear;        // an inline namespace, or an enum that is no enum class: what
+                      // is in it is in the one around it too
+    i32 field;        // its first in DwInfo.fields,
+    i32 fields;       // and how many: members and bases, but for static ones
     u64 full;         // the hash of its whole name; one's own, if it has none
+};
+
+struct DwField {
+    i32 nest;         // whose it is
+    i32 off;          // its entry
+};
+
+// A type's name that is no class's, or an enumerator's.
+struct DwName {
+    u32 name;         // its hash
+    i32 off;          // its entry
+};
+
+// Types that the debug info needn't have, in a unit after the module's: what
+// an expression may come to, or be cast to, and pointers and arrays that are
+// made as they are needed.
+enum : i32 {
+    OWN_LONG, OWN_ULONG, OWN_BOOL, OWN_DOUBLE, OWN_CHAR, OWN_UCHAR, OWN_SHORT, OWN_USHORT,
+    OWN_INT, OWN_UINT, OWN_FLOAT, OWN_IPTR, OWN_UPTR, OWN_QUAD, OWN_VOIDPTR, OWN_COUNT,
+    OWN_ROOM = 1<<16,  // bytes for those made,
+    OWN_UNIT = OWN_ROOM + 1024,  // and for their unit, the last of the module's
 };
 
 struct DwInfo {
@@ -145,9 +175,19 @@ struct DwInfo {
     Slice<DwNest>   nests;    // by offset
     Slice<i32>      types;    // a table of the classes that are defined, by
                               // their whole names: in nests, and one, or 0
+    Slice<DwName>   names;    // by hash
+    Slice<DwField>  fields;   // by class
+    i32             own[OWN_COUNT];  // the entries of its own types
+    iz              made;     // where what was made begins,
+    iz              next;     // and ends
     Str             err;      // why there are none
     i64             work;     // attributes that may still be read
 };
+
+static i32 dwasz(DwInfo *d)  // bytes of an address in the module
+{
+    return d->units.len ? d->units[0].asz : 4;
+}
 
 
 // Entries
@@ -490,6 +530,16 @@ static b32 dwrawless(DwRaw *a, DwRaw *b)
     return a->lo!=b->lo ? a->lo<b->lo : a->deep<b->deep;
 }
 
+static b32 dwnameless(DwName *a, DwName *b)
+{
+    return a->name!=b->name ? a->name<b->name : a->off<b->off;
+}
+
+static b32 dwfieldless(DwField *a, DwField *b)
+{
+    return a->nest!=b->nest ? a->nest<b->nest : a->off<b->off;
+}
+
 struct DwBuild {
     LineCtx         x;         // for its checks of room
     LineInfo       *li;
@@ -498,9 +548,23 @@ struct DwBuild {
     iz              ntypes;    // nests that go into DwInfo.types
 };
 
-static u32 dwhash(Str s)  // of a name, 0 for none
+// Of a name, 0 for none. That of a template's is the same without the spaces
+// and the library's inline namespaces: vector<int, std::__2::allocator<int> >.
+static u32 dwhash(Str s)
 {
-    return s.len ? (u32)hash(s) | 1 : 0;
+    iz n = 0;
+    for (; n<s.len && s[n]!='<'; n++) {}
+    u64 h = hash(takehead(s, n));
+    while (n < s.len) {
+        iz k = n;
+        if (n && s[n-1]==':' && startswith(cuthead(s, n), "__")) {
+            for (k += 2; k<s.len && digit(s[k]); k++) {}
+            k = k>n+2 && startswith(cuthead(s, k), "::") ? k+2 : n;
+        }
+        h  = k==n && s[n]!=' ' ? (h ^ s[n])*1111111111111111111u : h;
+        n  = k==n ? n+1 : k;
+    }
+    return s.len ? (u32)h | 1 : 0;
 }
 
 static u64 dwfullname(Slice<DwNest> all, i32 up, u64 name)  // of one in another
@@ -521,6 +585,7 @@ static void dwreadunits(DwBuild *x, Arena *a)
     };
     DwInfo *d    = &x->d;
     u64     same = 0;  // the last one's layouts, and one: units may share them
+    iz      own  = d->in.info.len - OWN_UNIT;
     for (DwCur c = {d->in.info}; c.at<c.b.len && !x->x.err.len;) {
         DwUnit u = {};
         u.beg = c.at;
@@ -533,8 +598,9 @@ static void dwreadunits(DwBuild *x, Arena *a)
         u64 table = dwint(&h, 4);
         u.asz     = u.version<5 ? (i32)dwint(&h, 1) : u.asz;
         u.die     = u.beg + 4 + h.at;
-        if (c.bad) {
-            break;  // cut short, or DWARF's 64-bit format
+        if (c.bad || (u.beg<own && c.at>own)) {
+            c = {d->in.info, own};  // cut short, or DWARF's 64-bit format
+            continue;
         } else if (h.bad || u.version<2 || u.version>5 || type!=1 || (u.asz!=4 && u.asz!=8)) {
             continue;
         }
@@ -612,7 +678,7 @@ static void dwreadcalls(DwBuild *x, Arena *a, iz unit)
         DW_AT_callcolumn, DW_AT_origin,
     };
     static u64 const wantvar[] = {
-        DW_AT_name, DW_AT_spec, DW_AT_declared, DW_AT_size, DW_AT_declfile,
+        DW_AT_name, DW_AT_spec, DW_AT_declared, DW_AT_size, DW_AT_declfile, DW_AT_exports,
     };
     DwInfo *d           = &x->d;
     DwUnit *u           = &d->units[unit];
@@ -643,11 +709,16 @@ static void dwreadcalls(DwBuild *x, Arena *a, iz unit)
         b32 code = e.tag==DW_TAG_function || e.tag==DW_TAG_inlined;
         b32 var  = e.tag==DW_TAG_variable && !call;
         b32 type = dwisstruct(e.tag);
-        b32 scope  = type || e.tag==DW_TAG_namespace;
+        b32 scope  = type || e.tag==DW_TAG_namespace || e.tag==DW_TAG_enum;
+        b32 named  = e.tag==DW_TAG_typedef || e.tag==DW_TAG_base || e.tag==DW_TAG_enum ||
+                     e.tag==DW_TAG_enumerator;
+        b32 field  = mine[at] && (e.tag==DW_TAG_member || e.tag==DW_TAG_inherit ||
+                                  e.tag==DW_TAG_variants);
         i32 self = 0;
         DwVal v[countof(wantcall)] = {};
-        i32   want = code ? (i32)countof(wantcall) : var || scope ? (i32)countof(wantvar) : 0;
-        off = dwattrs(d, &e, code ? wantcall : wantvar, v, want);
+        i32   want = code ? (i32)countof(wantcall) : var || scope ? (i32)countof(wantvar) : named;
+        static u64 const wantfield[] = {DW_AT_external, DW_AT_declared};
+        off = dwattrs(d, &e, field ? wantfield : code ? wantcall : wantvar, v, field ? 2 : want);
         if (code) {
             DwCall k = {};
             k.off  = (i32)e.off;
@@ -688,7 +759,15 @@ static void dwreadcalls(DwBuild *x, Arena *a, iz unit)
             b32      own = f>=0 && x->li->files[f].own;
             DwGlobal g   = {(i32)e.off, (i32)unit, dwhash(dwname(d, e)), own};
             d->globals = linepush(&x->x, a, d->globals, g);
-        } else if (scope) {
+        } else if (field) {
+            DwField k = {mine[at]-1, (i32)e.off};
+            d->fields = v[0].u || v[1].u ? d->fields : linepush(&x->x, a, d->fields, k);
+        } else if (named) {
+            Str    is = dwtext(&d->in, u->strbase, v[0]);
+            DwName n  = {dwhash(is), (i32)e.off};
+            d->names = is.len ? linepush(&x->x, a, d->names, n) : d->names;
+        }
+        if (scope) {
             i64    size = v[2].u ? -1 : dwnum(v[3], -1);
             DwNest k    = {};
             k.off  = (i32)e.off;
@@ -698,6 +777,10 @@ static void dwreadcalls(DwBuild *x, Arena *a, iz unit)
             k.name = dwhash(dwname(d, e));
             k.full = dwfullname(d->nests, k.up, k.name ? k.name : (u64)e.off<<32);
             k.size = k.name ? k.size : -1;
+            k.clear = e.tag==DW_TAG_enum ? !dwattr(d, &e, DW_AT_enumclass).u : v[5].u!=0;
+            if (k.size >= 0) {
+                d->names = linepush(&x->x, a, d->names, DwName{k.name, (i32)e.off});
+            }
             if (e.kids || k.size>=0) {
                 x->ntypes += k.size >= 0;
                 d->nests   = linepush(&x->x, a, d->nests, k);
@@ -799,6 +882,57 @@ static Slice<i32> dwtypes(DwBuild *x, Arena *perm, Slice<DwNest> nests)
     return r;
 }
 
+// The module's sections with a unit more: numbers of the sizes that C has
+// them, by the names that a cast may give them.
+static LineInput dwownunit(Arena *perm, LineInput in)
+{
+    static struct { char const name[20]; u8 enc; u8 size; } const all[] = {
+        {"long long", DW_ATE_signed, 8}, {"unsigned long long", DW_ATE_unsigned, 8},
+        {"bool", DW_ATE_boolean, 1},     {"double", DW_ATE_float, 8},
+        {"char", DW_ATE_char, 1},        {"unsigned char", DW_ATE_uchar, 1},
+        {"short", DW_ATE_signed, 2},     {"unsigned short", DW_ATE_unsigned, 2},
+        {"int", DW_ATE_signed, 4},       {"unsigned int", DW_ATE_unsigned, 4},
+        {"float", DW_ATE_float, 4},      {"long", DW_ATE_signed, 0},
+        {"unsigned long", DW_ATE_unsigned, 0}, {"long double", DW_ATE_float, 16},
+    };
+    static u8 const abbrev[] = {
+        1, DW_TAG_unit, 1, 0, 0,
+        2, DW_TAG_base, 0, DW_AT_name, DW_FORM_string, DW_AT_encoding, DW_FORM_data1,
+           DW_AT_size, DW_FORM_data1, 0, 0,
+        3, DW_TAG_pointer, 0, DW_AT_type, DW_FORM_refaddr, 0, 0,
+        4, DW_TAG_pointer, 0, 0, 0,
+        5, DW_TAG_array, 1, DW_AT_type, DW_FORM_refaddr, 0, 0,
+        6, DW_TAG_subrange, 0, DW_AT_count, DW_FORM_data8, 0, 0,
+        0,
+    };
+    DwCur h   = {in.info, 4};
+    b32   now = dwint(&h, 2) >= 5;
+    h.at = now ? 7 : 10;
+    u8  asz = dwint(&h, 1)==8 ? 8 : 4;
+    Buf b(perm, in.info.len + OWN_UNIT);
+    print(&b, in.info);
+    iz  beg = b.len;
+    u32 len = OWN_UNIT - 4;
+    u8  head[] = {
+        (u8)len, (u8)(len>>8), (u8)(len>>16), (u8)(len>>24), 4, 0, (u8)in.abbrev.len,
+        (u8)(in.abbrev.len>>8), (u8)(in.abbrev.len>>16), (u8)(in.abbrev.len>>24), asz, 1,
+    };
+    print(&b, Str{head, countof(head)});
+    for (i32 i = 0; i < countof(all); i++) {
+        putbyte(&b, 2);
+        for (iz k = 0; all[i].name[k]; k++) putbyte(&b, (u8)all[i].name[k]);
+        putbyte(&b, 0);
+        putbyte(&b, all[i].enc);
+        putbyte(&b, all[i].size ? all[i].size : asz);
+    }
+    putbyte(&b, 4);
+    __builtin_memset(b.data+b.len, 0, (uz)(beg + 4 + len - b.len));
+    in.info = {b.data, beg + 4 + len};
+    Str more = {(u8 *)abbrev, countof(abbrev)};
+    in.abbrev = concat(perm, in.abbrev, more);
+    return in;
+}
+
 struct DwSize {
     iz perm;
     iz scratch;
@@ -807,9 +941,26 @@ struct DwSize {
 static DwSize dwsize(LineInput *in)  // what to reserve for dwindex
 {
     DwSize r = {};
-    r.perm    = 6*in->info.len + 4*in->abbrev.len + ((iz)1 << 20);
+    r.perm    = 8*in->info.len + 5*in->abbrev.len + ((iz)1 << 20);
     r.scratch = 3*r.perm;
     return r;
+}
+
+// Where the entries of its own types are: the last unit's.
+static void dwownfind(DwInfo *d)
+{
+    if (!d->units.len || d->err.len) {
+        return;
+    }
+    d->work = DW_WORK;
+    DwUnit *u = &d->units[d->units.len-1];
+    assert(u->beg == d->in.info.len-OWN_UNIT);
+    DwDie  e = dwdie(d, u, u->die);
+    DwKids k = dwkids(d, &e);
+    for (i32 i = 0; i < OWN_COUNT; i++) {
+        d->own[i] = (i32)dwkid(d, &k).off;
+    }
+    d->made = d->next = d->own[OWN_VOIDPTR] + 2;
 }
 
 // Read a module's functions, inlined calls and globals into perm, by its
@@ -825,9 +976,9 @@ static DwInfo dwindex(Arena *perm, Arena scratch, LineInput *in, LineInfo *li)
     DwBuild x = {};
     x.x.in   = in;
     x.li     = li;
-    x.d.in   = *in;
     x.d.work = DW_WORK;
     byte *save = perm->beg;
+    x.d.in = r.in = dwownunit(perm, *in);
     dwreadunits(&x, &scratch);
     for (iz i = 0; i<x.d.units.len && !x.x.err.len; i++) {
         dwreadcalls(&x, &scratch, i);
@@ -838,6 +989,17 @@ static DwInfo dwindex(Arena *perm, Arena scratch, LineInput *in, LineInfo *li)
     r.globals = dwkeep(&x, perm, x.d.globals);
     r.nests   = dwkeep(&x, perm, x.d.nests);
     r.types   = dwtypes(&x, perm, r.nests);
+    r.names   = dwkeep(&x, perm, x.d.names);
+    r.fields  = dwkeep(&x, perm, x.d.fields);
+    if (lineroom(&x.x, &scratch, (r.names.len + r.fields.len)*(iz)sizeof(DwName)+16)) {
+        sort(r.names.data, r.names.len, dwnameless, scratch);
+        sort(r.fields.data, r.fields.len, dwfieldless, scratch);
+    }
+    for (iz i = r.fields.len-1; i>=0 && !x.x.err.len; i--) {
+        DwNest *n = &r.nests[r.fields[i].nest];
+        n->field = (i32)i;
+        n->fields++;
+    }
     r.spans   = dwspans(&x, perm, scratch);
     if (x.x.err.len || x.d.work<0) {
         perm->beg = save;
@@ -847,6 +1009,7 @@ static DwInfo dwindex(Arena *perm, Arena scratch, LineInput *in, LineInfo *li)
     } else if (!r.calls.len) {
         r.err = "its debug info has no functions";
     }
+    dwownfind(&r);
     return r;
 }
 
@@ -885,6 +1048,61 @@ static DwDie dwentry(DwInfo *d, i32 off)  // by its offset alone
     at.form = DW_FORM_refaddr;
     at.u    = (u64)off;
     return dwref(d, 0, at);
+}
+
+// A class's members and bases.
+static Slice<DwField> dwfields(DwInfo *d, DwDie t)
+{
+    iz lo = 0;
+    for (iz hi = d->nests.len; lo < hi;) {
+        iz mid = lo + (hi - lo)/2;
+        if (d->nests[mid].off < t.off) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    Slice<DwField> r = {};
+    if (t.tag && lo<d->nests.len && d->nests[lo].off==t.off) {
+        r.data = d->fields.data + d->nests[lo].field;
+        r.len  = r.cap = d->nests[lo].fields;
+    }
+    return r;
+}
+
+// An entry of such bytes in its own unit, made if there is none yet.
+static DwDie dwmake(DwInfo *d, Str s)
+{
+    Str all = takehead(d->in.info, d->next);
+    for (iz at = d->made; at < d->next;) {
+        iz len = all[at]==3 ? 5 : 15;
+        if (len==s.len && takehead(cuthead(all, at), len)==s) {
+            return dwentry(d, (i32)at);
+        }
+        at += len;
+    }
+    iz at = d->next;
+    if (d->in.info.len-at < s.len+16) {
+        return {};
+    }
+    copybytes(d->in.info.data+at, s.data, s.len);
+    d->next += s.len;
+    return dwentry(d, (i32)at);
+}
+
+static DwDie dwpointerto(DwInfo *d, DwDie t)  // to void for none
+{
+    u32 off = (u32)t.off;
+    u8  s[] = {3, (u8)off, (u8)(off>>8), (u8)(off>>16), (u8)(off>>24)};
+    return t.tag ? dwmake(d, {s, countof(s)}) : dwentry(d, d->own[OWN_VOIDPTR]);
+}
+
+static DwDie dwarrayof(DwInfo *d, DwDie t, i64 n)
+{
+    u32 off   = (u32)t.off;
+    u8  s[15] = {5, (u8)off, (u8)(off>>8), (u8)(off>>16), (u8)(off>>24), 6};
+    for (i32 i = 0; i < 8; i++) s[6+i] = (u8)((u64)n >> 8*i);
+    return t.tag ? dwmake(d, {s, countof(s)}) : DwDie{};
 }
 
 // Where a function is declared, by its entry: the file in LineInfo.files,
@@ -964,11 +1182,23 @@ struct DwEnum {  // an enumerator that was found
     u64 value;
 };
 
+typedef iz DwPlacer(void *ctx, u64 i);  // where in the file a table's function is, or -1
+
+struct ViewRules;  // dwviews.cpp
+struct ViewHit;
+
 struct DwView {
-    DwInfo   *d;
+    DwInfo    *d;
+    ViewRules *rules;   // null for none
+    b32        hex;     // whole numbers are in hexadecimal, unless a format
+    i32        radix;   // what is printed now is to have: 2, 10 or 16, or 0 for that
+    i32        deep;    // expressions within one another
+    b32        via;     // what is printed next is what the row's pointer is to
+    b32        local;   // the last path names something of the call's own
     Str       mem;    // the module's memory
     DwReader *read;
     DwNamer  *namer;
+    DwPlacer *placer;
     void     *ctx;
     u64       pc;     // where it is, from the code section's payload
     i32       call;   // which of its calls to look at, in DwInfo.calls
@@ -979,12 +1209,15 @@ struct DwView {
     Arena        tmp;    // for what is done with at once
     Slice<DwVar> vars;   // in scope, the outermost first
     DwUnit      *unit;
+    iz           from;   // the entry that has its function's own types,
+    iz           to;     // and where that ends
     Str          frame;  // its function's DW_AT_frame_base
     i32          nest;   // what its function is in, in DwInfo.nests, or -1
     b32          part;   // there may be more in scope than was looked through
     Str          unfit;  // why its function's locals can't be trusted, if so
     b32          count;  // an array's is being read from a variable
     DwEnum      *enums;  // DW_ENUMS
+    ViewHit     *hits;   // the rules of types that were looked for
 };
 
 // Something with a type, in memory or as its bytes are here, as those of
@@ -999,6 +1232,8 @@ struct DwObj {
     i32   bit   = {};  // a bit field's first, and how many: 0 for no such
     i32   bits  = {};
     Str   why   = {};  // why it has no value, null if it has
+    b32   raw   = {};  // as it is, whatever the rules say
+    i32   radix = {};  // of its numbers, as DwView's, by a format
 };
 
 static Str dwgone  = "optimized away";
@@ -1006,7 +1241,15 @@ static Str dwsome  = "partly optimized away";
 static Str dwlost  = "its address is outside of memory";
 static Str dwodd   = "its place can't be made out";
 static Str dwmoved = "its debug info doesn't fit its code";
+static Str dwunused = "the linker left it out, as nothing uses it";
+static Str dwpast   = "it is past the array's end";
+static Str dwnull   = "it is a null pointer";
 static Str dwspent = "there is too much debug info to look through";
+static b32 dwaway(Str why)  // it isn't kept, as far as the debug info knows
+{
+    return endswith(why, "optimized away") || endswith(why, "optimized away here");
+}
+
 static Str dwforeign = "its type isn't defined in the debug info";
 static Str dwwide  = "it is too wide to show";
 
@@ -1101,6 +1344,8 @@ static b32 dwispointer(u32 tag)
 
 static DwObj dwvariable(DwView *v, Arena *a, DwDie e);
 static u64   dwinteger(DwView *v, DwObj *o, Str *why);
+static ViewHit *viewhits(Arena *a);
+static b32   viewruled(DwView *v, DwObj *o);
 
 // How many an array has in its dimension after dim others, -1 if it isn't
 // known, and whether there is another after it.
@@ -1175,16 +1420,71 @@ static i64 dwbytesof(DwView *v, DwDie type, i32 dim = 0, i32 deep = 0)
 
 // A type as C writes it, or by the name it has: an array's past dim of
 // its dimensions.
-static void dwtypename(DwView *v, Buf *b, DwDie t, i32 dim = 0, i32 deep = 0)
+static b32  viewtypename(DwView *v, Buf *b, DwDie t, i32 deep);
+static iz dwtypename(DwView *v, Buf *b, DwDie t, i32 dim = 0, i32 deep = 0);
+static i32  dwisin(DwInfo *d, i32 nest, Str in);
+
+static void dwparamnames(DwView *v, Buf *b, DwDie func, i32 deep)  // a function's
 {
-    t = dim ? dwbare(v->d, t) : t;
+    putbyte(b, '(');
+    DwKids k   = dwkids(v->d, &func);
+    Str    sep = {};
+    for (DwDie e; b->len<=DW_VALUE && (e = dwkid(v->d, &k)).tag; sep = ", ") {
+        print(b, sep);
+        if (e.tag == DW_TAG_param) {
+            dwtypename(v, b, dwfollow(v->d, &e, DW_AT_type), 0, deep+1);
+        } else {
+            print(b, "...");
+        }
+    }
+    putbyte(b, ')');
+}
+
+// What a class of C++'s library has a name of its own for, as value_type:
+// that says less than the type's, if this isn't of the library's making.
+static DwDie dwaliased(DwInfo *d, DwDie t)
+{
+    DwDie r = t;
+    for (i32 i = 0; i<DW_DEEP && r.tag==DW_TAG_typedef; i++) {
+        i32 nest = dwnestof(d, (i32)r.off);
+        if (nest<0 || d->nests[nest].size<0 || dwisin(d, d->nests[nest].up, "std::")==DW_NOWHERE) {
+            break;
+        }
+        r = dwfollow(d, &r, DW_AT_type);
+    }
+    return startswith(dwname(d, r), "__") ? t : r;
+}
+
+// Have what was printed from a place on go to one before it.
+static void dwinsert(Buf *b, iz at, iz from)
+{
+    iz turns[][2] = {{at, from}, {from, b->len}, {at, b->len}};
+    for (iz i = 0; i < countof(turns); i++) {
+        for (iz l = turns[i][0], r = turns[i][1]-1; l < r; l++, r--) {
+            u8 c = b->data[l];
+            b->data[l] = b->data[r];
+            b->data[r] = c;
+        }
+    }
+}
+
+static Str dwgap(Buf *b, iz at)  // to come before a name or a * at that place
+{
+    return at && !cpin(" *&(", b->data[at-1]) ? Str(" ") : Str{};
+}
+
+static iz dwtypename(DwView *v, Buf *b, DwDie t, i32 dim, i32 deep)
+{
+    t = dim ? dwbare(v->d, t) : dwaliased(v->d, t);
     Str name = t.tag ? dwname(v->d, t) : Str("void");
-    if (name.len) {
+    if (viewtypename(v, b, t, deep)) {
+        return b->len;  // a template's
+    } else if (name.len && !(t.tag==DW_TAG_typedef && find(name, "<")>0)) {
         print(b, utf8head(name, DW_VALUE));
-        return;
+        return b->len;
     } else if (deep>8 || b->len>DW_VALUE) {
         print(b, "...");
-        return;
+        return b->len;
     }
     DwDie of = dwfollow(v->d, &t, DW_AT_type);
     switch (t.tag) {
@@ -1198,38 +1498,35 @@ static void dwtypename(DwView *v, Buf *b, DwDie t, i32 dim = 0, i32 deep = 0)
         b32 last = dwispointer(of.tag);  // char *const
         print(b, last ? Str{} : is);
         print(b, last ? Str{} : Str(" "));
-        dwtypename(v, b, of, 0, deep+1);
+        iz at   = dwtypename(v, b, of, 0, deep+1);
+        iz from = b->len;
         print(b, last ? is : Str{});
-    } break;
-    case DW_TAG_typedef: dwtypename(v, b, of, 0, deep+1); break;
+        dwinsert(b, at, from);
+        return at + b->len - from;
+    }
+    case DW_TAG_typedef: return dwtypename(v, b, of, 0, deep+1);
     case DW_TAG_pointer:
     case DW_TAG_reference:
     case DW_TAG_rvalue:
-        if (dwbare(v->d, of).tag==DW_TAG_functype && !dwnamesonly(of.tag)) {
-            dwtypename(v, b, dwfollow(v->d, &of, DW_AT_type), 0, deep+1);
-            print(b, " (*)(");
-            DwKids k   = dwkids(v->d, &of);
-            Str    sep = {};
-            for (DwDie e; b->len<=DW_VALUE && (e = dwkid(v->d, &k)).tag; sep = ", ") {
-                print(b, sep);
-                if (e.tag == DW_TAG_param) {
-                    dwtypename(v, b, dwfollow(v->d, &e, DW_AT_type), 0, deep+1);
-                } else {
-                    print(b, "...");
-                }
-            }
-            putbyte(b, ')');
-            break;
+    case DW_TAG_memberptr: {
+        iz  at   = dwtypename(v, b, of, 0, deep+1);
+        iz  from = b->len;
+        b32 in   = at<from && cpin("[(", b->data[at]);
+        print(b, dwgap(b, at));
+        print(b, in ? Str("(") : Str{});
+        if (t.tag == DW_TAG_memberptr) {
+            dwtypename(v, b, dwfollow(v->d, &t, DW_AT_containing), 0, deep+1);
         }
-        dwtypename(v, b, of, 0, deep+1);
-        if (b->len && b->data[b->len-1]!='*') {
-            putbyte(b, ' ');
-        }
-        print(b, t.tag==DW_TAG_pointer ? Str("*") : t.tag==DW_TAG_reference ? Str("&")
-                                                                            : Str("&&"));
-        break;
-    case DW_TAG_array:
-        dwtypename(v, b, of, 0, deep+1);
+        print(b, t.tag==DW_TAG_pointer   ? Str("*") :
+                 t.tag==DW_TAG_reference ? Str("&") :
+                 t.tag==DW_TAG_rvalue    ? Str("&&") : Str("::*"));
+        print(b, in ? Str(")") : Str{});
+        dwinsert(b, at, from);
+        return at + b->len - from - in;
+    }
+    case DW_TAG_array: {
+        iz at   = dwtypename(v, b, of, 0, deep+1);
+        iz from = b->len;
         for (b32 more = 1; more && b->len<=DW_VALUE; dim++) {
             DwDim k = dwdim(v, t, dim);
             more = k.more;
@@ -1241,14 +1538,27 @@ static void dwtypename(DwView *v, Buf *b, DwDie t, i32 dim = 0, i32 deep = 0)
                 putbyte(b, ']');
             }
         }
-        break;
-    case DW_TAG_functype: dwtypename(v, b, of, 0, deep+1); print(b, " ()"); break;
-    case DW_TAG_struct:   print(b, "struct {...}"); break;
-    case DW_TAG_class:    print(b, "class {...}");  break;
-    case DW_TAG_union:    print(b, "union {...}");  break;
-    case DW_TAG_enum:     print(b, "enum {...}");   break;
-    default:              print(b, "?");
+        dwinsert(b, at, from);
+        return at;
     }
+    case DW_TAG_functype: {
+        iz at = dwtypename(v, b, of, 0, deep+1);
+        if (at == b->len) {
+            putbyte(b, ' ');
+            at++;
+        }
+        iz from = b->len;
+        dwparamnames(v, b, t, deep);
+        dwinsert(b, at, from);
+        return at;
+    }
+    case DW_TAG_struct: print(b, "struct {...}"); break;
+    case DW_TAG_class:  print(b, "class {...}");  break;
+    case DW_TAG_union:  print(b, "union {...}");  break;
+    case DW_TAG_enum:   print(b, "enum {...}");   break;
+    default:            print(b, "?");
+    }
+    return b->len;
 }
 
 
@@ -1291,6 +1601,13 @@ static i64 dwsigned(u64 u, i32 size)
 static b32 dwcompute(i32 op, DwStack *x, DwStack y)  // x op= y
 {
     i32 size = x->any ? y.size : y.any || x->size>y.size ? x->size : y.size;
+    if (op==0x24 && size<8 && y.u>=(u64)(8*size)) {
+        size = 8;  // as LLVM extends a sign to 64 bits, or takes 32 for zeros
+    } else if (op==0x1a && size<8 && ((x->any && !(x->u>>8*size)) || (y.any && !(y.u>>8*size)))) {
+        x->u = dwmask(x->u, size) & dwmask(y.u, size);
+        y.u  = x->u;
+        size = x->size = y.size = 8;
+    }
     x->size = x->any ? size : x->size;
     y.size  = y.any  ? size : y.size;
     x->u    = dwmask(x->u, x->size);
@@ -1371,9 +1688,14 @@ static DwObj dwlocate(DwView *v, Arena *a, DwUnit *u, Str expr, DwDie type, i32 
                 return dwnone(type, dwodd);
             }
         } else switch (op) {
-        case 0x03: x.u = dwint(&c, u->asz); break;                    // addr
-        case 0xa1:
-        case 0xa2: x.u = dwaddrx(v->d, u, dwuleb(&c)); break;         // addrx, constx
+        case 0x03:                                                    // addr,
+        case 0xa1:                                                    // addrx
+            x.u = op==0x03 ? dwint(&c, u->asz) : dwaddrx(v->d, u, dwuleb(&c));
+            if (x.u == dwmask(~(u64)0, u->asz)) {  // no address, for wasm-ld
+                return dwnone(type, dwunused);
+            }
+            break;
+        case 0xa2: x.u = dwaddrx(v->d, u, dwuleb(&c)); break;         // constx
         case 0x08:                                                    // const1u,
         case 0x09:                                                    // const1s, 2, 4, 8
         case 0x0a:
@@ -1504,12 +1826,21 @@ static DwObj dwlocate(DwView *v, Arena *a, DwUnit *u, Str expr, DwDie type, i32 
             }
             u8  raw[16];
             Str s = here;
-            if (!here.data && n && value) {
+            b32 lost = 0;
+            u64 all  = n ? st[n-1].u : 0;
+            if (!here.data && n && value && st[n-1].any && k<8 && all>>(8*k) && (i64)all>0) {
+                u64 best = all >> (8*(size%(all>>32 ? 8 : 4)));  // where it was, aligned
+                lost     = all<0x10000 && best!=all>>(8*(size%2)) && k<2;
+                st[n-1].u = best;
+            }
+            if (lost) {
+                // it may have been of 2 bytes, or 4
+            } else if (!here.data && n && value) {
                 for (i32 i = 0; i < 16; i++) {
                     raw[i] = (u8)((i<8 ? st[n-1].u : st[n-1].hi) >> (i%8 * 8));
                 }
                 s = {raw, k<16 ? (iz)k : 16};
-                s = st[n-1].word && (u64)st[n-1].size<k ? Str{} : s;  // it can't be all there
+                s = !st[n-1].any && (u64)st[n-1].size<k ? Str{} : s;  // it can't be all there
             } else if (!here.data && n) {
                 s = dwmem(v, st[n-1].u, (i64)k);
             }
@@ -1547,7 +1878,7 @@ static DwObj dwlocate(DwView *v, Arena *a, DwUnit *u, Str expr, DwDie type, i32 
     } else if (!n) {
         r.why = dwgone;
     } else if (value) {
-        b32 cut = st[n-1].word && dwbytesof(v, type)>st[n-1].size;
+        b32 cut = !st[n-1].any && dwbytesof(v, type)>st[n-1].size;
         if (cut || !fits(a, 32)) {
             return dwnone(type, dwodd);
         }
@@ -1626,11 +1957,12 @@ static DwObj dwwithin(DwObj *o, i64 off, DwDie type)
     DwObj r = *o;
     r.type = type;
     r.dim  = 0;
+    r.raw  = 0;
     r.bit  = r.bits = 0;
-    if (o->why.len) {
-        // as it is
-    } else if (o->mem) {
+    if (o->mem) {
         r.at += (u64)off;
+    } else if (o->why.len) {
+        // as it is
     } else if (off<0 || off>o->bytes.len) {
         r.why = off<0 ? dwodd : dwgone;
     } else {
@@ -1677,7 +2009,7 @@ static Str dwunread(DwView *v, DwObj *o)
     if (!why.len && n>0) {
         dwload(v, o, n, &why);
         why = why==dwsome && (t.tag==DW_TAG_array || dwisstruct(t.tag)) ? Str{} : why;
-    } else if (!why.len && dwdeclared(v->d, &t)) {
+    } else if (!why.len && dwdeclared(v->d, &t) && !viewruled(v, o)) {
         why = dwforeign;
     }
     return why;
@@ -1743,9 +2075,11 @@ static DwObj dwderef(DwView *v, DwObj *o)
         return dwnone({}, "it isn't a pointer");
     }
     DwObj r  = {dwfollow(v->d, &t, DW_AT_type)};
-    r.mem = 1;
-    r.at  = dwbits(v, o, &r.why);
-    r.why = r.why.len ? r.why : !r.at ? Str("it is a null pointer") : Str{};
+    r.mem   = 1;
+    r.raw   = o->raw;
+    r.radix = o->radix;
+    r.at    = dwbits(v, o, &r.why);
+    r.why   = r.why.len ? r.why : !r.at ? dwnull : Str{};
     return r;
 }
 
@@ -1788,7 +2122,7 @@ static DwObj dwelement(DwView *v, DwObj *o, i64 i)
     DwObj r   = dwwithin(o, (i64)off, dim.more ? o->type : dwfollow(v->d, &t, DW_AT_type));
     r.dim = dim.more ? o->dim + 1 : 0;
     if (i<0 || (dim.count>=0 && i>=dim.count)) {
-        r.why = "it is past the array's end";
+        r.why = dwpast;
     }
     return r;
 }
@@ -1801,6 +2135,7 @@ struct DwPart {
     DwObj o;
     i32   base;     // how many bases away it is, 0 for the class's own
     b32   variant;  // the one that an enum of Rust's is
+    b32   part;     // a base class as a whole, as it has a view
 };
 
 // A member, at its place in what has it.
@@ -1842,6 +2177,14 @@ static DwObj dwmember(DwView *v, DwObj *o, DwDie *e)
     return r;
 }
 
+// A class's name without its arguments.
+static Str dwbasename(DwInfo *d, DwDie t)
+{
+    Str r = dwname(d, t);
+    iz  n = find(r, "<");
+    return n>0 ? takehead(r, n) : r;
+}
+
 // Add what is in a struct, a class or a union, up to most in all: what is
 // in a member without a name, or in a base, as if it were its own, and of
 // Rust's enums the variant that it is.
@@ -1856,21 +2199,18 @@ static b32 dwroom(Arena *a, Slice<DwPart> r, iz most)  // for another
 static Slice<DwPart> dwparts(DwView *v, Arena *a, DwObj *o, Slice<DwPart> r, iz most, i32 deep,
                              i32 base)
 {
-    DwInfo *d = v->d;
-    DwDie   t = dwbare(d, o->type);
-    DwKids  k = dwkids(d, &t);
-    for (DwDie e; deep<16 && dwroom(a, r, most) && (e = dwkid(d, &k)).tag;) {
+    DwInfo        *d = v->d;
+    DwDie          t = dwbare(d, o->type);
+    Slice<DwField> f = dwfields(d, t);
+    for (iz i = 0; i<f.len && deep<16 && dwroom(a, r, most) && d->work>=0; i++) {
+        DwDie e = dwdie(d, t.u, f[i].off);
         if (e.tag==DW_TAG_member || e.tag==DW_TAG_inherit) {
-            static u64 const want[] = {DW_AT_external, DW_AT_declared};
-            DwVal is[2] = {};
-            dwattrs(d, &e, want, is, 2);
-            if (is[0].u || is[1].u) {
-                continue;  // a class's own, and no object's
-            }
             DwPart p = {};
-            p.name = e.tag==DW_TAG_member ? dwname(d, e) : Str{};
             p.o    = dwmember(v, o, &e);
-            p.base = base;
+            p.name = e.tag==DW_TAG_member ? dwname(d, e) : viewruled(v, &p.o) ?
+                     dwbasename(d, dwbare(d, p.o.type)) : Str{};
+            p.part = e.tag==DW_TAG_inherit;
+            p.base = base + p.part;
             if (p.name.len) {
                 r = push(a, r, p);
             } else if (dwisstruct(dwbare(d, p.o.type).tag)) {
@@ -1938,7 +2278,8 @@ static b32 dwcounts(Str name, b32 room)
 
 // Something that is no more than a pointer and how many it points to, and
 // for how many there is room: C's strings that have their length, Rust's
-// and Zig's slices, Go's. All of them have to be in memory.
+// and Zig's slices, Go's. All of them have to be in memory. None that is to
+// show as it is (DwObj.raw).
 struct DwSlice {
     b32   ok;
     DwObj data;  // the pointer
@@ -1951,7 +2292,8 @@ static DwSlice dwslice(DwView *v, Arena scratch, DwObj *o)
 {
     DwSlice r = {};
     DwDie   t = dwbare(v->d, o->type);
-    if ((t.tag!=DW_TAG_struct && t.tag!=DW_TAG_class) || o->why.len || !fits(&scratch, 4096)) {
+    b32     is = t.tag==DW_TAG_struct || t.tag==DW_TAG_class;
+    if (!is || o->raw || o->why.len || !fits(&scratch, 4096)) {
         return r;
     }
     Slice<DwPart> p    = dwparts(v, &scratch, o, {}, 5);
@@ -1963,6 +2305,7 @@ static DwSlice dwslice(DwView *v, Arena scratch, DwObj *o)
         DwDie of  = dwbare(v->d, p[i].o.type);
         Str   why = {};
         if (of.tag==DW_TAG_pointer && ptr && p[i].o.mem==r.data.mem && p[i].o.at==r.data.at &&
+                p[i].o.bytes.data==r.data.bytes.data &&
                 dwbytesof(v, dwfollow(v->d, &of, DW_AT_type))==dwbytesof(v, r.type)) {
             same++;
         } else if (of.tag==DW_TAG_pointer && !ptr) {
@@ -2008,8 +2351,9 @@ static void dwquote(Buf *b, Str s, iz most, b32 whole)
             putbyte(b, '\\');
             putbyte(b, k);
         } else if (c < 0x20) {
-            print(b, c=='\n' ? Str("\\n") : c=='\r' ? Str("\\r") : c=='\t' ? Str("\\t")
-                                                                           : Str("\\0"));
+            b32 more = i<s.len && digit(s[i]);  // which \0 would have for its own
+            print(b, c=='\n' ? Str("\\n") : c=='\r' ? Str("\\r") : c=='\t' ? Str("\\t") :
+                     more    ? Str("\\x00") : Str("\\0"));
         } else {
             print(b, takehead(cuthead(s, at), i-at));
         }
@@ -2033,6 +2377,20 @@ static void dwhex(Buf *b, u64 v)
 {
     print(b, "0x");
     printhex(b, v, hexdigits(v));
+}
+
+static void dwradix(Buf *b, u64 v, i32 radix)
+{
+    if (radix == 16) {
+        dwhex(b, v);
+        return;
+    }
+    print(b, "0b");
+    i32 n = 64;
+    for (; n>1 && !(v>>(n-1)); n--) {}
+    for (; n; n--) {
+        putbyte(b, (u8)('0' + (v>>(n-1) & 1)));
+    }
 }
 
 // A whole number, its lowest bits first: a float's take 1,082 at most, and
@@ -2167,14 +2525,39 @@ static f64 dwhalf(u64 u)
     return u>>15 & 1 ? -r : r;
 }
 
-// A quadruple: as the double nearest to it, or as C's %La has it where it
-// is out of a double's range.
-static void dwquad(Buf *b, u64 lo, u64 hi)
+// The double nearest to a quadruple. It fits if it is in a double's range.
+struct DwQuad {
+    f64 f;
+    b32 fits;
+};
+
+static DwQuad dwquadf(u64 lo, u64 hi)
 {
     i32 e    = (i32)(hi>>48 & 0x7fff);
     u64 m    = (hi & (((u64)1 << 48) - 1))<<4 | lo>>60;  // of a double's size,
     u64 rest = lo << 4;                                  // and what is past it
-    if (e!=0x7fff && (e>=16383+1024 || (e<16383-1022 && (e || m || rest)))) {
+    b32 big  = e!=0x7fff && e>=16383+1024;
+    b32 tiny = e < 16383-1022;
+    DwQuad q = {};
+    q.fits = !big && !(tiny && (e || m || rest));
+    u64 r = (u64)(e==0x7fff || big ? 2047 : tiny ? 0 : e-16383+1023)<<52 | (big || tiny ? 0 : m);
+    b32 up = q.fits && e!=0x7fff && rest>>63 && (rest<<1 || r&1);
+    r += up;
+    r |= e==0x7fff && rest;
+    r |= hi>>63 << 63;
+    copybytes(&q.f, &r, 8);
+    return q;
+}
+
+// A quadruple: as the double nearest to it, or as C's %La has it where it
+// is out of a double's range.
+static void dwquad(Buf *b, u64 lo, u64 hi)
+{
+    DwQuad q    = dwquadf(lo, hi);
+    i32    e    = (i32)(hi>>48 & 0x7fff);
+    u64    m    = (hi & (((u64)1 << 48) - 1))<<4 | lo>>60;
+    u64    rest = lo << 4;
+    if (!q.fits) {
         print(b, hi>>63 ? Str("-0x") : Str("0x"));
         putbyte(b, e ? '1' : '0');
         putbyte(b, '.');
@@ -2186,14 +2569,7 @@ static void dwquad(Buf *b, u64 lo, u64 hi)
         print(b, (i64)(e ? e : 1) - 16383);
         return;
     }
-    e = e==0x7fff ? 2047 : e ? e-16383+1023 : 0;
-    u64 r = (u64)e<<52 | m;
-    r += e<2047 && rest>>63 && (rest<<1 || r&1);
-    r  = e==2047 ? r | (rest!=0) : r;
-    r |= hi>>63 << 63;
-    f64 f;
-    copybytes(&f, &r, 8);
-    dwfloat(b, f, 8);
+    dwfloat(b, q.f, 8);
 }
 
 // An integer of more than 8 bytes, or a part of a complex one: in decimal
@@ -2220,6 +2596,20 @@ static void dwwhole(Buf *b, Str s, b32 sign)
         for (n--; n; n--) {
             printhex(b, s[n-1], 2);
         }
+    }
+}
+
+// Print a whole number, as a format or else the user has them.
+static void dwformatted(DwView *v, Buf *b, DwObj *o, u64 u, b32 sign)
+{
+    i32 radix = v->radix ? v->radix : v->hex ? 16 : 10;
+    if (radix != 10) {
+        i32 n = o->bits ? o->bits : (i32)(8*dwbytesof(v, o->type));
+        dwradix(b, n>0 && n<64 ? u & (((u64)1<<n) - 1) : u, radix);
+    } else if (sign) {
+        print(b, (i64)u);
+    } else {
+        dwunsigned(b, u);
     }
 }
 
@@ -2293,10 +2683,8 @@ static void dwbasevalue(DwView *v, Buf *b, DwObj *o, DwDie t)
         print(b, u ? Str("true") : Str("false"));
     } else if (as == DW_ATE_address) {
         dwhex(b, u);
-    } else if (as==DW_ATE_signed || as==DW_ATE_char) {
-        print(b, (i64)u);
     } else {
-        dwunsigned(b, u);
+        dwformatted(v, b, o, u, as==DW_ATE_signed || as==DW_ATE_char);
     }
     b32 ch = as==DW_ATE_char || as==DW_ATE_uchar || as==DW_ATE_utf;
     if (ch && !why.len && u>=0x20 && u!=0x7f && u<=(as==DW_ATE_utf && size>1 ? 0x10ffff : 0x7e)) {
@@ -2307,13 +2695,17 @@ static void dwbasevalue(DwView *v, Buf *b, DwObj *o, DwDie t)
     }
 }
 
-// An enumerator's name, or those of the flags that it has together.
+// An enumerator's name, or those of the flags that it has together: as a
+// number only if a format asks for that.
 static void dwenumvalue(DwView *v, Buf *b, DwObj *o, DwDie t)
 {
     Str    why  = {};
     u64    u    = dwinteger(v, o, &why);
     if (why.len) {
         print(b, why);
+        return;
+    } else if (v->radix) {
+        dwformatted(v, b, o, u, dwissigned(v, o->type));
         return;
     }
     i64    size = dwbytesof(v, o->type);
@@ -2344,11 +2736,7 @@ static void dwenumvalue(DwView *v, Buf *b, DwObj *o, DwDie t)
     }
     if (left || b->len==beg) {
         b->len = beg;
-        if (dwissigned(v, o->type)) {
-            print(b, (i64)u);
-        } else {
-            dwunsigned(b, u);
-        }
+        dwformatted(v, b, o, u, dwissigned(v, o->type));
     }
 }
 
@@ -2384,6 +2772,11 @@ static b32 dwistext(DwView *v, DwDie type, Str s)
 // Print what something holds, in about DW_VALUE bytes, or as many as are
 // asked for (DwView.most), as for all of a text.
 static void dwvalue(DwView *v, Arena a, Buf *b, DwObj *of, i32 deep = 0);
+static b32  viewvalue(DwView *v, Arena a, Buf *b, DwObj *o, i32 deep);
+static i64  viewunits(DwView *v, DwDie type);
+static DwObj dwdynamic(DwView *v, DwObj o);
+static i64  viewlength(Str s, i64 each);
+static Str  viewutf8(Arena *a, Str s, i64 each, iz most);
 
 static iz dwlong(DwView *v, iz most)
 {
@@ -2411,7 +2804,16 @@ static void dwelements(DwView *v, Arena a, Buf *b, DwObj *o, i64 n, i32 deep)
     print(b, n<0 ? Str("...}") : Str("}"));
 }
 
+static void dwplain(DwView *v, Arena a, Buf *b, DwObj *of, i32 deep);
 static void dwvalue(DwView *v, Arena a, Buf *b, DwObj *of, i32 deep)
+{
+    i32 radix = v->radix;
+    v->radix = of->radix ? of->radix : radix;
+    dwplain(v, a, b, of, deep);
+    v->radix = radix;
+}
+
+static void dwplain(DwView *v, Arena a, Buf *b, DwObj *of, i32 deep)
 {
     DwInfo *d  = v->d;
     DwObj   at = dwreferred(v, *of);
@@ -2422,6 +2824,8 @@ static void dwvalue(DwView *v, Arena a, Buf *b, DwObj *of, i32 deep)
         return;
     } else if (deep>(v->most ? 8 : 3) || b->len>dwlong(v, DW_VALUE) || !fits(&a, 8<<10)) {
         print(b, "...");
+        return;
+    } else if (viewvalue(v, a, b, o, deep)) {
         return;
     }
     if (dwismethod(d, &t)) {
@@ -2461,6 +2865,7 @@ static void dwvalue(DwView *v, Arena a, Buf *b, DwObj *of, i32 deep)
             return;
         }
         dwhex(b, at);
+        i64 units = viewunits(v, of);
         if (!at || t.tag==DW_TAG_memberptr) {
             return;
         } else if (dwbare(d, of).tag == DW_TAG_functype) {
@@ -2486,9 +2891,26 @@ static void dwvalue(DwView *v, Arena a, Buf *b, DwObj *of, i32 deep)
         }
         DwDie to = dwbare(d, of);
         DwObj p  = dwderef(v, o);
-        if (!deep && (dwisstruct(to.tag) || to.tag==DW_TAG_array) && !dwunread(v, &p).len) {
+        if (units > 1) {
+            Str s = cuthead(v->mem, (iz)at);
+            iz  n = (iz)viewlength(takehead(s, s.len<4096 ? s.len : 4096), units);
             print(b, " ");
+            dwquote(b, viewutf8(&a, takehead(s, n*units), units, dwlong(v, DW_STRING)),
+                    dwlong(v, DW_STRING), 1);
+        } else if (!deep && (dwisstruct(to.tag) || to.tag==DW_TAG_array) && !dwunread(v, &p).len) {
+            DwObj is = dwdynamic(v, p);
+            print(b, " ");
+            if (is.type.off != p.type.off) {
+                dwtypename(v, b, is.type);
+                putbyte(b, ' ');
+            }
+            v->via = 1;
+            dwvalue(v, a, b, &is, deep+1);
+            v->via = 0;
+        } else if (!deep && to.tag && to.tag!=DW_TAG_functype && !dwunread(v, &p).len) {
+            print(b, " {");
             dwvalue(v, a, b, &p, deep+1);
+            putbyte(b, '}');
         }
         return;
     }
@@ -2508,6 +2930,18 @@ static void dwvalue(DwView *v, Arena a, Buf *b, DwObj *of, i32 deep)
                 return;
             }
         }
+        i64 units = dim.more ? 0 : viewunits(v, of);
+        if (units>1 && most>1) {
+            Str why = {};
+            Str s   = dwload(v, o, most*units, &why);
+            iz  n   = (iz)viewlength(s, units);
+            print(b, why);
+            if (!why.len) {
+                dwquote(b, viewutf8(&a, takehead(s, n*units), units, dwlong(v, DW_STRING)),
+                        dwlong(v, DW_STRING), 1);
+            }
+            return;
+        }
         dwelements(v, a, b, o, dim.count, deep);
         return;
     }
@@ -2519,6 +2953,11 @@ static void dwvalue(DwView *v, Arena a, Buf *b, DwObj *of, i32 deep)
             dwquote(b, s.all, dwlong(v, DW_STRING), 1);
             return;
         } else if (s.ok) {
+            if (!deep && s.len) {
+                putbyte(b, '[');
+                print(b, s.len);
+                print(b, "] ");
+            }
             dwelements(v, a, b, &s.data, s.len, deep);
             return;
         }
@@ -2531,10 +2970,21 @@ static void dwvalue(DwView *v, Arena a, Buf *b, DwObj *of, i32 deep)
             return;
         }
         b32 tuple = p.len && p[0].name=="__0";
+        b32 more  = p.len > dwmany(v);
+        iz  n     = 0;
+        for (iz i = 0; i < p.len; i++) {  // without what only the compiler uses
+            p[n] = p[i];
+            n   += !startswith(p[i].name, "_vptr");
+        }
+        p.len = n;
+        if (n==1 && p[0].part && !more) {  // it adds nothing to its base
+            dwvalue(v, a, b, &p[0].o, deep);
+            return;
+        }
         putbyte(b, tuple ? '(' : '{');
-        for (iz i = 0; i < p.len; i++) {
+        for (iz i = 0; i<n || more; i++) {
             print(b, i ? Str(", ") : Str{});
-            if (b->len>dwlong(v, DW_VALUE) || i==dwmany(v)) {
+            if (b->len>dwlong(v, DW_VALUE) || i==dwmany(v) || i==n) {
                 print(b, "...");
                 break;
             }
@@ -2546,7 +2996,7 @@ static void dwvalue(DwView *v, Arena a, Buf *b, DwObj *of, i32 deep)
         return;
     }
     }
-    print(b, t.tag ? Str("?") : Str("it has no type"));
+    print(b, t.tag==DW_TAG_unknown ? Str("nullptr") : t.tag ? Str("?") : Str("it has no type"));
 }
 
 
@@ -2602,6 +3052,8 @@ static void dwscope(DwView *v, Arena *a, DwDie of, i32 deep)
         }
     }
     DwDie from = dwfollow(d, &of, DW_AT_origin);
+    v->from = deep || from.tag ? v->from : of.off;
+    v->to   = deep || from.tag ? v->to   : k.at;
     k = dwkids(d, &from);
     for (DwDie e; v->vars.len<DW_VARS && (e = dwkid(d, &k)).tag;) {
         DwVar x = dwvar(d, e);
@@ -2614,6 +3066,8 @@ static void dwscope(DwView *v, Arena *a, DwDie of, i32 deep)
         }
         v->vars = x.name.len ? push(a, v->vars, x) : v->vars;
     }
+    v->from = deep || !from.tag ? v->from : from.off;
+    v->to   = deep || !from.tag ? v->to   : k.at;
     for (iz i = 0; i<mine.len && v->vars.len<DW_VARS; i++) {
         v->vars = mine[i].name.len ? push(a, v->vars, mine[i]) : v->vars;
     }
@@ -2638,6 +3092,51 @@ static DwDie dworigin(DwInfo *d, DwDie e)
         e = next;
     }
     return e;
+}
+
+// What the function that an offset is in takes and returns, as its source
+// has it: (char *s, int n) -> int. How many it takes, ... aside, or -1 if
+// that isn't known.
+static i32 dwsignature(DwView *v, Buf *b, iz at)
+{
+    DwInfo *d = v->d;
+    i32     c = dwcallat(d, at);
+    for (; dwinlined(d, c); c = d->calls[c].up) {}
+    if (c < 0) {
+        return -1;
+    }
+    DwDie  e   = dwcalldie(d, c);
+    DwKids k   = dwkids(d, &e);
+    Str    sep = {};
+    i32    n   = 0;
+    putbyte(b, '(');
+    for (DwDie p; b->len<=DW_VALUE && (p = dwkid(d, &k)).tag;) {
+        if (p.tag!=DW_TAG_param && p.tag!=DW_TAG_varargs) {
+            continue;
+        }
+        Str   name = dwname(d, p);
+        DwDie of   = dworigin(d, p);
+        print(b, sep);
+        sep = ", ";
+        if (p.tag == DW_TAG_varargs) {
+            print(b, "...");
+            continue;
+        }
+        n++;
+        iz at   = dwtypename(v, b, dwfollow(d, &of, DW_AT_type));
+        iz from = b->len;
+        print(b, name.len ? dwgap(b, at) : Str{});
+        print(b, utf8head(name, DW_NAME));
+        dwinsert(b, at, from);
+    }
+    putbyte(b, ')');
+    DwDie of = dworigin(d, e);
+    DwDie r  = dwfollow(d, &of, DW_AT_type);
+    if (r.tag) {
+        print(b, " -> ");
+        dwtypename(v, b, r);
+    }
+    return n;
 }
 
 // Whether a variable is said to be in a local of 32 bits, and is a number
@@ -2721,8 +3220,12 @@ static void dwview(DwView *v, Arena *a)
     d->work  = DW_LOOK;
     v->tmp   = carve(a, 256<<10);  // for dwscope
     v->enums = alloc<DwEnum>(a, DW_ENUMS);
+    v->hits  = viewhits(a);
+    d->next  = d->made;
     v->vars  = {};
     v->nest  = -1;
+    v->from  = 0;
+    v->to    = 0;
     v->part  = 0;
     v->unfit = {};
     if (v->call < 0) {
@@ -2753,10 +3256,17 @@ static i32 dwnth(DwView *v, iz i)
     return r;
 }
 
+struct ViewRule;
+struct ViewClause;
+
 struct DwPath {
-    Str s;
-    iz  i;
-    i32 deep;
+    Str       s     = {};
+    iz        i     = {};
+    i32       deep  = {};  // wasmpath's
+    DwObj    *self  = {};  // names are its members', null for the call's variables
+    DwObj    *of    = {};  // what a rule is for: $0 and on are its type's
+    ViewRule *rule  = {};
+    i64       index = {};  // $i
 };
 
 static u8 dwpeek(DwPath *p)  // past spaces, 0 at its end
@@ -2781,7 +3291,7 @@ static DwObj dwbad(Arena *a, Str head, Str name, Str tail)
 
 // How a name that is in a scope is seen from the function: how many scopes
 // that one is in, and one, if the function is in it too, else 0. What is in
-// a scope without a name is seen as if it were outside of it.
+// a scope without a name, or a clear one, is seen as if it were outside.
 static i32 dwseen(DwView *v, i32 nest)
 {
     DwInfo *d = v->d;
@@ -2796,7 +3306,7 @@ static i32 dwseen(DwView *v, i32 nest)
                 r++;
             }
             return r;
-        } else if (d->nests[nest].name) {
+        } else if (d->nests[nest].name && !d->nests[nest].clear) {
             return 0;
         }
     }
@@ -2815,14 +3325,16 @@ static i32 dwisin(DwInfo *d, i32 nest, Str in)
         in = cuttail(in, 2);
         iz beg = in.len;
         for (; beg && in[beg-1]!=':'; beg--) {}
-        for (; nest>=0 && !d->nests[nest].name; nest = d->nests[nest].up) {}
-        if (nest<0 || d->nests[nest].name!=dwhash(cuthead(in, beg))) {
+        u32 is = dwhash(cuthead(in, beg));
+        for (; nest>=0 && d->nests[nest].name!=is && (!d->nests[nest].name ||
+                d->nests[nest].clear); nest = d->nests[nest].up) {}
+        if (nest<0 || d->nests[nest].name!=is) {
             return DW_NOWHERE;
         }
         nest = d->nests[nest].up;
         in   = takehead(in, beg);
     }
-    for (; nest>=0 && !d->nests[nest].name; nest = d->nests[nest].up) {}
+    for (; nest>=0 && (!d->nests[nest].name || d->nests[nest].clear); nest = d->nests[nest].up) {}
     return whole && nest>=0 ? (i32)DW_NOWHERE : nest;
 }
 
@@ -2882,8 +3394,10 @@ static DwObj dwglobal(DwView *v, Arena *a, Str whole)
     return f.e.tag ? dwvariable(v, a, f.e) : dwbad(a, "there is no ", whole, " here");
 }
 
+static DwObj dwstatic(DwView *v, Arena *a, DwDie t, Str name, i32 deep = 0);
+
 // A variable by its name, the nth of it from the innermost out: one in
-// scope, one of the object that a method is of, or a global.
+// scope, one of the object that a method is of, or its class's, or a global.
 static DwObj dwnamed(DwView *v, Arena *a, Str name, i32 nth)
 {
     i32   n    = nth;
@@ -2891,17 +3405,37 @@ static DwObj dwnamed(DwView *v, Arena *a, Str name, i32 nth)
     for (iz i = v->vars.len-1; i >= 0; i--) {
         Str is = v->vars[i].name;
         if (is==name && !--n) {
+            v->local = 1;
             return dwvariable(v, a, v->vars[i].e);
         }
         self = is=="this" ? v->vars[i].e : self;
     }
     if (self.tag && nth==1) {
         DwObj at = dwvariable(v, a, self);
-        at = dwderef(v, &at);
-        Slice<DwPart> p = dwparts(v, a, &at, {}, DW_VARS);
-        iz            i = dwpart(v, p, name);
-        if (i >= 0) {
-            return p[i].o;
+        for (i32 i = 0; i < 2; i++) {  // a lambda has that of the method that it's in
+            at = dwderef(v, &at);
+            Slice<DwPart> p = dwparts(v, a, &at, {}, DW_VARS);
+            iz            k = dwpart(v, p, name);
+            if (k >= 0) {
+                v->local = 1;
+                return p[k].o;
+            }
+            DwObj own = dwstatic(v, a, dwbare(v->d, at.type), name);
+            if (own.type.tag) {
+                return own;
+            }
+            k = dwpart(v, p, "this");
+            if (k < 0) {
+                break;
+            }
+            at = p[k].o;
+        }
+    }
+    for (i32 k = nth==1 ? v->nest : -1; k >= 0; k = v->d->nests[k].up) {
+        DwDie t = dwentry(v->d, v->d->nests[k].off);
+        DwObj r = dwisstruct(t.tag) ? dwstatic(v, a, t, name) : DwObj{};
+        if (r.type.tag) {
+            return r;
         }
     }
     return nth==1 ? dwglobal(v, a, name) : dwbad(a, "there is no ", name, " here");
@@ -2921,130 +3455,8 @@ static Str dwscoped(DwPath *p)
     }
 }
 
-static DwObj dwpath(DwView *v, Arena *a, DwPath *p);
-
-// What is between brackets: a number, or a path to one.
-static i64 dwindexof(DwView *v, Arena *a, DwPath *p, Str *why)
-{
-    u8  c   = dwpeek(p);
-    b32 neg = c == '-';
-    p->i += neg;
-    if (neg || digit(c)) {
-        Str s   = dwword(p);
-        b32 hex = startswith(s, "0x");
-        i64 r   = 0;
-        s = hex ? cuthead(s, 2) : s;
-        for (iz i = 0; i < s.len; i++) {
-            u8  k = lowercase(s[i]);
-            i32 x = digit(k) ? k-'0' : hex && k>='a' && k<='f' ? k-'a'+10 : -1;
-            if (x<0 || r>((i64)1<<40)) {
-                *why = "its index isn't a number";
-                return 0;
-            }
-            r = r*(hex ? 16 : 10) + x;
-        }
-        *why = s.len ? Str{} : Str("its index isn't a number");
-        return neg ? -r : r;
-    }
-    DwObj o = dwpath(v, a, p);
-    i64   r = (i64)dwinteger(v, &o, why);
-    return r;
-}
-
-static DwObj dwpath(DwView *v, Arena *a, DwPath *p)
-{
-    if (++p->deep>DW_DEEP || !fits(a, 64<<10) || v->d->work<0) {
-        return dwnone({}, "it is too long");
-    }
-    u8 c = dwpeek(p);
-    if (c == '*') {
-        p->i++;
-        DwObj o = dwpath(v, a, p);
-        DwObj r = dwreferred(v, o);
-        return dwbare(v->d, r.type).tag==DW_TAG_array ? dwelement(v, &r, 0) : dwderef(v, &r);
-    }
-    DwObj o = {};
-    if (c == '(') {
-        p->i++;
-        o = dwpath(v, a, p);
-        if (dwpeek(p) != ')') {
-            return o.why.len ? o : dwnone({}, "it lacks a )");
-        }
-        p->i++;
-    } else {
-        Str name = dwscoped(p);
-        if (!name.len || digit(name[0]) || name[name.len-1]==':') {
-            return dwnone({}, "it isn't a variable");
-        }
-        i32 nth = 1;
-        if (dwpeek(p) == '#') {  // one that others hide (dwnth)
-            p->i++;
-            Int k = parseint(dwword(p));
-            nth = k.ok && k.val>0 && k.val<=DW_VARS ? (i32)k.val : (i32)DW_VARS;
-        }
-        o = find(name, "::")<0 ? dwnamed(v, a, name, nth) : dwglobal(v, a, name);
-    }
-    for (;;) {
-        c = dwpeek(p);
-        b32 arrow = c=='-' && p->i+1<p->s.len && p->s[p->i+1]=='>';
-        if (c=='.' || arrow) {
-            p->i += arrow + 1;
-            Str name = dwword(p);
-            if (o.why.len) {
-                continue;
-            }
-            for (i32 i = 0; i<4 && dwispointer(dwbare(v->d, o.type).tag); i++) {
-                o = dwderef(v, &o);
-            }
-            if (o.why.len) {
-                continue;
-            }
-            DwDie t = dwbare(v->d, o.type);
-            if (!dwisstruct(t.tag) || dwdeclared(v->d, &t)) {
-                o = dwnone({}, dwisstruct(t.tag) ? dwforeign : Str("it has no members"));
-                continue;
-            }
-            Slice<DwPart> all = dwparts(v, a, &o, {}, DW_VARS);
-            iz            i   = dwpart(v, all, name);
-            o = i<0 ? dwbad(a, "it has no ", name, {}) : all[i].o;
-        } else if (c == '[') {
-            p->i++;
-            Str why = {};
-            i64 i   = dwindexof(v, a, p, &why);
-            if (dwpeek(p) != ']') {
-                return o.why.len ? o : dwnone({}, why.len ? why : Str("it lacks a ]"));
-            }
-            p->i++;
-            if (o.why.len) {
-                continue;
-            } else if (why.len) {
-                o = dwnone({}, why);
-                continue;
-            }
-            o = dwreferred(v, o);
-            DwSlice s = dwslice(v, *a, &o);
-            if (s.ok && (i<0 || i>=s.len)) {
-                o = dwnone({}, "it is past the end");
-                continue;
-            }
-            o = s.ok ? s.data : o;
-            o = dwelement(v, &o, i);
-        } else {
-            return o;
-        }
-    }
-}
-
-// What a path, the user's or a row's, is to.
-static DwObj dwfind(DwView *v, Arena *a, Str path)
-{
-    DwPath p = {};
-    p.s = path;
-    DwObj  r = dwpath(v, a, &p);
-    b32 rest = dwpeek(&p) != 0;
-    return v->d->work<0       ? dwnone({}, dwspent) :
-           !r.why.len && rest ? dwnone({}, "there is more after it than it can have") : r;
-}
+#include "dwexpr.cpp"
+#include "dwviews.cpp"
 
 
 // Listings
@@ -3066,6 +3478,7 @@ struct DwRow {
     b32 more;       // no more than that its path has more than were shown,
                     // or that there is no room for more, with none
     i32 entry;      // that of the variable that it belongs to, or 0
+    b32 shared;     // of a watch: it's of nothing that is a call's own
 };
 
 struct DwListing {
@@ -3099,6 +3512,16 @@ static b32 dwopens(DwView *v, Arena scratch, DwObj *of)
     DwDie t = dwbare(v->d, o.type);
     if (o.why.len) {
         return 0;
+    }
+    ViewShown w = viewof(v, &scratch, &o);
+    if (w.c && (w.c->kind==VIEW_SHOW || w.c->kind==VIEW_NTHOF)) {
+        v->deep++;
+        b32 r = v->deep<DW_DEEP && dwopens(v, scratch, &w.o);
+        v->deep--;
+        return r;
+    } else if (w.c) {
+        ViewWalk k = viewwalk(v, &scratch, &w, &o);
+        return viewmove(&k, scratch) || k.why.len;
     } else if (t.tag == DW_TAG_pointer) {
         DwObj p = dwderef(v, &o);
         i64   n = p.why.len ? -1 : dwbytesof(v, p.type);
@@ -3112,13 +3535,52 @@ static b32 dwopens(DwView *v, Arena scratch, DwObj *of)
 
 static void dwlistat(DwListing *l, Arena scratch, Str name, Str path, DwObj *o, i32 depth);
 
+// Whether a path can have more after it as it is: a name, members, elements.
+// One such as *p, (T *)p, p + 1 or p,3 needs ( ) for that.
+static b32 dwsimple(Str path)
+{
+    i32 in   = 0;
+    u8  q    = 0;
+    u8  last = 0;  // of those that are in no brackets
+    for (iz i = 0; i < path.len; i++) {
+        u8  c     = path[i];
+        b32 arrow = c=='-' && startswith(cuthead(path, i), "->");
+        if (q) {
+            i += c == '\\';
+            q  = c==q ? 0 : q;
+            continue;
+        } else if (c=='"' || c=='\'') {
+            q = c;
+        }
+        b32 name = dwnamebyte(c);
+        b32 open = c=='(' || c=='[';
+        if (!in && ((last==')' && (name || c=='(')) || (last==']' && name) ||
+                !(name || open || arrow || c=='.' || c==':' || c=='#'))) {
+            return 0;
+        }
+        in  += open ? 1 : c==')' || c==']' ? -1 : 0;
+        i   += arrow;
+        last = in ? last : c;
+    }
+    return 1;
+}
+
 // What a path is to, by it, for one more: "p->" or "s.", "(*p)" or "a".
 static Str dwstem(DwListing *l, Str path, Str tail)
 {
-    b32 star = path.len && path[0]=='*';
-    Str s    = star ? concat(l->perm, "(", path) : path;
-    s = star ? concat(l->perm, s, ")") : s;
+    if (dwsimple(path)) {
+        return concat(l->perm, path, tail);
+    }
+    Str s = concat(l->perm, "(", path);
+    s = concat(l->perm, s, ")");
     return concat(l->perm, s, tail);
+}
+
+static Str dwstarred(DwListing *l, Str path)  // what a pointer is to
+{
+    iz n = 0;
+    for (; n<path.len && path[n]=='*'; n++) {}
+    return concat(l->perm, "*", dwsimple(cuthead(path, n)) ? path : dwstem(l, path, {}));
 }
 
 // An array's first n elements, or a slice's.
@@ -3136,20 +3598,139 @@ static void dwlistall(DwListing *l, Arena scratch, Str path, DwObj *o, i32 depth
     }
 }
 
+enum : i32 {     // what is listed is
+    IN_NONE,
+    IN_VIEW,     // what a view shows in place of something,
+    IN_FURTHER,  // or that, by a pointer
+};
+
+static void dwlistin(DwListing *l, Arena scratch, Str name, Str path, DwObj *o, i32 depth,
+                     iz most, DwObj *outer = 0, i32 inner = IN_NONE);
+
+// A key as a path can have it: a number, or a text.
+static Str viewkey(DwView *v, Arena *a, DwObj *key)
+{
+    DwObj o   = viewplain(v, a, *key);
+    Str   why = {};
+    Str   s   = {};
+    Buf   b(a, 24);
+    u32   tag = dwbare(v->d, o.type).tag;
+    if (viewtext(v, a, &o, &s)) {
+        dwquote(&b, s, 1000, 1);
+        return s.len<=60 && s.data ? finish(&b) : Str{};
+    } else if (tag==DW_TAG_base || tag==DW_TAG_enum) {
+        i64 k = (i64)dwinteger(v, &o, &why);
+        print(&b, k);
+        return why.len ? Str{} : finish(&b);
+    }
+    return {};
+}
+
+// What is in something by its view, and a row for it without.
+static b32 viewlistin(DwListing *l, Arena scratch, Str name, Str path, DwObj *o, i32 depth,
+                      iz most, i32 inner)
+{
+    DwView   *v = l->v;
+    ViewShown w = viewof(v, &scratch, o);
+    if (!w.c) {
+        if (w.why.len && !dwaway(w.why)) {  // for who wrote it
+            Buf b(l->perm, 64);
+            if (w.line) {
+                print(&b, "line ");
+                print(&b, w.line);
+                print(&b, ": ");
+            }
+            print(&b, w.why);
+            DwRow r = {};
+            r.depth = depth;
+            r.name  = "[view]";
+            r.why   = finish(&b);
+            l->rows = push(l->perm, l->rows, r);
+        }
+        return 0;
+    } else if (w.c->kind==VIEW_SHOW || w.c->kind==VIEW_NTHOF) {
+        if (inner == IN_VIEW) {  // *o is what an optional has, **o what a pointer in that is to
+            name = concat(l->perm, "*", name);
+            path = dwstarred(l, path);
+        }
+        v->deep++;
+        if (v->deep < DW_DEEP) {
+            dwlistin(l, scratch, name, path, &w.o, depth, most, o, IN_VIEW);
+        }
+        v->deep--;
+    } else {
+        Str      stem  = dwstem(l, path, "[");
+        iz       first = l->rows.len;
+        ViewWalk k    = viewwalk(v, &scratch, &w, o);
+        for (i64 i = 0; !dwfull(l) && viewmove(&k, scratch); i++) {
+            Arena    t = scratch;
+            ViewItem e = i<most ? viewget(&k, &t) : ViewItem{};
+            if (i >= most) {
+                dwlistmore(l, path, depth);
+                break;
+            }
+            Str by = e.keyed ? viewkey(v, &t, &e.key) : Str{};
+            by = by.len ? concat(l->perm, stem, concat(&t, by, "]")) : by;
+            for (iz k = first; k<l->rows.len && by.len; k++) {
+                b32 same = l->rows[k].depth==depth && l->rows[k].path==by;
+                by = same ? Str{} : by;  // the key means the first that has it
+            }
+            Buf n(l->perm, 64);  // not in t, which dwvalue has a copy of
+            putbyte(&n, '[');
+            if (e.keyed) {
+                dwvalue(v, t, &n, &e.key, 1);
+            } else {
+                print(&n, i);
+            }
+            putbyte(&n, ']');
+            Str called = finish(&n);
+            Buf p(l->perm, stem.len+32);
+            print(&p, by.len ? Str{} : stem);
+            if (!by.len) {
+                print(&p, e.keyed ? Str("#") : Str{});
+                print(&p, i);
+                putbyte(&p, ']');
+            }
+            Str at = finish(&p);
+            dwlistat(l, t, called, by.len ? by : at, &e.value, depth);
+        }
+        if (k.why.len) {
+            DwRow r = {};
+            r.depth = depth;
+            r.why   = clone(l->perm, k.why);
+            l->rows = push(l->perm, l->rows, r);
+        }
+    }
+    DwObj raw = *o;
+    raw.raw = 1;
+    if (!inner && !dwfull(l)) {
+        dwlistat(l, scratch, "[raw]", concat(l->perm, path, ",!"), &raw, depth);
+    }
+    return 1;
+}
+
 // What is in something: up to most of it, and a row for more.
 static void dwlistin(DwListing *l, Arena scratch, Str name, Str path, DwObj *o, i32 depth,
-                     iz most)
+                     iz most, DwObj *outer, i32 inner)
 {
     DwView *v    = l->v;
     DwObj   at   = dwreferred(v, *o);
     Str     link = ".";
     i64     n    = 0;
-    if (dwbare(v->d, at.type).tag == DW_TAG_pointer) {
-        at   = dwderef(v, &at);
-        link = "->";
+    if (viewlistin(l, scratch, name, path, &at, depth, most, inner)) {
+        return;
+    } else if (dwbare(v->d, at.type).tag == DW_TAG_pointer) {
+        at    = dwderef(v, &at);
+        link  = "->";
+        outer = 0;
+        at    = dwdynamic(v, at);
+        inner = inner ? IN_FURTHER : IN_NONE;
+        if (viewlistin(l, scratch, name, dwstarred(l, path), &at, depth, most, inner)) {
+            return;
+        }
         if (!dwisstruct(dwbare(v->d, at.type).tag)) {
             Str star = concat(l->perm, "*", name);
-            Str is   = concat(l->perm, "*", path);
+            Str is   = dwstarred(l, path);
             dwlistat(l, scratch, star, is, &at, depth);
             return;
         }
@@ -3167,6 +3748,7 @@ static void dwlistin(DwListing *l, Arena scratch, Str name, Str path, DwObj *o, 
         }
         for (iz i = 0; i<p.len && i<most && !dwfull(l); i++) {
             b32 is = dwisname(p[i].name) && (!base || dwpart(v, p, p[i].name)==i);
+            is = is && !(outer && dwmemberof(v, outer, p[i].name).type.tag);
             Str by = is ? concat(l->perm, stem, p[i].name) : Str{};
             dwlistat(l, scratch, p[i].name, by, &p[i].o, depth);
         }
@@ -3199,6 +3781,8 @@ static void dwlistat(DwListing *l, Arena scratch, Str name, Str path, DwObj *o, 
         dwtypename(v, &b, o->type, o->dim);
         r.type = finish(&b);
     }
+    i64 rest = v->rules ? *l->work/2 : 0;  // for what comes next: a rule may go through a lot
+    *l->work -= rest;
     r.why = dwunread(v, o);
     if (r.why.len) {
         r.why = clone(l->perm, r.why);
@@ -3210,9 +3794,10 @@ static void dwlistat(DwListing *l, Arena scratch, Str name, Str path, DwObj *o, 
     }
     if (*l->work < 0) {  // what was read of it may be wrong
         r.type = r.value = {};
-        r.why  = dwspent;
+        r.why  = o->why.data==dwfar.data ? dwfar : dwspent;
         r.kids = 0;
     }
+    *l->work += rest;
     iz most = 0;
     for (iz i = 0; i<l->open.len && r.kids; i++) {
         most = l->open[i].path==path ? (l->open[i].most>0 ? l->open[i].most : DW_LEVEL) : most;
@@ -3221,7 +3806,10 @@ static void dwlistat(DwListing *l, Arena scratch, Str name, Str path, DwObj *o, 
     l->rows   = push(l->perm, l->rows, r);
     l->bytes += r.name.len + r.path.len + r.type.len + r.value.len + r.why.len;
     if (r.open) {
+        i32 radix = v->radix;
+        v->radix = o->radix ? o->radix : radix;
         dwlistin(l, scratch, r.name, path, o, depth+1, most);
+        v->radix = radix;
     }
 }
 
@@ -3349,12 +3937,21 @@ static Slice<DwRow> dwlistglobals(DwView *v, Arena *perm, Arena scratch, Slice<D
         Str   name = dwwhole(d, &t, all[i].e);
         Str   path = clone(perm, dwglobalpath(v, &t, all[i].e, name));
         DwObj o    = dwvariable(v, &t, all[i].e);
+        l.entry = (i32)all[i].e.off;
         dwlistat(&l, t, name, path.len ? path : Str{}, &o, 0);
     }
     if (dwfull(&l) || part) {
         dwlistmore(&l, {}, 0);
     }
     return l.rows;
+}
+
+static Slice<DwRow> dwshared(Slice<DwRow> r, b32 is)
+{
+    for (iz i = 0; i < r.len; i++) {
+        r[i].shared = is;
+    }
+    return r;
 }
 
 // The same of a watch.
@@ -3366,10 +3963,11 @@ static Slice<DwRow> dwlistpath(DwView *v, Arena *perm, Arena scratch, Str path,
     l.work = &v->d->work;
     l.perm = perm;
     l.open = open;
+    v->local = 0;
     DwObj o = dwfind(v, &scratch, path);
     dwlistat(&l, scratch, path, path, &o, 0);
     if (dwfull(&l) && l.rows.len>1) {
         dwlistmore(&l, {}, 0);
     }
-    return l.rows;
+    return dwshared(l.rows, !v->local);
 }

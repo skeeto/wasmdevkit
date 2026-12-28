@@ -56,6 +56,9 @@ struct Module {
     Slice<CodeRow>     rows;
     Source            *sources;  // as many as LineInfo.files
     i64                main;     // where its main begins, or else its _start, or 0
+    Str                views;    // the user's rules for values, or null if there
+    Stamp              viewstamp; //  are none, their file's as it was read,
+    Str                viewerr;  //   and why they aren't in use, or null
 };
 
 struct CodeRange {  // [lo, hi)
@@ -394,6 +397,8 @@ static Str sourceline(Source *s, i32 line)  // from 1, or null
 
 // Names
 
+static Str typenameof(swashm_Type t);  // command.cpp
+
 enum : u64 { DW_AT_linkage = 0x6e };  // DW_AT_linkage_name, which dwarfvars.cpp doesn't read
 
 enum : u8 {  // opcodes that plugdebug.cpp doesn't name
@@ -520,6 +525,51 @@ static i32 functionbehind(Module *m, Str name)
     return of<0 ? r : of;
 }
 
+// Whether an export is a function to call: the instance's making does that
+// with the one that begins it.
+static b32 exportcalls(swashm_Port *p)
+{
+    return p->type.kind==SWASHM_EXTERN_FUNC && fromswashm(p->name)!="_initialize";
+}
+
+// For printing types while there is no stop. The arena is to have 512 KiB.
+static DwView moduletypes(Module *m, Arena *a)
+{
+    DwView v = {};
+    v.d     = &m->dbg.vars;
+    v.rules = m->dbg.rules;
+    v.call  = -1;
+    dwview(&v, a);
+    return v;
+}
+
+// What an exported function takes and returns, as its source has it, or else
+// as Wasm does: (i32, i32) -> i32. Both, if Wasm's takes more or fewer: a
+// large result, for one, goes where a pointer before the others says.
+static void printsignature(Buf *b, Module *m, DwView *v, swashm_Port *p)
+{
+    i64 at = functionfirst(m, functionbehind(m, fromswashm(p->name)));
+    v->d->work = DW_LOOK;
+    swashm_Signature s = p->type.sig;
+    i32              n = at>0 ? dwsignature(v, b, (iz)at) : -1;
+    if (n == s.nparams) {
+        return;
+    }
+    print(b, n<0 ? Str{} : Str(", in Wasm "));
+    putbyte(b, '(');
+    for (iz i = 0; i < s.nparams; i++) {
+        print(b, i ? Str(", ") : Str{});
+        print(b, typenameof(s.params[i]));
+    }
+    print(b, s.nresults ? Str(") -> ") : Str(")"));
+    print(b, s.nresults>1 ? Str("(") : Str{});
+    for (iz i = 0; i < s.nresults; i++) {
+        print(b, i ? Str(", ") : Str{});
+        print(b, typenameof(s.results[i]));
+    }
+    print(b, s.nresults>1 ? Str(")") : Str{});
+}
+
 // The index of a global by its name, or -1.
 static i32 globalnamed(Module *m, Str name)
 {
@@ -539,6 +589,63 @@ static i32 globalnamed(Module *m, Str name)
         }
     }
     return -1;
+}
+
+
+// How values show
+
+static Str const libcxx =
+#include "libcxx.views"
+;
+
+// The user's file of rules for a module's types (dwviews.cpp), in the folder
+// of the module or the nearest one above that has it, or null.
+static Str findviews(Os *os, Module *m, Arena *a)
+{
+    Str dir  = parentof(m->path);
+    iz  most = pathroot(m->path, WINPATHS) - 1;
+    while (dir.len>=most && dir.len) {
+        Arena t = *a;
+        Str   p = join(&t, dir, "types.views");
+        if (os_stamp(os, t, p).size >= 0) {
+            return clone(a, p);
+        }
+        dir = parentof(dir);
+    }
+    return {};
+}
+
+// Read the rules anew, if there are others than before: the user's, and
+// after them those for C++'s library. The guest isn't to be running.
+static b32 moduleviews(Os *os, Module *m, Arena scratch)
+{
+    Str   path = findviews(os, m, &scratch);
+    Stamp now  = path.data ? os_stamp(os, scratch, path) : Stamp{};
+    if (m->dbg.rules && path==m->views && now.time==m->viewstamp.time &&
+            now.size==m->viewstamp.size) {
+        return 0;
+    }
+    ViewErr    e    = {};
+    Str        text = path.data ? os_readfile(os, &m->perm, path) : Str{};
+    text = sourcetext(&m->perm, text);
+    ViewRules *r    = viewparse(&m->perm, 0, text, &e, 1);
+    m->views     = path.data ? clone(&m->perm, path) : Str{};
+    m->viewstamp = path.data && !text.data ? Stamp{} : now;  // to try that again
+    m->viewerr   = {};
+    if (e.why.len || (path.data && !text.data)) {
+        Buf b(&m->perm, 128);
+        print(&b, m->views);
+        if (e.why.len) {
+            print(&b, ":");
+            print(&b, (i64)e.line);
+        }
+        print(&b, ": ");
+        print(&b, e.why.len ? e.why : Str("it can't be read"));
+        m->viewerr = finish(&b);
+    }
+    ViewErr none = {};
+    m->dbg.rules = viewparse(&m->perm, r, libcxx, &none, 0);
+    return 1;
 }
 
 
@@ -628,6 +735,7 @@ static Module *moduleload(Os *os, Str path)
     m->exports = functionexports(m->dbg.wasm, &m->perm);
     m->code    = guestlisting(m->guest);
     m->main    = modulemain(m);
+    moduleviews(os, m, newarena(m->run.work));
     modulerows(m);
     return m;
 }

@@ -233,7 +233,7 @@ static void testvarlists(Test *t, Arena *a, Str name, Str wasm, i32 opt)
             "    + name: Str = \"last\"\n"
             "  value: i32 = 1\n"
             "  + name: Str = \"first\"\n"
-            "- where: Node ** = 0x*\n"
+            "- where: Node ** = 0x* {0x*}\n"
             "  - *where: Node * = 0x* {next=0x*, value=1, name=\"first\"}\n"
             "    + next: Node * = 0x* {next=0x0, value=3, name=\"last\"}\n"
             "    value: i32 = 1\n"
@@ -276,7 +276,7 @@ static void testvarlists(Test *t, Arena *a, Str name, Str wasm, i32 opt)
             "  - [1]: Str = \"two\"\n"
             "    + data: u8 * = 0x* \"two\"\n"
             "    len: iz = 3\n"
-            "- row: i32[3] * = 0x* {4, 5, 6}\n"
+            "- row: i32 (*)[3] = 0x* {4, 5, 6}\n"
             "  - *row: i32[3] = {4, 5, 6}\n"
             "    [0]: i32 = 4\n"
             "    [1]: i32 = 5\n"
@@ -452,7 +452,7 @@ static void testvarpaths(Test *t, Arena *a, Str name, Str wasm)
         {"structs", "words[1].len",              "iz = 3"},
         {"structs", "grid[1]",                   "i32[3] = {4, 5, 6}"},
         {"structs", "grid[1][2]",                "i32 = 6"},
-        {"structs", "grid[words[0].len-2]",      "<it lacks a ]>"},   // no arithmetic
+        {"structs", "grid[words[0].len-2]",      "i32[3] = {4, 5, 6}"},
         {"structs", "grid[pair.a][0x1]",         "i32 = 5"},
         {"structs", " grid [ 1 ] [ 0 ] ",        "i32 = 4"},
         {"structs", "(*row)[1]",                 "i32 = 5"},
@@ -466,7 +466,7 @@ static void testvarpaths(Test *t, Arena *a, Str name, Str wasm)
         {"structs", "message[9]",                "char = 0"},
         {"structs", "grid[2]",                   "<it is past the array's end>"},
         {"structs", "grid[x]",                   "<there is no x here>"},
-        {"structs", "grid[12z]",                 "<its index isn't a number>"},
+        {"structs", "grid[12q]",                 "<it isn't a number>"},
         {"structs", "grid[1",                    "<it lacks a ]>"},
         {"structs", "(grid[1]",                  "<it lacks a )>"},
         {"structs", "nodes[0].next->name",       "Str = \"twenty\""},  // globals
@@ -479,9 +479,10 @@ static void testvarpaths(Test *t, Arena *a, Str name, Str wasm)
         {"structs", "*bits",                     "<it isn't a pointer>"},
         {"structs", "*wild",                     "<its address is outside of memory>"},
         {"structs", "list->next->next->value",   "<it is a null pointer>"},
-        {"structs", "list + 1",                  "<there is more after it than it can have>"},
+        {"structs", "list + 1",                  "Node * = 0x* {next=0x0, value=3, name=\"last\"}"},
+        {"structs", "list 1",                    "<there is more after it than it can have>"},
         {"structs", " ",                         "<it isn't a variable>"},
-        {"structs", "12",                        "<it isn't a variable>"},
+        {"structs", "12",                        "int = 12"},
         {"structs", "last#2",                    "<there is no last here>"},
         {"inner",   "x",                         "char * = 0x* \"inner\""},
         {"inner",   "x#2",                       "int = 20"},
@@ -536,16 +537,16 @@ static void testvarclasses(Test *t, Arena *a, Str name, Str wasm)
         {"diamond", "other->top",        "int = 21"},
         {"diamond", "half->top",         "int = 7"},
         {"diamond", "=w",
-            "+ half: Left * = 0x* {top=7, _vptr$Left=0x*, left=0}\n"
-            "- w: Whole = {top=21, _vptr$Left=0x*, left=22, top=21, _vptr$Right=0x*, right=23, whole=24}\n"
+            "+ half: Left * = 0x* {top=7, left=0}\n"
+            "- w: Whole = {top=21, left=22, top=21, right=23, whole=24}\n"
             "  top: int = 21\n"
-            "  + _vptr$Left: __vtbl_ptr_type * = 0x*\n"
+            "  + _vptr$Left: __vtbl_ptr_type * = 0x* {0x*}\n"
             "  left: int = 22\n"
             "  top: int = 21\n"
-            "  + _vptr$Right: __vtbl_ptr_type * = 0x*\n"
+            "  + _vptr$Right: __vtbl_ptr_type * = 0x* {0x*}\n"
             "  right: int = 23\n"
             "  whole: int = 24\n"
-            "+ other: Right * = 0x* {top=21, _vptr$Right=0x*, right=23}\n"},
+            "+ other: Right * = 0x* {top=21, right=23}\n"},
         {"members", "s->sides",          "int = 3"},
         {"members", "table[0].method",   "Method = 0x* Shape::plain(int)"},
         {"members", "table[1].method",   "Method = 0x* Shape::twice(int)"},
@@ -1263,8 +1264,10 @@ static void testvarhostile(Test *t, Arena *a)
 }
 
 // A function's variables as said to be in its locals, which the code may
-// contradict, as after wasm-opt: @N is local N, whole, +N as much more, /N
-// a piece of so many bytes, and fN what is N past the frame's base. A list
+// contradict, as after wasm-opt: @N is local N, whole, +N as much more, nN
+// that negated, sN and zN as LLVM extends 32 bits to 64 before DWARF 5, by
+// the sign or by zeros, /N a piece of so many bytes, and fN what is N past
+// the frame's base. A list
 // has it for all of the code (~), after so many entries for none, and a type
 // is i(nt), l(ong), d(ouble), a struct of 8 bytes, an array of as many as the
 // last such variable says (v), or an enum of that (e). Those of one in it
@@ -1343,6 +1346,9 @@ static Str vrlocals(Arena *a, Str wasm, i64 lo, i64 size, i32 base, Str vars, i3
             switch (n.tail[i]) {
             case '@': print(&x, "\xed\0"); putbyte(&x, v);    break;
             case '+': putbyte(&x, 0x23);    putbyte(&x, v);    break;
+            case 'n': putbyte(&x, 0x1f);                       break;
+            case 's': print(&x, "\x12\x10\x1f\x25\x30\x20\x1e\x10\x20\x24\x21"); break;
+            case 'z': print(&x, "\x10\xff\xff\xff\xff\x0f\x1a");  break;
             case 'f': putbyte(&x, 0x91);    putbyte(&x, v);    break;
             }
             if (n.tail[i] != 'f' && i+2>=n.tail.len) {
@@ -1408,7 +1414,10 @@ static void testvarlocals(Test *t, Arena *a)
         Str want;
     } all[] = {
         {"fit", 2, "a:i@A b:l~@D c:l@A+B",
-            "a: int = 3\nb: long = -1\nc: long = 4\n"},
+            "a: int = 3\nb: long = -1\nc: long <its place can't be made out>\n"},
+        {"extend", 2, "a:i@A b:l~@D c:l@AsA d:l@AnAsA e:l@AzA f:l@AnAzA",
+            "a: int = 3\nb: long = -1\nc: long = 3\nd: long = -3\ne: long = 3\n"
+            "f: long = 4294967293\n"},
         {"unset", 2, "a:i@A b:l@[ c:l~@[",
             "a: int = 3\nb: long <its place can't be made out>\nc: long <its place can't be made out>\n"},
         // One of them that isn't a number tells nothing of the rest
