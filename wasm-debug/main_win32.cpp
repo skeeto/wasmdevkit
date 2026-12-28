@@ -445,7 +445,12 @@ static Str commandline(Arena *perm)
         }
         Arena t = scratch;
         print(&b, b.len ? Str(" ") : Str{});
-        printword(&b, commandword(&t, s, &i).text);
+        Str w = commandword(&t, s, &i).text;
+        if (w.len>1 && w[0]=='@') {
+            putbyte(&b, '@');  // outside the quotes, or it's text
+            w = cuthead(w, 1);
+        }
+        printword(&b, w);
     }
     return finish(&b);
 }

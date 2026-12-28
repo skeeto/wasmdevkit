@@ -1,0 +1,7 @@
+# A file for an export, as a shell gives one with a space in its name
+# command: bytes32.wasm length "@mnt/in put.txt"
+wait ready
+expect command bytes32.wasm length @"mnt/in put.txt"
+key F5
+wait ready
+expect state length returned 20

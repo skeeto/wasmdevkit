@@ -373,6 +373,8 @@ else()
   file(MAKE_DIRECTORY "${GUESTS}/mnt")
   file(CONFIGURE OUTPUT "${GUESTS}/mnt/input.txt" NEWLINE_STYLE LF
        CONTENT "some text in a file\n")
+  file(CONFIGURE OUTPUT "${GUESTS}/mnt/in put.txt" NEWLINE_STYLE LF
+       CONTENT "some text in a file\n")
   add_custom_target(guests DEPENDS ${guests})
 
   add_test(NAME guests COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}"
