@@ -428,12 +428,18 @@ else()
         FIXTURES_REQUIRED "guests;layouts" ENVIRONMENT
         "WASM_DEBUG_SCRIPT=${TESTS}/layouts/${script}.txt;XDG_CONFIG_HOME=${GUESTS}/cfg/${name}")
     endforeach()
-    # A folder whose name is longer in UTF-8 than in UTF-16
+    # A folder whose name is longer in UTF-8 than in UTF-16. It's there only
+    # for its test, as w64devkit's rm can't remove it. The COST has ctest -j
+    # remove it soon, not among the last.
     string(REPEAT "開" 110 wide)
-    file(MAKE_DIRECTORY "${GUESTS}/${wide}")
+    add_test(NAME wide COMMAND "${CMAKE_COMMAND}" -E make_directory "${GUESTS}/${wide}")
+    add_test(NAME wide-gone COMMAND "${CMAKE_COMMAND}" -E rm -rf "${GUESTS}/${wide}")
+    set_tests_properties(wide PROPERTIES FIXTURES_SETUP wide FIXTURES_REQUIRED guests)
+    set_tests_properties(wide-gone PROPERTIES FIXTURES_CLEANUP wide COST 1000)
     guesttest(folder-wide window_test ../hello.wasm)
     set_tests_properties(folder-wide PROPERTIES WORKING_DIRECTORY "${GUESTS}/${wide}"
-      ENVIRONMENT "WASM_DEBUG_SCRIPT=${TESTS}/scripts/begin.txt;XDG_CONFIG_HOME=")
+      FIXTURES_REQUIRED "guests;wide" ENVIRONMENT
+      "WASM_DEBUG_SCRIPT=${TESTS}/scripts/begin.txt;XDG_CONFIG_HOME=")
     # Scripts for the window, each with the command that it begins with
     file(GLOB scripts CONFIGURE_DEPENDS "${TESTS}/scripts/*.txt")
     foreach(script ${scripts})
