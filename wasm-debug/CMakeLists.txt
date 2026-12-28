@@ -152,6 +152,8 @@ if(WIN32)
   set(rc "${CMAKE_CURRENT_BINARY_DIR}/wasm-debug.rc")
   file(GLOB assets CONFIGURE_DEPENDS assets/*)
   set_property(SOURCE "${rc}" PROPERTY OBJECT_DEPENDS "${assets}")
+  # Alone, without include directories: windres fails if one has a space
+  add_library(resources OBJECT "${rc}")
 
   guestobject(guest)
   function(windowprogram name)
@@ -162,7 +164,7 @@ if(WIN32)
       -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter
       -Wno-missing-field-initializers "$<$<CONFIG:Release>:-O2>")
     add_executable(${name} WIN32 main_win32.cpp $<TARGET_OBJECTS:${name}-edge>
-                   $<TARGET_OBJECTS:guest> "${rc}")
+                   $<TARGET_OBJECTS:guest> $<TARGET_OBJECTS:resources>)
     target_link_libraries(${name} PRIVATE coreflags imgui
       bcrypt comdlg32 kernel32 ntdll)
     target_compile_definitions(${name} PRIVATE
