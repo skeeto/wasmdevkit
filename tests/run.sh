@@ -10,7 +10,7 @@ sysroot=$bin/../share/wasi-sysroot
 work=$(mktemp -d)
 cd "$work"
 failed=0
-run="wasmtime run -W exceptions=y"
+run="wasmtime run"
 
 fail() {
     echo "FAIL: $*"
@@ -142,17 +142,13 @@ done
 
 # Freestanding modules
 for arch in wasm32 wasm64; do
-    flags=
-    if [ $arch = wasm64 ]; then
-        flags="-W memory64=y"
-    fi
     build fs-$arch.wasm $arch-cc -O2 "$src/freestanding.c"
-    expect 1 $run $flags --invoke mulhi fs-$arch.wasm 4294967296 4294967296
-    expect 142857143 $run $flags --invoke quot fs-$arch.wasm 1000000007 7
-    expect -128 $run $flags --invoke copy fs-$arch.wasm 3
+    expect 1 $run --invoke mulhi fs-$arch.wasm 4294967296 4294967296
+    expect 142857143 $run --invoke quot fs-$arch.wasm 1000000007 7
+    expect -128 $run --invoke copy fs-$arch.wasm 3
     absent 'Type: IMPORT' llvm-readobj --sections fs-$arch.wasm
     build fscxx-$arch.wasm $arch-c++ -O2 "$src/freestanding.cpp"
-    expect 32 $run $flags --invoke area fscxx-$arch.wasm 4
+    expect 32 $run --invoke area fscxx-$arch.wasm 4
     build fsdbg-$arch.wasm $arch-cc -O2 -g "$src/freestanding.c"
     present 'freestanding\.c:8' llvm-objdump -d -l fsdbg-$arch.wasm
 done

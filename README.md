@@ -33,7 +33,9 @@ likewise launchers for one multicall `wasm-binaryen.exe`, and
 wabt (`wat2wasm`, `wasm2wat`, `wasm2c`, `wasm-objdump`, `wasm-interp`,
 `wasm-validate`, `wasm-strip`, ...) are included. clang runs the included
 `wasm-opt` on optimized links, except with `-g` or `-Og`. The wasm2c
-runtime is in `share/wabt/wasm2c/`.
+runtime is in `share/wabt/wasm2c/`. If a module uses SIMD, which is on by
+default, wasm2c's output also needs the headers of [SIMDe][], which aren't
+included.
 
 ## Defaults
 
@@ -43,14 +45,20 @@ and command line options override them:
 * Wasm 3.0 features: `-mcpu=lime1` plus bulk memory, tail calls and
   128-bit SIMD. Relaxed SIMD is opt-in (`-mrelaxed-simd`) because its
   results can differ between hosts.
-* Exceptions use the standard exnref encoding, never the legacy one, both
-  when compiling and when linking with LTO.
 * WASI: `setjmp`/`longjmp` work, implemented with Wasm exceptions. C++
   exceptions are on, and `-fno-exceptions` links a libc++ built without
-  them, so its programs contain no exception instructions at all.
+  them, so its programs contain no exception instructions at all. Pass it
+  when linking, too, which CMake's `add_compile_options()` doesn't.
+  Exceptions use the standard exnref encoding, never the legacy one, both
+  when compiling and when linking with LTO.
 * Freestanding: no libc, no startup files, no entry point (`--no-entry`).
   Export functions with `[[clang::export_name("name")]]`. C++ has
   exceptions, RTTI, thread-safe statics and static destructors turned off.
+  If you turn exceptions on, with `-fexceptions -fwasm-exceptions`, also
+  pass `-mllvm -wasm-use-legacy-eh=false`, or they get the legacy encoding.
+  With `-flto`, the link also needs
+  `-Wl,-mllvm,-wasm-enable-eh,-mllvm,-wasm-use-legacy-eh=false`, or nothing
+  is caught.
 
 A WASI program is a command by default: `_start` runs `main`, then the
 program exits. For a reactor, a module whose host calls its exports, link
@@ -73,7 +81,8 @@ because at the usual level 2 the runtimes would be inlined for speed;
 stripping, so for a release, leave out `-g` or link with `-s`. Pass `-g`
 when linking, too, as CMake and autoconf do, because a link with `-O2`
 alone drops the debug info. `--no-wasm-opt` never runs it, and
-`--wasm-opt` always does, at the cost of missing and wrong debug info.
+`--wasm-opt` runs it on every optimized link, at the cost of missing and
+wrong debug info.
 
 `import std;` works after precompiling the standard library module:
 
@@ -107,9 +116,8 @@ own failures exit with status 125. See Swashm's [doc/wasi.md][wasi] for
 everything else.
 
 Freestanding modules have no `_start`, so `wasm-run` can't run them.
-[Wasmtime][] can call their exports with `--invoke`. It needs `-W
-exceptions=y` for C++ exceptions or `setjmp`, and `-W memory64=y` for
-wasm64.
+[Wasmtime][] can call their exports with `--invoke`. Older versions of it
+may lack Wasm exceptions, or need `-W exceptions=y` for them.
 
 ## Debugging
 
@@ -142,10 +150,11 @@ exports, followed by the arguments:
 Without a name, the debugger asks for one as you run the module, and lists
 the exports. Ctrl+E calls another. For a pointer, a number is the address
 itself, `@FILE` passes that of a file's contents, `[N]` that of N zero
-bytes, and any other text that of itself, all zero-terminated. In the
-window, quotes make a number text, and `@"FILE"` may have spaces. When the
-module calls an import that nothing defines, the debugger stops, shows the
-arguments, and asks what to return.
+bytes, and any other text that of itself, all zero-terminated. In
+PowerShell, write `"@FILE"`, with the quotes. In the window, quotes make a
+number text, and `@"FILE"` may have spaces. When the module calls an import
+that nothing defines, the debugger stops, shows the arguments, and asks what
+to return.
 
 Values from C++'s library show what they hold, such as a string's text or a
 map's items. For types of your own, put rules in a file named `types.views`
@@ -200,6 +209,7 @@ renumbering the locals that debug info refers to. The wabt queue makes
 wabt build against msvcrt.dll.
 
 
+[SIMDe]: https://github.com/simd-everywhere/simde
 [Swashm]: https://github.com/skeeto/swashm
 [Wasmtime]: https://wasmtime.dev/
 [w64devkit]: https://github.com/skeeto/w64devkit
