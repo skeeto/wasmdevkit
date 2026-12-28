@@ -121,6 +121,8 @@ may lack Wasm exceptions, or need `-W exceptions=y` for them.
 
 ## Debugging
 
+![wasm-debug, paused in a C++ program](docs/wasm-debug.png)
+
 `wasm-debug` is a source-level debugger for WASI programs and freestanding
 modules. Its window has the source beside the disassembly, local and global
 variables, watches, the call stack, breakpoints, exceptions, and a console.

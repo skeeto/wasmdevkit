@@ -506,6 +506,7 @@ COPY README.md Dockerfile UNLICENSE $PREFIX/
 COPY share/ $PREFIX/share/
 WORKDIR $PREFIX
 RUN sh src/cfg/generate.sh bin ${LLVM_VERSION%%.*} \
+ && sed -i '/^!\[/,+1d' README.md \
  && cp /licenses/llvm.txt COPYING.LLVM.txt \
  && cp /licenses/binaryen.txt COPYING.Binaryen.txt \
  && cp /licenses/wabt.txt COPYING.wabt.txt \
