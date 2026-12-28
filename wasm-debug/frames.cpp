@@ -30,48 +30,56 @@ static b32 dbgmerged(Dbg *g)
     return r && !r->line && !dbgtrapmsg(&g->vars, dwcallat(&g->vars, (iz)at));
 }
 
+// Add the frames that one of Wasm's is for the source: of the calls inlined
+// where it is, the innermost first, then its own. With stop it's the innermost
+// at a stop.
+static Slice<DbgFrame> dbgframesin(Dbg *g, Arena *a, Slice<DbgFrame> r, iz i, swashm_Frame *f,
+                                   b32 stop)
+{
+    DwInfo *d  = &g->vars;
+    DbgLine at = {};
+    if (f->offset >= 0) {
+        at = dbgline(&g->src, d, g->places, f->offset);
+    }
+    if (stop && dbgmerged(g)) {
+        at.file = -1;
+        at.line = 0;
+    }
+    i32      call = f->offset<0 ? -1 : at.call;
+    DbgFrame t    = {};
+    t.frame = i;
+    t.at    = f->offset;
+    t.file  = f->offset<0 ? -1 : at.file;
+    t.line  = at.line;
+    t.own   = f->offset>=0 && dbgmine(&g->src, d, g->places, f->offset);
+    for (; stop && call!=g->haltcall && dwinlined(d, call); call = d->calls[call].up) {
+        t.file = d->calls[call].file;  // not yet begun, for the user
+        t.line = d->calls[call].line;
+    }
+    for (; dwinlined(d, call) && r.len<DBG_FRAMES-1;) {
+        DwCall *c = &d->calls[call];
+        t.call = call;
+        t.name = dwname(d, dwcalldie(d, call));
+        t.own  = t.file>=0 && g->src.files[t.file].own;
+        r = dbgtrapmsg(d, call) ? r : push(a, r, t);
+        t.file = c->file;
+        t.line = c->line;
+        t.own  = t.file>=0 && g->src.files[t.file].own;
+        call   = c->up;
+    }
+    t.call = call;
+    t.name = call<0 ? Str{} : dwname(d, dwcalldie(d, call));
+    t.name = t.name.len ? t.name : fromswashm(f->name);  // the linker's
+    return push(a, r, t);
+}
+
 // The frames of the stop, the innermost first.
 static Slice<DbgFrame> dbgframes(Dbg *g, Arena *a)
 {
     Slice<DbgFrame> r = {};
-    DwInfo         *d = &g->vars;
-    d->work = DW_LOOK;
+    g->vars.work = DW_LOOK;
     for (iz i = 0; i<g->frames.len && r.len<DBG_FRAMES; i++) {
-        swashm_Frame *f  = &g->frames[i].frame;
-        DbgLine       at = {};
-        if (f->offset >= 0) {
-            at = dbgline(&g->src, d, g->places, f->offset);
-        }
-        if (!i && dbgmerged(g)) {
-            at.file = -1;
-            at.line = 0;
-        }
-        i32      call = f->offset<0 ? -1 : at.call;
-        DbgFrame t    = {};
-        t.frame = i;
-        t.at    = f->offset;
-        t.file  = f->offset<0 ? -1 : at.file;
-        t.line  = at.line;
-        t.own   = f->offset>=0 && dbgmine(&g->src, d, g->places, f->offset);
-        for (; !i && call!=g->haltcall && dwinlined(d, call); call = d->calls[call].up) {
-            t.file = d->calls[call].file;  // not yet begun, for the user
-            t.line = d->calls[call].line;
-        }
-        for (; dwinlined(d, call) && r.len<DBG_FRAMES-1;) {
-            DwCall *c = &d->calls[call];
-            t.call = call;
-            t.name = dwname(d, dwcalldie(d, call));
-            t.own  = t.file>=0 && g->src.files[t.file].own;
-            r = dbgtrapmsg(d, call) ? r : push(a, r, t);
-            t.file = c->file;
-            t.line = c->line;
-            t.own  = t.file>=0 && g->src.files[t.file].own;
-            call   = c->up;
-        }
-        t.call = call;
-        t.name = call<0 ? Str{} : dwname(d, dwcalldie(d, call));
-        t.name = t.name.len ? t.name : fromswashm(f->name);  // the linker's
-        r = push(a, r, t);
+        r = dbgframesin(g, a, r, i, &g->frames[i].frame, !i);
     }
     return r;
 }
@@ -259,4 +267,67 @@ static Str framestore(DwView *v, Arena scratch, Str path, u64 value)
         to[i] = (u8)(value >> 8*i);
     }
     return why;
+}
+
+
+// Values of Wasm's own, for the user to read
+
+static Str typenameof(swashm_Type t)
+{
+    switch (t) {
+    case SWASHM_I32:       return "i32";
+    case SWASHM_I64:       return "i64";
+    case SWASHM_F32:       return "f32";
+    case SWASHM_F64:       return "f64";
+    case SWASHM_V128:      return "v128";
+    case SWASHM_FUNCREF:   return "funcref";
+    case SWASHM_EXTERNREF: return "externref";
+    }
+    return "reference";
+}
+
+// A value for the user to read, with hex an integer in that too, if it's not
+// a small one.
+static void printval(Buf *b, swashm_Val v, b32 hex)
+{
+    f32 real  = 0;
+    f64 wide  = 0;
+    i64 whole = v.type==SWASHM_I32 ? v.as.i32 : v.as.i64;
+    switch (v.type) {
+    case SWASHM_I32:
+    case SWASHM_I64:
+        print(b, whole);
+        if (hex && (whole<-99 || whole>99)) {
+            u64 bits = v.type==SWASHM_I32 ? (u32)v.as.i32 : (u64)whole;
+            print(b, " (");
+            dwhex(b, bits);
+            print(b, ")");
+        }
+        break;
+    case SWASHM_F32:
+        __builtin_memcpy(&real, &v.as.f32, 4);
+        dwfloat(b, real, 4);
+        break;
+    case SWASHM_F64:
+        __builtin_memcpy(&wide, &v.as.f64, 8);
+        dwfloat(b, wide, 8);
+        break;
+    case SWASHM_V128:
+        print(b, "0x");
+        for (i32 i = 15; i >= 0; i--) {
+            printhex(b, v.as.v128.bytes[i], 2);
+        }
+        break;
+    default:
+        print(b, v.as.ref ? Str("a ") : Str("null"));
+        print(b, v.as.ref ? typenameof(v.type) : Str{});
+    }
+}
+
+static void printvals(Buf *b, swashm_Val *v, iz n, b32 hex)
+{
+    for (iz i = 0; i < n; i++) {
+        print(b, i ? Str(", ") : Str{});
+        printval(b, v[i], hex);
+    }
 }

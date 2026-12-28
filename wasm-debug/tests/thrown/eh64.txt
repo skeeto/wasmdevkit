@@ -1,0 +1,7 @@
+== 
+int 7 | thrower eh64.cpp:183 | catches eh64.cpp:196, catch (int)
+A {a=1} | thrower eh64.cpp:184 | catches eh64.cpp:197, catch (...)
+C {b=2, c=3} | thrower eh64.cpp:185 | catches eh64.cpp:195, catch (B)
+M {a=1, b=2, m=4} | thrower eh64.cpp:186 | catches eh64.cpp:195, catch (B)
+A {a=1} | thrower eh64.cpp:184 | rethrows eh64.cpp:206, catch (A)
+A {a=1}, rethrown | rethrows eh64.cpp:206 | rethrows eh64.cpp:207, catch (A)

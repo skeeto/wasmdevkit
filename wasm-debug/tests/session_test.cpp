@@ -159,33 +159,37 @@ static void os_thread(Os *, void (*fn)(void *), void *arg)
 
 // The window's part
 
+// Wait for so long, and look at it only if that's asked for (gui_wake), or
+// nobody would notice if it weren't.
+static void await(Session *s, i32 ms)
+{
+    if (hear(&s->os->bell, ms)) {
+        sessionpoll(s);
+    }
+    sessiontick(s, os_ticks(s->os));
+}
+
 // Go on until it's done with what it's at, or for so long.
 static i32 settle(Session *s, i32 ms = 10000)
 {
     f64 end = msnow() + ms;
-    for (;;) {
-        sessionpoll(s);
-        i32 at = sessionstate(s);
-        i64 now = os_ticks(s->os);
-        sessiontick(s, now);
+    for (await(s, 0);; await(s, s->due ? 10 : 50)) {
+        i32 at   = sessionstate(s);
         b32 busy = at==AT_LOADING || at==AT_RUNNING || at==AT_ENDING;
         if (!busy || msnow()>end) {
             return at;
         }
-        hear(&s->os->bell, s->due ? 10 : 50);
     }
 }
 
 static i32 settleinput(Session *s)  // or until it waits for input
 {
     f64 end = msnow() + 10000;
-    while (msnow() < end) {
-        sessionpoll(s);
+    for (await(s, 0); msnow() < end; await(s, 50)) {
         i32 at = sessionstate(s);
         if (at==AT_STOPPED || at==AT_READY || sessionguest(s).waits==WAIT_INPUT) {
             return at;
         }
-        hear(&s->os->bell, 50);
     }
     return -1;
 }
@@ -580,6 +584,40 @@ static void testcolors(Test *t)
     expect(t, "colors.random", istr(&t->perm, bad), "0");
 }
 
+// The nth catch of a try whose block ends at the "@}" here: all from there on.
+static void testcatches(Test *t)
+{
+    static struct { Str code; i32 n; Str want; } all[] = {
+        {"try { f(); @} catch (int) {} catch (...) {}",         0, "catch (int) {} catch (...) {}"},
+        {"try { f(); @} catch (int) {} catch (...) {}",         1, "catch (...) {}"},
+        {"try { f(); @} catch (int) {} catch (...) {}",         2, ""},
+        {"@}\ncatch (A<(1>2)> &a)\n{\n}\n\ncatch (B)\n{\n}\n", 1, "catch (B)\n{\n}\n"},
+        {"@} catch (A) { if (a) { b(); } } catch (B) {}",       1, "catch (B) {}"},
+        {"@} catch (A) { try {} catch (C) {} } catch (B) {}",   1, "catch (B) {}"},
+        {"@} // catch (A)\n/* } catch (A) { */ catch (B) {}",   0, "catch (B) {}"},
+        {"@} catch (A) { f(\"} catch (B)\", '}'); } catch (C)", 1, "catch (C)"},
+        {"@} catch (A) { f(R\"(})\"); } catch (C)",             1, "catch (C)"},
+        {"@} catch (A) { // }\n } catch (C)",                   1, "catch (C)"},
+        {"@}\n#if X /* ) */ \\\n }\ncatch (A) {}\n#endif\ncatch (B)", 1, "catch (B)"},
+        {"@} CATCH(A) {} catch (B) {}",                         0, ""},
+        {"@} catcher (A) {} catch (B) {}",                      0, ""},
+        {"@} while (0); catch (B) {}",                          0, ""},
+        {"@} } catch (B) {}",                                   0, ""},
+        {"@; } catch (B) {}",                                   0, ""},
+        {"@} catch (A) {",                                      1, ""},
+        {"@} catch",                                            0, "catch"},
+        {"@}",                                                  0, ""},
+        {"@",                                                   0, ""},
+    };
+    for (iz i = 0; i < countof(all); i++) {
+        Arena a    = t->perm;
+        iz    at   = find(all[i].code, "@");
+        Str   code = concat(&a, takehead(all[i].code, at), cuthead(all[i].code, at+1));
+        iz    r    = hlcatch(code, hlsource(&a, code, 1), at, all[i].n);
+        expect(t, all[i].code, r<0 ? Str{} : cuthead(code, r), all[i].want);
+    }
+}
+
 static void testtexts(Test *t)
 {
     static struct { Str in; Str out; } all[] = {
@@ -805,7 +843,7 @@ static void testexports(Test *t)
         sessiongo(s, GO_ON);
         settle(s);
         if (sessionstate(s) == AT_STOPPED) {
-            expect(t, "exports.fault", s->stop.fault, "trapped: integer division by zero");
+            expect(t, "exports.fault", s->stop.did, "trapped: integer division by zero");
             sessiongo(s, GO_ON);
             settle(s);
         }
@@ -1904,6 +1942,30 @@ static void testheld(Test *t)
     breaksclear(s);
     sessionclose(s, 1000);
 
+    // Which throws stop it is as it was, or as the user has chosen since, also
+    // if that's what it is at first
+    for (i32 i = 0; i < 2; i++) {
+        s = start("marks.wasm");
+        sessionthrows(s, THROWS_ALL);
+        sessionclose(s, 1000);
+        held = file;
+        s = start("marks.wasm");
+        if (i) {
+            sessionthrows(s, THROWS_NONE);
+            sessionthrows(s, THROWS_UNCAUGHT);
+        }
+        held = {};
+        for (f64 end = msnow()+3000; s->unread && msnow()<end;) {
+            nap(20);
+            sessiontick(s, os_ticks(s->os));
+        }
+        Str want = istr(&a, i ? THROWS_UNCAUGHT : THROWS_ALL);
+        expect(t, "held.throws", istr(&a, s->throws), want);
+        expect(t, "held.throws.run", istr(&a, s->mod->run.throws), want);
+        sessionthrows(s, THROWS_UNCAUGHT);
+        sessionclose(s, 1000);
+    }
+
     held = file;  // for good: it's told, and nothing is written over it
     s    = start("marks.wasm");
     for (f64 end = msnow()+4000; !s->notice.len && msnow()<end;) {
@@ -2073,6 +2135,313 @@ static void testtraps(Test *t)
     }
 }
 
+static Str throwslist(Arena *a, Session *s)  // each with how often it was
+{
+    Buf b(a);
+    for (iz i = 0; i < s->thrown->len; i++) {
+        RunThrown *e = s->thrown->sorted[i];
+        print(&b, i ? Str("|") : Str{});
+        printthrown(&b, &e->what);
+        print(&b, " x");
+        print(&b, e->count);
+    }
+    return finish(&b);
+}
+
+static Str throwslast(Arena *a, Session *s)  // and what takes it
+{
+    Buf b(a);
+    if (s->thrown->last) {
+        printthrown(&b, &s->thrown->last->what);
+        print(&b, " | ");
+        printtaker(&b, &s->mod->dbg.src, &s->thrown->last->what);
+    }
+    return finish(&b);
+}
+
+static b32 throwsuntold(Session *s)  // a throw is yet to be looked at
+{
+    guestlock(s->mod->guest);
+    b32 r = s->mod->run.thrown->told;
+    guestunlock(s->mod->guest);
+    return r;
+}
+
+static Str throwstaker(Arena *a, Session *s)  // the frame that is marked, and how
+{
+    iz i = s->stop.taker;
+    return i<0 ? Str("none") : concat(a, concat(a, s->stop.names[i], " "), s->stop.takes);
+}
+
+static void testthrows(Test *t)  // which stop it, what is told of them, and their list
+{
+    static Str const far = "std::out_of_range \"too far\"";
+    Arena    a = t->perm;
+    Session *s = start("session-O0.wasm x");
+    breaksclear(s);
+    sessionthrows(s, THROWS_UNCAUGHT);
+    sessiongo(s, GO_ON);
+    settleinput(s);
+    expect(t, "throws.caught", throwslist(&a, s), concat(&a, far, " x1"));
+    sessioninput(s, "300\n");
+    settle(s);
+    Str at = textplace(&a, s, "session.cpp", "throw std::out_of_range");
+    expect(t, "throws.uncaught", takehead(place(&a, s), at.len), at);
+    expect(t, "throws.did", s->stop.did, "threw std::out_of_range \"too far\", which nothing will catch");
+    expect(t, "throws.taker", throwstaker(&a, s), "none");
+    expect(t, "throws.list", throwslist(&a, s), concat(&a, concat(&a, far, " x1|"), concat(&a, far, " x1")));
+    expect(t, "throws.last", istr(&a, s->thrown->last==s->thrown->sorted[1]), "1");
+    i64 run = s->thrown->run;
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "throws.over", s->result, "It threw std::out_of_range \"too far\", which nothing caught");
+    expect(t, "throws.kept", istr(&a, s->thrown->len), "2");
+
+    // All, which is chosen as it runs, and is saved
+    sessiongo(s, GO_ON);
+    settleinput(s);
+    expect(t, "throws.anew", throwslist(&a, s), concat(&a, far, " x1"));
+    expect(t, "throws.run", istr(&a, s->thrown->run!=run), "1");
+    sessionend(s);
+    settle(s);
+    sessionthrows(s, THROWS_ALL);
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "throws.all", takehead(s->stop.did, 55),
+           "threw std::out_of_range \"too far\", to be caught at sess");
+    Str line = textplace(&a, s, "session.cpp", "catch (std::out_of_range &)");
+    Str want = concat(&a, "guarded takes it at line ", taketail(line, line.len-find(line, ":")-1));
+    expect(t, "throws.all.taker", takehead(throwstaker(&a, s), want.len), want);
+    // A step over the throw goes to its handler, and no further
+    sessiongo(s, GO_OVER);
+    settle(s);
+    expect(t, "throws.step", place(&a, s), concat(&a, line, " guarded"));
+    expect(t, "throws.step.did", s->stop.did, "");
+    expect(t, "throws.step.taker", throwstaker(&a, s), "none");
+    // From here on, at none, not even at one that ends it
+    sessionthrows(s, THROWS_NONE);
+    sessiongo(s, GO_ON);
+    settleinput(s);
+    sessioninput(s, "300\n");
+    settle(s);
+    expect(t, "throws.none", s->result, "It threw std::out_of_range \"too far\", which nothing caught");
+    sessionthrows(s, THROWS_ALL);
+
+    // Another module has its own list and choice
+    char path[1<<10];
+    snprintf(path, sizeof(path), "%s/jumps-O0.wasm", guests);
+    sessionchoose(s, strof(path));
+    settle(s);
+    expect(t, "throws.other", istr(&a, s->throws), istr(&a, THROWS_UNCAUGHT));
+    expect(t, "throws.other.list", throwslist(&a, s), "");
+    sessioncommand(s, s->cmd.folder, "jumps-O0.wasm");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "throws.jumps", throwslist(&a, s), "longjmp 5 x1|longjmp 7 x1|longjmp 7 x1|"
+           "longjmp 1 x1|longjmp 1 x1|longjmp 2 x1|longjmp 3 x1|longjmp 1 x1|longjmp 2 x1|"
+           "longjmp 1 x1|longjmp 1 x1|longjmp 1 x1");
+    snprintf(path, sizeof(path), "%s/session-O0.wasm", guests);
+    sessionchoose(s, strof(path));
+    settle(s);
+    expect(t, "throws.saved", istr(&a, s->throws), istr(&a, THROWS_ALL));
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "throws.saved.stop", istr(&a, startswith(s->stop.did, "threw")), "1");
+    sessionend(s);
+    settle(s);
+    sessionthrows(s, THROWS_UNCAUGHT);
+    sessionclose(s, 1000);
+
+    // Without end, as fast as it can: it's told of all the same, and can stop
+    s = start("spins.wasm");
+    sessionthrows(s, THROWS_NONE);
+    sessiongo(s, GO_ON);
+    for (f64 end = msnow()+5000; msnow()<end && (!s->thrown->last || s->thrown->last->count<1000);) {
+        await(s, 50);
+    }
+    expect(t, "throws.spins", istr(&a, s->thrown->len), "1");
+    expect(t, "throws.spins.count", istr(&a, s->thrown->last && s->thrown->last->count>=1000), "1");
+    i32 rung = 0;
+    for (i32 i = 0; i < 4; i++) {  // it's told of more, each time that it has looked
+        sessionpoll(s);
+        rung += hear(&s->os->bell, 2000);
+    }
+    expect(t, "throws.spins.told", istr(&a, rung), "4");
+    sessionpause(s);
+    settle(s);
+    expect(t, "throws.spins.pause", statename(s), "stopped");
+    i64 n = s->thrown->n;
+    sessionpoll(s);
+    expect(t, "throws.spins.still", istr(&a, s->thrown->n-n), "0");
+    // As it's running, it can be told to stop at the next
+    sessiongo(s, GO_ON);
+    settle(s, 50);
+    sessionthrows(s, THROWS_ALL);
+    settle(s);
+    expect(t, "throws.spins.all", istr(&a, startswith(s->stop.did, "threw")), "1");
+    expect(t, "throws.spins.last", istr(&a, s->thrown->last && s->thrown->last->n==s->thrown->n), "1");
+    sessionthrows(s, THROWS_UNCAUGHT);
+    sessionclose(s, 1000);
+}
+
+static void throwsrun(Session *s, Str command, i32 how)  // to its first stop, or its end
+{
+    sessionend(s);
+    settle(s);
+    sessioncommand(s, s->cmd.folder, command);
+    sessionthrows(s, how);
+    sessiongo(s, GO_ON);
+    settle(s);
+}
+
+static void testtold(Test *t)  // what is said of a throw, as it stops and once it's over
+{
+    static struct { Str command; Str did; Str taker; Str over; } const all[] = {
+        {"catches-O0.wasm 1", "threw A {a=1}, which will end in std::terminate, from catches.cpp:379",
+         "quiet calls std::terminate, from line 379", "It called std::terminate"},
+        {"jumps-O0.wasm 1", "called longjmp with 9, whose setjmp is gone", "none",
+         "It called longjmp with 9, whose setjmp is gone"},
+        {"kinds-O0.wasm 2", "rethrew A {a=1}, which nothing will catch", "none",
+         "It rethrew A {a=1}, which nothing caught"},
+        {"kinds-O2.wasm 7", "threw A {a=1}, which gets no further than kinds.cpp:207",
+         "armed ends at line 207", "Exited with 0"},
+        {"kinds-O2.wasm b", "threw A {a=1}, which will end in std::terminate, from kinds.cpp:288",
+         "hush calls std::terminate, from line 288", "It called std::terminate"},
+    };
+    for (iz i = 0; i < countof(all); i++) {
+        Arena    a = t->perm;
+        Session *s = start(all[i].command);
+        throwsrun(s, all[i].command, THROWS_UNCAUGHT);
+        expect(t, all[i].command, s->stop.did, all[i].did);
+        expect(t, all[i].command, throwstaker(&a, s), all[i].taker);
+        for (i32 k = 0; k<4 && sessionstate(s)==AT_STOPPED; k++) {
+            sessiongo(s, GO_ON);
+            settle(s);
+        }
+        expect(t, all[i].command, s->result, all[i].over);
+        sessionclose(s, 1000);
+    }
+
+    // Optimized, where who called it is inlined in who has the handler
+    Arena    a = t->perm;
+    Session *s = start("kinds-O2.wasm 5");
+    throwsrun(s, "kinds-O2.wasm 5", THROWS_ALL);
+    expect(t, "told.inline", throwstaker(&a, s), "around takes it at line 234, catch (A)");
+    sessionclose(s, 1000);
+
+    // Who catches it isn't known: it stops there, but not each time, unless
+    // it's another run
+    s = start("pads.wasm");
+    for (i32 i = 0; i < 2; i++) {
+        throwsrun(s, "pads.wasm", THROWS_UNCAUGHT);
+        expect(t, "told.unsure", s->stop.did,
+               "threw one(i32 65532), and it isn't known what will catch that");
+        sessiongo(s, GO_ON);
+        settle(s);
+        expect(t, "told.unsure.once", s->stop.did,
+               "threw one(i32 4), and it isn't known what will catch that");
+        sessiongo(s, GO_ON);
+        settle(s);
+        expect(t, "told.unsure.over", s->result, "It threw one(i32 4), which nothing caught");
+    }
+    sessionclose(s, 1000);
+
+    s = start("jumps-O0.wasm");
+    throwsrun(s, "jumps-O0.wasm", THROWS_ALL);
+    expect(t, "told.back", s->stop.did, "called longjmp with 5, back to jumps.c:92, setjmp");
+    sessionthrows(s, THROWS_UNCAUGHT);
+    sessionclose(s, 1000);
+
+    // One that can't even begin has nothing of the run before it
+    s = start("faults-O0.wasm 16");
+    throwsrun(s, "faults-O0.wasm 16", THROWS_NONE);
+    expect(t, "told.fault", s->stop.did, "trapped: memory access out of bounds, copying 40 bytes "
+                                         "from 0xffffff9c to 0x10000");
+    throwsrun(s, "badseg.wasm", THROWS_NONE);
+    expect(t, "told.begin", s->result, "It trapped: memory access out of bounds");
+    sessionclose(s, 1000);
+
+    // Without names, a function has the name that it's exported by, if any
+    s = start("nameless.wasm");
+    throwsrun(s, "nameless.wasm", THROWS_ALL);
+    expect(t, "told.nameless", takehead(s->stop.did, 20), "threw one(i32 65532)");
+    expect(t, "told.nameless.first", s->stop.names[0], "function 0");
+    expect(t, "told.nameless.last", s->stop.names[s->stop.names.len-1], "_start");
+    sessionclose(s, 1000);
+
+    // A release that catches it itself runs through
+    s = start("onetry.wasm");
+    throwsrun(s, "onetry.wasm", THROWS_UNCAUGHT);
+    expect(t, "told.release", s->result, "Exited with 1");
+    sessionclose(s, 1000);
+}
+
+static void testways(Test *t)  // what is told of what was thrown, whatever happens then
+{
+    Arena    a = t->perm;
+    Session *s = start("ways.wasm 2");  // on its way out, another is caught
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "ways.closes", s->stop.did,
+           "threw std::logic_error \"the real reason\", which nothing will catch");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "ways.closes.over", s->result,
+           "It threw std::logic_error \"the real reason\", which nothing caught");
+    expect(t, "ways.closes.list", throwslist(&a, s),
+           "std::logic_error \"the real reason\" x1|std::runtime_error \"disk full\" x1");
+
+    sessioncommand(s, s->cmd.folder, "ways.wasm 3");  // a destructor ends the program
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "ways.leaves", s->stop.did,
+           "threw std::runtime_error \"x\", which gets no further than ways.cpp:45");
+    expect(t, "ways.leaves.list", throwslast(&a, s), "std::runtime_error \"x\" | ends at ways.cpp:45");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "ways.leaves.over", s->result, "Exited with 3");
+
+    sessioncommand(s, s->cmd.folder, "ways.wasm 1 1000 600");  // more than it keeps
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "ways.many", istr(&a, s->thrown->n), "1000");
+    expect(t, "ways.many.kept", istr(&a, s->thrown->len), "512");
+    expect(t, "ways.many.lost", istr(&a, s->thrown->lost), "488");
+    expect(t, "ways.many.last", takehead(throwslast(&a, s), 7), "int 399");
+
+    // Another run's list has none of these, also while it says nothing
+    sessioncommand(s, s->cmd.folder, "ways.wasm 0");
+    sessiongo(s, GO_ON);
+    settle(s, 100);
+    expect(t, "ways.silent", statename(s), "running");
+    expect(t, "ways.silent.list", throwslist(&a, s), "");
+    expect(t, "ways.silent.lost", istr(&a, s->thrown->lost), "0");
+    sessionend(s);
+    settle(s);
+
+    // It's ended in a call that takes a while, right as it was to be looked at
+    // for something thrown: that's told all the same, and so are the next run's
+    for (i32 again = 0; again < 2; again++) {
+        sessioncommand(s, s->cmd.folder, "ways.wasm 4 64");
+        sessiongo(s, GO_ON);
+        settle(s, 100);
+        for (f64 end = msnow()+5000; !throwsuntold(s) && msnow()<end;) {
+            nap(1);
+        }
+        again ? sessionrestart(s) : sessionend(s);
+        settle(s, 1000);
+        expect(t, "ways.slow", statename(s), again ? Str("running") : Str("ready"));
+        for (f64 end = msnow()+5000; again && s->thrown->n<4 && msnow()<end;) {
+            await(s, 50);
+        }
+        guestlock(s->mod->guest);
+        i64 n = s->mod->run.thrown->n;
+        guestunlock(s->mod->guest);
+        expect(t, "ways.slow.told", istr(&a, s->thrown->n>0 && n-s->thrown->n<4), "1");
+    }
+    sessionclose(s, 5000);
+}
+
 static void testunsaved(Test *t)  // settings that can't be
 {
     Arena a = t->perm;
@@ -2175,6 +2544,7 @@ int main(int argc, char **argv)
         {"numbers",   testnumbers},
         {"console",   testconsole},
         {"colors",    testcolors},
+        {"catches",   testcatches},
         {"texts",     testtexts},
         {"program",   testprogram},
         {"input",     testinput},
@@ -2203,6 +2573,9 @@ int main(int argc, char **argv)
         {"library",   testlibrary},
         {"style",     teststyle},
         {"traps",     testtraps},
+        {"throws",    testthrows},
+        {"told",      testtold},
+        {"ways",      testways},
         {"unsaved",   testunsaved},
         {"bare",      testbare},
         {"rows",      testrows},

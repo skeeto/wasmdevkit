@@ -34,8 +34,8 @@ enum : i32 {      // why the guest stopped
     HALT_BREAK,   // at a breakpoint
     HALT_STEP,    // its step ended
     HALT_PAUSE,   // as asked, wherever it was: its step may still go on
-    HALT_TRAP,    // it trapped, or threw what nothing catches
-    HALT_THROW,   // it threw what something catches
+    HALT_TRAP,    // it trapped, and only ends
+    HALT_THROW,   // it threw something, which has yet to unwind (Dbg.thrown)
     HALT_IMPORT,  // it called what nothing defines
 };
 
@@ -50,6 +50,13 @@ enum : i32 {   // how it goes on
     GO_ASWAS,  // as before a pause that was only to change its breakpoints
 };
 
+enum : i32 {         // which throws stop it
+    THROWS_UNCAUGHT,  // of what nothing will catch, or maybe nothing
+    THROWS_ALL,
+    THROWS_NONE,
+    THROWS_COUNT,
+};
+
 struct DbgPoint {
     i32 file;  // in LineInfo.files
     i32 line;  // that it stops at, 0 for nowhere
@@ -58,13 +65,58 @@ struct DbgPoint {
     i32 id;    // the user's
 };
 
+struct DbgSpot {  // where something is, for as long as the module is there
+    i64 at;       // its offset, or 0 for nowhere
+    i32 file;     // in LineInfo.files, or -1,
+    i32 line;     // and 0
+    Str func;     // which function it's in
+};
+
+struct Brief {    // a short text, which is copied with what it is in
+    i32 len;
+    u8  data[252];
+};
+
+// Something thrown, as the user is told of it. It's a value of its own, for
+// one thread to pass to the other.
+struct Thrown {
+    i32     kind;    // EXN_*
+    i32     will;    // WILL_*
+    b32     again;   // it was thrown before: by "throw;", or rethrow_exception
+    DbgSpot from;    // the user's own line that threw it, if any did,
+    DbgSpot to;      //   and where it will be caught, or end:
+    i32     frame;   //   in which of Wasm's, as it is thrown, or -1
+    Brief   type;    // of C++'s. Of a tag of another kind, its name,
+    Brief   what;    // what it says or holds
+    Brief   taken;   // the type of the clause that takes it, or empty for ...
+    i32     clause;  //   and which of its try's that is, from 0,
+    i32     tryline; //   whose block ends there, or 0 (placecatch)
+    i32     trycol;
+};
+
+struct DbgTag {      // a tag that something was thrown with,
+    swashm_Tag *tag;
+    u32         index;  // and its index in the module
+};
+
+struct DbgWay {      // of a longjmp, the calls with a setjmp of their own that
+    u64 id;          // pass it on, each by a throw
+    i32 n;
+    i64 at[32];
+};
+
 struct Dbg;
+static b32 dbgthrew(Dbg *, swashm_DebugEvent *);  // thrown.cpp's
 
 // Whether a breakpoint that the guest came to is to stop it, for its
 // condition or its count. On the guest's thread, with its frames in d.
 typedef b32 DbgWhen(void *ctx, Dbg *d, DbgPoint *);
 
 struct Dbg {
+    Region           *work;      // scratch, for whichever thread has this
+    ExnCode          *exn;       // what is known of the module's code, for throws
+    i32               sp;        // which global has C's stack pointer, or -1
+
     // The module's
     swashm_Module    *module;
     Str               wasm;
@@ -80,7 +132,7 @@ struct Dbg {
     u64               lines[64]; // which lines those may be on, a bit for a hash
     DbgWhen          *when;      // null: each one does
     void             *whenctx;
-    b32               throws;    // what it throws, though that is caught
+    i32               throws;    // THROWS_*
 
     // Its run
     swashm_Exec      *exec;
@@ -103,6 +155,16 @@ struct Dbg {
     i32               haltpoint; // HALT_BREAK: the breakpoint's id
     i32               haltmarks; // the site's marks as it came to that
     Slice<swashm_DebugFrame> frames;  // the innermost DBG_FRAMES
+
+    // What it threw
+    i64               nthrown;
+    Thrown            thrown;    // the last of those
+    u64               told;      // the one that it stopped at, as nothing will catch it
+    DbgWay            way;
+    i64               unsure[16]; // where some were thrown of which that isn't known
+    i32               nunsure;
+    DbgTag            tags[16];
+    i32               ntags;
 };
 
 
@@ -471,6 +533,9 @@ static void dbgbegin(Dbg *d, swashm_Exec *x)
     d->starting = 1;
     d->step     = {};
     d->halt     = HALT_NONE;
+    d->nthrown  = 0;
+    d->nunsure  = 0;
+    d->ntags    = 0;
     d->stepsites[0] = d->stepsites[1] = 0;
     d->stepleft = 0;
     dbgarm(d, SWASHM_STEP_INTO, 0);  // to mark it before a start function runs
@@ -485,6 +550,8 @@ static void dbgcalling(Dbg *d, swashm_Instance *inst)
         dbgmark(d);
     }
     d->step = {};
+    d->told = 0;
+    d->way  = {};
     dbgarm(d, SWASHM_STEP_NONE, SWASHM_MARK_STMT);
 }
 
@@ -512,10 +579,12 @@ static i32 dbgevent(Dbg *d, swashm_DebugEvent *e, b32 pause)
     swashm_DebugFrame f = {};
     d->depth  = swashm_debugframes(e->exec, &f, 1);
     d->hosted = d->depth && f.frame.funcidx<0;
-    if (e->event==SWASHM_EV_FAULT || e->event==SWASHM_EV_THROW) {
-        b32 ends = e->event==SWASHM_EV_FAULT || !e->caught;
-        if (ends || d->throws) {
-            dbghalt(d, ends ? HALT_TRAP : HALT_THROW);
+    if (e->event == SWASHM_EV_FAULT) {
+        dbghalt(d, HALT_TRAP);
+        return d->halt;
+    } else if (e->event == SWASHM_EV_THROW) {
+        if (dbgthrew(d, e)) {
+            dbghalt(d, HALT_THROW);
             return d->halt;
         } else if (d->step.how) {  // any frame may catch it, not only those the step knows
             dbgarm(d, d->how, SWASHM_MARK_STMT);

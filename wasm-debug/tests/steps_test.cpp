@@ -89,18 +89,18 @@ static void testthrows(Test *t, Arena *a)
     dbload(r);
     dbjudge(r);
     expect(t, "throw.caught", dbrun(r), "");
-    r->p->throws = 1;
+    runthrows(&r->p->run, THROWS_ALL);
     dbjudge(r);
     expect(t, "throw.first", dbrun(r), "throw (none)");
     dbgo(r, GO_ON);
     expect(t, "throw.first.on", dbrun(r), "");
-    r->p->throws = 0;
+    runthrows(&r->p->run, THROWS_UNCAUGHT);
     u8 pad[500];
     for (iz i = 0; i < countof(pad); i++) {
         pad[i] = i && i<countof(pad)-1 ? 'x' : '"';
     }
     dbjudge(r, 2, {pad, countof(pad)});
-    expect(t, "throw.uncaught", dbrun(r), "trap (none)");
+    expect(t, "throw.uncaught", dbrun(r), "throw (none)");
     dbgo(r, GO_ON);
     expect(t, "throw.uncaught.on", dbrun(r), "");
     expect(t, "throw.uncaught.result", dbresult(r), "it failed: uncaught exception");

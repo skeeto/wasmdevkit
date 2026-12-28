@@ -1,0 +1,2 @@
+== 
+C {a=0, b=0, c=0} | main ownbase.cpp:15 | main ownbase.cpp:16, or further out

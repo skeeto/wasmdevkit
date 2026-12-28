@@ -18,6 +18,7 @@
 #include "tests/dwarfvars_test.cpp"
 #include "tests/steps_test.cpp"
 #include "tests/arenacheck_test.cpp"
+#include "tests/demangle_test.cpp"
 
 static void test_debug(Test *t)
 {
@@ -65,6 +66,7 @@ int main(int argc, char **argv)
         {"arenacheck", test_arenacheck},
         {"lineinfo",   test_lineinfo},
         {"debug",      test_debug},
+        {"demangle",   test_demangle},
         {"dwarfvars",  test_dwarfvars},
         {"steps",      test_steps},
     };

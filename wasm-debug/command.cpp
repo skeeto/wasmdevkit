@@ -392,66 +392,6 @@ static swashm_Val numberval(swashm_Type t, u64 bits)
     return r;
 }
 
-static Str typenameof(swashm_Type t)
-{
-    switch (t) {
-    case SWASHM_I32:       return "i32";
-    case SWASHM_I64:       return "i64";
-    case SWASHM_F32:       return "f32";
-    case SWASHM_F64:       return "f64";
-    case SWASHM_V128:      return "v128";
-    case SWASHM_FUNCREF:   return "funcref";
-    case SWASHM_EXTERNREF: return "externref";
-    }
-    return "reference";
-}
-
-// A value for the user to read, with hex an integer in that too, if it's not
-// a small one.
-static void printval(Buf *b, swashm_Val v, b32 hex)
-{
-    f32 real  = 0;
-    f64 wide  = 0;
-    i64 whole = v.type==SWASHM_I32 ? v.as.i32 : v.as.i64;
-    switch (v.type) {
-    case SWASHM_I32:
-    case SWASHM_I64:
-        print(b, whole);
-        if (hex && (whole<-99 || whole>99)) {
-            u64 bits = v.type==SWASHM_I32 ? (u32)v.as.i32 : (u64)whole;
-            print(b, " (");
-            dwhex(b, bits);
-            print(b, ")");
-        }
-        break;
-    case SWASHM_F32:
-        __builtin_memcpy(&real, &v.as.f32, 4);
-        dwfloat(b, real, 4);
-        break;
-    case SWASHM_F64:
-        __builtin_memcpy(&wide, &v.as.f64, 8);
-        dwfloat(b, wide, 8);
-        break;
-    case SWASHM_V128:
-        print(b, "0x");
-        for (i32 i = 15; i >= 0; i--) {
-            printhex(b, v.as.v128.bytes[i], 2);
-        }
-        break;
-    default:
-        print(b, v.as.ref ? Str("a ") : Str("null"));
-        print(b, v.as.ref ? typenameof(v.type) : Str{});
-    }
-}
-
-static void printvals(Buf *b, swashm_Val *v, iz n, b32 hex)
-{
-    for (iz i = 0; i < n; i++) {
-        print(b, i ? Str(", ") : Str{});
-        printval(b, v[i], hex);
-    }
-}
-
 
 // Arguments of an export
 //

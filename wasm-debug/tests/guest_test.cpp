@@ -182,6 +182,7 @@ static Guest *open(char const *name)
 static Con *reset(Con *c)
 {
     static Bell bell = newbell();
+    runfree(&c->run);
     *c = Con{};
     c->changed = bell;
     return c;
@@ -189,16 +190,10 @@ static Con *reset(Con *c)
 
 static GuestConfig config(Con *c, Guest *g)
 {
-    static swashm_DebugFrame frames[DBG_FRAMES];
-    c->dbg.module   = guestmodule(g);
-    c->dbg.wasm     = dbgbytes(c->dbg.module);
-    c->dbg.frames   = {frames, 0, DBG_FRAMES};
+    runjoin(&c->run, g, &c->dbg);
     c->dbg.when     = onbreak;
     c->dbg.whenctx  = c;
-    c->dbg.throws   = 1;
-    c->run.guest    = g;
-    c->run.dbg      = &c->dbg;
-    c->run.work     = work;
+    c->dbg.throws   = THROWS_ALL;
     c->run.onchange = onchange;
     c->run.ctx      = c;
     GuestConfig r = runconfig(&c->run);

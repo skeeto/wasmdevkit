@@ -109,7 +109,7 @@ static void fuzzlinecheck(LineInfo *li, LineInput *in)
 }
 
 // Read twice, the same each time, then in memory too small or not.
-static void fuzzlines(Arena a, LineInput *in, u64 seed)
+static void fuzzlines(LineInput *in, u64 seed)
 {
     LineSize need  = linesize(in->line.len, in->map.len);
     Arena    roomy = room(ROOM_WORK, need.scratch);
@@ -344,6 +344,298 @@ static void fuzzlocals(Arena a, swashm_Module *m, Str wasm, u64 seed)
     }
 }
 
+// Names of types, of what the input has last, by its zeros.
+static void fuzznames(Arena a, Str in)
+{
+    Str rest = cuthead(in, in.len<2000 ? 0 : in.len-2000);
+    for (i32 n = 0; n<20 && rest.len; n++) {
+        Arena t = a;
+        Cut   c = cut(rest, 0);
+        Str   r = demangled(&t, c.head);
+        assert(r.len <= (c.head.len<DM_ROOM ? DM_ROOM : c.head.len));
+        rest = c.tail;
+    }
+}
+
+// The code of a module that Swashm takes: what Swashm has a site for, all but
+// dead code, is an instruction, each function ends where it should, and its
+// blocks are in others.
+static void fuzzcode(Arena a, swashm_Module *m, Str wasm, u64 seed)
+{
+    ExnCode *c = exncode(carve(&a, 32<<20), m);
+    ExnView  g = {};
+    g.code = c;
+    for (i32 k = 0; k<64 && c->nfuncs>c->nimports; k++) {
+        i32              n = c->nfuncs - c->nimports;
+        i32              f = c->nimports + (n<=64 ? k%n : (i32)((seed>>k)%(u64)n));
+        swashm_DebugFunc d = swashm_debugfunc(m, f);
+        Slice<InstBlock> b = exnblocks(c, f);
+        iz             end = (iz)(d.body + d.size);
+        if (!fits(&c->perm, 1<<20)) {
+            break;
+        }
+        assert(b.len && b[0].body==(iz)d.start && b[0].end==end-1);
+        for (iz i = 1; i < b.len; i++) {
+            InstBlock up = b[b[i].up];
+            assert(b[i].up<i && b[i].begin>b[i-1].begin && b[i].body>b[i].begin);
+            assert(b[i].end>=b[i].body && b[i].begin>=up.body && b[i].end<up.end);
+            assert(!b[i].other || (b[i].other>=b[i].body && b[i].other<b[i].end));
+        }
+        iz site = (iz)swashm_debugsite(m, b[0].body);
+        for (iz at = b[0].body; at < end;) {
+            Inst i  = instat(c->ops, wasm, at);
+            i32  in = instblockat(b, at);
+            assert(i.next>at && i.next<=end && (site<0 || site>=at));
+            assert(b[in].end>=at && (!in || b[in].begin<at));
+            site = site==at ? (iz)swashm_debugsite(m, at+1) : site;
+            at   = i.next;
+        }
+        exnsetjmp(&g, f, (i32)(seed & 3));
+    }
+    i32 sp = globalnamed(m, "__stack_pointer");
+    assert(sp >= -1);
+    Slice<WasmExport> e = wasmexports(wasm, &a, seed%5);
+    assert(e.len <= swashm_exportcount(m));
+}
+
+static int fuzztraps(swashm_Call *c)  // what an import does
+{
+    return swashm_trap(c, {});
+}
+
+static int fuzzstops(void *, swashm_DebugEvent *)
+{
+    return SWASHM_DEBUG_SUSPEND;
+}
+
+struct FuzzGuest {
+    swashm_Exec     *exec;
+    swashm_Instance *inst;  // or null
+};
+
+// An instance of a module that Swashm takes, if it imports only functions
+// and tags.
+static FuzzGuest fuzzguest(Arena a, swashm_Module *m)
+{
+    FuzzGuest      r       = {};
+    Arena          mem     = room(ROOM_STORE);
+    swashm_Arena   sa      = {(char *)mem.beg, (char *)mem.end};
+    swashm_Config  sc      = {};
+    swashm_Store  *store   = swashm_newstore(&sa, &sc);
+    iz             n       = (iz)swashm_importcount(m);
+    swashm_Extern *imports = alloc<swashm_Extern>(&a, n);
+    for (iz i = 0; i < n; i++) {
+        swashm_FuncType *t = store ? swashm_importtype(store, m, i) : 0;
+        imports[i].kind = swashm_importinfo(m, i).type.kind;
+        if (t && imports[i].kind==SWASHM_EXTERN_FUNC) {
+            imports[i].as.func = swashm_newfunc(store, t, fuzztraps, 0);
+        } else if (t && imports[i].kind==SWASHM_EXTERN_TAG) {
+            imports[i].as.tag = swashm_newtag(store, t);
+        } else {
+            return r;
+        }
+    }
+    r.exec = store ? swashm_newexec(store, 0) : 0;
+    if (r.exec) {
+        swashm_setfuel(r.exec, 1<<16);
+        swashm_Result is = swashm_instantiate(r.exec, m, imports, n);
+        if (is.resumable) {
+            swashm_abandon(r.exec);
+        }
+        swashm_debughook(r.exec, fuzzstops, 0);
+        r.inst = is.instance;
+    }
+    return r;
+}
+
+static void fuzzpoke(ExnView *g, u64 at, u64 v, i32 size)
+{
+    for (i32 i = 0; i < size; i++) {
+        g->mem[(iz)at+i] = (u8)(v >> (8*i));
+    }
+}
+
+struct FuzzTypes {      // what the memory has of C++'s types
+    i32 len;
+    u64 types[64];      // type_infos,
+    u64 vtables[64];    //   and where an object of each has its first word to, or 0
+};
+
+static void fuzztypes(ExnView *g, FuzzTypes *r)
+{
+    u64 p   = (u64)g->ptr;
+    u64 end = (u64)g->mem.len<(1<<18) ? (u64)g->mem.len : 1<<18;
+    for (u64 at = p; at<end && r->len<countof(r->types); at += p) {
+        if (tikind(g, at) != TI_NONE) {
+            r->types[r->len++] = at;
+        }
+    }
+    for (u64 at = 2*p; at < end; at += p) {
+        u64 v = exnptr(g, at);
+        for (i32 i = 0; i<r->len && v; i++) {
+            if (r->types[i]==v && !exnptr(g, at-p)) {
+                r->vtables[i] = at + p;
+            }
+        }
+    }
+    for (i32 i = 0; i < 8*r->len; i++) {  // whether one catches another
+        u64 want   = r->types[i/8];
+        u64 thrown = r->types[(i%8 ? i*i : i/8) % r->len];
+        g->work = EXN_TYPES;
+        b32 is = ticatches(g, want, thrown, end/2);
+        assert(is || want!=thrown || tikind(g, want)==TI_FUNCTION);
+        tiexception(g, thrown, end/2);
+        assert(g->work > -1000);
+    }
+}
+
+// Something to throw: C++'s, of a type that there is or of none, a longjmp's,
+// or whatever is there.
+static Exn fuzzexn(ExnView *g, FuzzTypes *t, u32 tag, u64 *rng)
+{
+    u64 p   = (u64)g->ptr;
+    u64 r   = *rng = *rng*1111111111111111111u + 1;
+    u64 ue  = (u64)g->mem.len/2 & ~(u64)7;
+    i32 how = (i32)(r>>60);
+    if (how<2 || ue<256) {
+        Exn e = {EXN_FOREIGN, tag, 1, r>>40, 0, 0, 0, 0, 0};
+        return how&1 ? e : exnread(g, tag, r>>40, (i32)(r>>32 & 3));
+    } else if (how < 5) {
+        fuzzpoke(g, ue-2*p, r>>20 & 0xff, (i32)p);  // whose setjmp it is,
+        fuzzpoke(g, ue-p,   r>>28 & 3,    4);       //   and which of its
+        fuzzpoke(g, ue,     ue-2*p,       (i32)p);
+        fuzzpoke(g, ue+p,   r>>8  & 0xff, 4);
+        return exnread(g, tag, ue, 1);
+    }
+    i32 k = t->len ? (i32)((r>>32) % (u64)t->len) : 0;
+    fuzzpoke(g, ue-(p==4 ? 48 : 80), t->len ? t->types[k] : r>>44, (i32)p);
+    fuzzpoke(g, ue-(p==4 ? 28 : 40), r>>30 & 3, 4);
+    fuzzpoke(g, ue-(p==4 ? 4  : 88), how>12 ? ue+32 : 1, (i32)p);
+    fuzzpoke(g, ue, (u64)0x434c4e47432b2b00 | (how>12), 8);
+    fuzzpoke(g, ue+32, t->len ? t->vtables[k] : r>>45, (i32)p);
+    for (i32 i = 1; i < 8; i++) {                   // the rest is addresses, too
+        fuzzpoke(g, ue+32+p*(u64)i, r>>(5*i) & 0x3ffff, (i32)p);
+    }
+    return exnread(g, tag, ue, 1);
+}
+
+struct FuzzTry {
+    i32 func;
+    i32 block;
+    u32 tag;    // of its first clause
+};
+
+// The try_tables of a module: those whose first clause is for a tag, and those
+// that are for any, which are mostly cleanups.
+static Slice<FuzzTry> fuzztries(Arena *a, ExnCode *c, b32 any)
+{
+    Slice<FuzzTry> r = {};
+    for (i32 f = c->nimports; f<c->nfuncs && fits(&c->perm, 1<<20) && r.len<10000; f++) {
+        Slice<InstBlock> b = exnblocks(c, f);
+        for (i32 i = 1; i < b.len; i++) {
+            DwCur     v = {c->wasm, b[i].vec};
+            u64       n = b[i].op==WASM_TRYTABLE ? dwuleb(&v) : 0;
+            InstCatch h = n ? instcatch(&v) : InstCatch{};
+            if (n && any==(h.kind>1)) {
+                r = push(a, r, FuzzTry{f, i, any ? 0 : (u32)h.tag});
+            }
+        }
+    }
+    return r;
+}
+
+// Call a function, and have it stop at an instruction, or if it doesn't come
+// to that, at its first.
+static swashm_Result fuzzstop(Arena a, FuzzGuest g, i32 func, swashm_Signature sig, iz at)
+{
+    swashm_Result r       = {};
+    swashm_Val   *args    = alloc<swashm_Val>(&a, sig.nparams);
+    swashm_Val   *results = alloc<swashm_Val>(&a, sig.nresults);
+    for (i32 i = 0; i < sig.nparams; i++) {
+        args[i].type = sig.params[i];
+    }
+    for (i32 i = 0; i<2 && r.status!=SWASHM_DEBUGSTOP; i++) {
+        if (r.resumable) {
+            swashm_abandon(g.exec);
+        }
+        swashm_setfuel(g.exec, 1<<16);
+        swashm_debugmark(g.inst, at, i ? 0 : SWASHM_MARK_BREAK);
+        swashm_debugstep(g.exec, i ? SWASHM_STEP_INTO : SWASHM_STEP_NONE, 0);
+        r = swashm_call(g.exec, swashm_funcof(g.inst, func), args, sig.nparams, results, sig.nresults);
+    }
+    swashm_debugmark(g.inst, at, 0);
+    return r;
+}
+
+// Something thrown in try_tables. What is told of it has to end, and to be in
+// the function.
+static void fuzzthrows(Arena a, swashm_Module *m, Str wasm, u64 seed)
+{
+    ExnCode       *c      = exncode(carve(&a, 32<<20), m);
+    FuzzGuest      g      = fuzzguest(a, m);
+    FuzzTypes     *have   = alloc<FuzzTypes>(&a);
+    Slice<FuzzTry> all[2] = {};
+    ExnView        v      = {};
+    swashm_Extern  mem    = {};
+    i32            work   = EXN_WORK;
+    v.code = c;
+    v.exec = g.exec;
+    v.ptr  = 4;
+    mem.kind      = SWASHM_EXTERN_MEMORY;
+    mem.as.memory = g.inst ? swashm_memoryof(g.inst, 0) : 0;
+    if (mem.as.memory) {
+        v.mem = fromswashm(swashm_membytes(mem.as.memory));
+        v.ptr = swashm_externtype(mem).flags&SWASHM_ADDR64 ? 8 : 4;
+        fuzztypes(&v, have);
+    }
+    if (g.inst) {
+        all[0] = fuzztries(&a, c, 0);
+        all[1] = fuzztries(&a, c, 1);
+    }
+    for (i32 i = 0; i<8 && all[0].len+all[1].len && work>0; i++) {
+        Slice<FuzzTry> from = all[all[0].len ? all[1].len && i%4==3 : 1];
+        Arena          t    = a;
+        FuzzTry        in   = from[(iz)((seed>>7) % (u64)from.len)];
+        InstBlock      b    = exnblocks(c, in.func)[in.block];
+        iz             last = exnblocks(c, in.func)[0].end;
+        iz             body = exnblocks(c, in.func)[0].body;
+        Slice<iz>      at   = {};
+        for (iz pc = b.body; pc <= b.end;) {
+            at = push(&t, at, pc);
+            pc = instat(c->ops, wasm, pc).next;
+        }
+        iz                place = at[(iz)((seed>>33) % (u64)at.len)];
+        swashm_Result     r     = fuzzstop(t, g, in.func, c->sigs[in.func], place);
+        swashm_DebugFrame f     = {};
+        b32 stopped = r.status==SWASHM_DEBUGSTOP && swashm_debugframes(g.exec, &f, 1)==1;
+        for (i32 k = 0; k<6 && stopped && work>0; k++) {
+            Arena s    = t;
+            Arena perm = carve(&s, 1<<20);
+            Exn   e    = fuzzexn(&v, have, in.tag, &seed);
+            v.frames   = &f;
+            v.nframes  = 1;
+            f.frame.offset = k ? at[(iz)((seed>>33) % (u64)at.len)] : place;
+            Forecast w = exnforecast(&v, &e, &perm, s);
+            work -= EXN_WORK - v.work;
+            assert(w.will>=WILL_UNKNOWN && w.will<=WILL_LEAVE);
+            assert(w.will==WILL_LEAVE ? w.frame==-1 && !w.at : !w.frame);
+            assert(w.will==WILL_LEAVE || (w.at>=body && w.at<=last));
+            assert(w.passed.len<=EXN_PADS && w.label>=0);
+            for (iz p = 0; p < w.passed.len; p++) {
+                assert(w.passed[p].at>=body  && w.passed[p].at<=last);
+                assert(w.passed[p].beg>=body && w.passed[p].beg<=last);
+            }
+            Str what = exnwhat(&v, &e, &perm, s);
+            assert(what.len <= EXN_TEXT);
+            exnsetjmp(&v, in.func, w.label);
+        }
+        if (r.resumable) {
+            swashm_abandon(g.exec);
+        }
+        seed = seed*1111111111111111111u + 1;
+    }
+}
+
 // The debugger's places in a module that Swashm takes: sites of its
 // functions, in order, on lines of its own files, as are those that
 // breakpoints go to.
@@ -371,6 +663,8 @@ static void fuzzplaces(Arena a, Str wasm, LineInput *in, u64 seed, FuzzExtra *ex
     if (m) {
         assert(dbgbytes(m) == wasm);
         fuzzlocals(a, m, wasm, seed);
+        fuzzcode(a, m, wasm, seed);
+        fuzzthrows(a, m, wasm, seed);
     }
     if (!li.rows.len) {
         return;
@@ -419,6 +713,7 @@ static void fuzzinput(Arena a, Str in)
     LineInput li   = {};
     u64       seed = hash(in);
     li.mapdir = seed&1 ? Str("/maps") : Str("maps");
+    fuzznames(a, in);
     if (startswith(in, Str{(u8 *)"\0asm", 4})) {
         LineCode code = linewalk(in);
         assert(code.off>=0 && code.len>=0 && code.off+code.len<=in.len);
@@ -439,7 +734,7 @@ static void fuzzinput(Arena a, Str in)
             }
         }
         Arena t = a;
-        fuzzlines(t, &li, seed);
+        fuzzlines(&li, seed);
         fuzzplaces(t, in, &li, seed, &extra);
         return;
     }
@@ -469,7 +764,7 @@ static void fuzzinput(Arena a, Str in)
         li.funcs.data[li.funcs.len++] = f;
         at += len;
     }
-    fuzzlines(a, &li, seed);
+    fuzzlines(&li, seed);
 }
 
 

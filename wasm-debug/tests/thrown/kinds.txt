@@ -1,0 +1,42 @@
+== 
+P {b=2, p=4} | thrower kinds.cpp:38 | privately kinds.cpp:53, catch (...)
+int ** 0x* {0x*} | thrower kinds.cpp:39 | twice kinds.cpp:62, catch (const int *const *)
+const int ** 0x* {0x*} | thrower kinds.cpp:40 | twice kinds.cpp:61, catch (const int **)
+int *** 0x* {0x*} | thrower kinds.cpp:45 | twice kinds.cpp:64, catch (const int *const *const *)
+void (*)(int) | thrower kinds.cpp:41 | functions kinds.cpp:74, catch (void (*)(int))
+int C::* | thrower kinds.cpp:42 | members kinds.cpp:83, catch (int C::*)
+Unfinished ** 0x* | throwunfinished kind.cpp:4 | incomplete kinds.cpp:91, catch (Unfinished **)
+Long<Long<Long<Long<Long<Long<const char *, const char *>, Long<const char *, const char *>>, Long<Long<const char *, const char *>, Long<const char *, const char *>>>, Long<Long<Long<const char *, const char *>, Long<const char *, const char *>>, L... {} | thrower kinds.cpp:43 | longname kinds.cpp:100, catch (...)
+Code "zero" | says kinds.cpp:157 | says kinds.cpp:162, catch (std::exception)
+Code "one" | says kinds.cpp:157 | says kinds.cpp:162, catch (std::exception)
+Code "two" | says kinds.cpp:157 | says kinds.cpp:162, catch (std::exception)
+Code "by a virtual call" | says kinds.cpp:157 | says kinds.cpp:162, catch (std::exception)
+Code "four" | says kinds.cpp:157 | says kinds.cpp:162, catch (std::exception)
+Code "another" | says kinds.cpp:157 | says kinds.cpp:162, catch (std::exception)
+Digits "123456789abc 188 1450744508" | says kinds.cpp:158 | says kinds.cpp:162, catch (std::exception)
+Both "both" | says kinds.cpp:159 | says kinds.cpp:162, catch (std::exception)
+Parts {n=4660} | says kinds.cpp:160 | says kinds.cpp:162, catch (std::exception)
+std::runtime_error "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"... | says kinds.cpp:161 | says kinds.cpp:162, catch (std::exception)
+an exception of another language | foreign kinds.cpp:172 | foreign kinds.cpp:174, catch (...)
+A {a=1} | thrower kinds.cpp:44 | fused kinds.cpp:192, catch (A)
+int 5 | spark kinds.cpp:186 | ~Fuse kinds.cpp:187, catch (int)
+A {a=1} | thrower kinds.cpp:44 | main kinds.cpp:317, catch (A)
+== 1
+A {a=1} | thrower kinds.cpp:44 | dies ends at kinds.cpp:203
+== 2
+A {a=1} | thrower kinds.cpp:44 | again kinds.cpp:219, catch (...)
+A {a=1}, rethrown | again kinds.cpp:221 | nothing
+== 3
+A {a=1} | thrower kinds.cpp:44 | gone kinds.cpp:244, or further out
+== 5
+A {a=1} | thrower kinds.cpp:44 | around kinds.cpp:234, catch (A)
+== 7
+A {a=1} | thrower kinds.cpp:44 | ~Armed ends at kinds.cpp:207
+== 9
+A {a=1} | thrower kinds.cpp:44 | quiet std::terminate, from kinds.cpp:263
+== a
+A {a=1} | thrower kinds.cpp:44 | ~Careful std::terminate, from kinds.cpp:273
+== b
+A {a=1} | thrower kinds.cpp:44 | hush std::terminate, from kinds.cpp:288
+== c
+A {a=1} | thrower kinds.cpp:44 | hushing std::terminate, from kinds.cpp:301

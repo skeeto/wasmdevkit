@@ -331,7 +331,7 @@ static void testsession(Con *c)
         check(s.state==GUEST_STOPPED && d->halt==HALT_STEP && d->depth==3);
 
         // At a throw, where nothing may be written to, and to its handler
-        d->throws = 1;
+        d->throws = THROWS_ALL;
         rungo(&c->run, GO_ON);
         s = settle(c);
         check(at(c, s, HALT_THROW, "check", 25) && !s.writable);
@@ -339,7 +339,7 @@ static void testsession(Con *c)
         check(why == "it can't be written to here");
         rungo(&c->run, GO_OVER);
         check(at(c, settle(c), HALT_STEP, "guarded", levels[i].caught));
-        d->throws = 0;
+        d->throws = THROWS_UNCAUGHT;
 
         // To where it waits for input, and what that gives another value
         p = pointat(d, "session.cpp", 66);
@@ -489,7 +489,7 @@ static i32 walk(Con *c, Walk *w, u64 seed, i32 way, Stop *r)
     c->rng   = seed;
     c->every = 1 + rnd(&rng, 60);
     c->flip  = !(way & WAY_DECLINED);
-    c->dbg.throws = rnd(&rng, 4) == 0;
+    c->dbg.throws = rnd(&rng, 4) ? THROWS_UNCAUGHT : THROWS_ALL;
     flip(c);
     i32 *hows = ways[rnd(&rng, countof(ways))];
     i32  n    = 0;
@@ -1059,7 +1059,7 @@ static void testthrow(Con *c)
         load(c, guests[i]);
         for (i32 how = GO_ON; how <= GO_OUT1; how++) {
             ready(c, "x", "300\n");
-            c->dbg.throws = 1;
+            c->dbg.throws = THROWS_ALL;
             runpoints(&c->run, {});
             start(c);
             GuestStatus s = settle(c);
@@ -1081,11 +1081,11 @@ static void testthrow(Con *c)
             }
             check(gueststatus(c->run.guest).writable);
             // The second is caught by nothing: it can only end
-            c->dbg.throws = 0;
+            c->dbg.throws = THROWS_UNCAUGHT;
             runpoints(&c->run, {});
             rungo(&c->run, GO_ON);
             s = settle(c);
-            check(at(c, s, HALT_TRAP, "check", 25) && !s.writable);
+            check(at(c, s, HALT_THROW, "check", 25) && !s.writable);
             rungo(&c->run, how);
             s = settle(c);
             check(s.state==GUEST_IDLE && s.why==END_FAULT && s.result.status==SWASHM_EXCEPTION);
@@ -1133,14 +1133,14 @@ static void testunwind(Con *c)
         for (i32 way = 0; way < 2; way++) {     // and stopped at the throw
             load(c, falls[i].guest);
             ready(c);
-            c->dbg.throws = 0;
+            c->dbg.throws = THROWS_UNCAUGHT;
             DbgPoint p = pointat(&c->dbg, "throws.cpp", 11);
             runpoints(&c->run, {&p, 1, 1});
             start(c);
             GuestStatus s = settle(c);
             check(at(c, s, HALT_BREAK, "thrower", 11));
             runpoints(&c->run, {});
-            c->dbg.throws = way;
+            c->dbg.throws = way ? THROWS_ALL : THROWS_UNCAUGHT;
             for (Str rest = strof(falls[i].lines); rest.len;) {
                 Cut k = cut(rest, ' ');
                 rest = k.tail;
@@ -1159,7 +1159,7 @@ static void testunwind(Con *c)
                 }
                 check(c->dbg.halt==HALT_STEP && line==(i32)parseint(k.head).val);
             }
-            c->dbg.throws = 0;
+            c->dbg.throws = THROWS_UNCAUGHT;
             runclose(&c->run);
         }
     }

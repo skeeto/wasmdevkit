@@ -93,7 +93,9 @@ struct Stop {
     iz              first;   // the one to show first,
     iz              frame;   //   and the one that the user looks at
     b32             once;    // it's at Session.once
-    Str             fault;   // HALT_TRAP: what it did
+    Str             did;     // HALT_THROW, HALT_TRAP: what it did, after "It"
+    iz              taker;   // HALT_THROW: the frame that will catch that, or -1,
+    Str             takes;   //   and how
 };
 
 struct Goal {                // a place to run to, or none
@@ -205,6 +207,11 @@ struct Session {
     b32            unsent;   // the guest has yet to be told those
     i32            breakids; // of all three
     Slice<Str>     recent;   // modules' paths, the last one first
+
+    // What it threw, in this run or in the last one
+    RunSeen       *thrown;
+    i32            throws;   // which of that stops it: THROWS_*
+    b32            chosen;   //   the user chose that of this module
 
     // Its input
     Region        *feedmem;
@@ -319,6 +326,9 @@ static b32 retried(Retry *r, b32 ok, i64 now)  // 0 as it's given up
     return r->failed != SAVE_TRIES;
 }
 
+// What a settings file has for Session.throws.
+static Str const throwsnames[THROWS_COUNT] = {"uncaught", "all", "none"};
+
 static void sessionsave(Session *s)
 {
     if (!s->mod || !s->settings.len || s->unread) {
@@ -356,6 +366,9 @@ static void sessionsave(Session *s)
         printpair(&b, "name",    s->answers[i].name);
         printpair(&b, "returns", s->answers[i].values);
     }
+    if (s->throws) {
+        printpair(&b, "throws", throwsnames[s->throws]);
+    }
     Str path = settingsfile(s, &a, s->mod->path);  // before a is scratch
     b32 ok   = os_writefile(s->os, a, path, finish(&b));
     if (!retried(&s->save, ok, os_ticks(s->os))) {
@@ -370,6 +383,7 @@ struct Saved {
     Slice<Break>  breaks;
     Slice<Watch>  watches;
     Slice<Answer> answers;
+    i32           throws;
     b32           unread;  // the file is there, but can't be read now
 };
 
@@ -426,6 +440,9 @@ static Saved sessionsaved(Session *s, Arena *a, Str module, u64 build)
             r.answers[r.answers.len-1].name = clone(&s->perm, v);
         } else if (p.key=="returns" && r.answers.len) {
             r.answers[r.answers.len-1].values = clone(&s->perm, v);
+        }
+        for (i32 i = 0; i<THROWS_COUNT && p.key=="throws"; i++) {
+            r.throws = v==throwsnames[i] ? i : r.throws;
         }
     }
     return r;
@@ -850,38 +867,6 @@ static void sessioneof(Session *s)
 
 // Stops
 
-// What a program did that ended it, or is about to, after "It".
-static Str faultwords(i32 status, i32 trap, swashm_Str message)
-{
-    if (status == SWASHM_EXCEPTION) {
-        return "threw an exception that nothing catches";
-    } else if (status == SWASHM_EXHAUSTED) {
-        return "ran out of stack for its calls";
-    } else if (status == SWASHM_OOM) {
-        return "ran out of memory for the store";
-    } else if (status != SWASHM_TRAP) {
-        return fromswashm(message.len ? message : swashm_statusname(status));
-    }
-    switch (trap) {
-    case SWASHM_TRAP_UNREACHABLE:   return "trapped: unreachable";
-    case SWASHM_TRAP_MEMORY:        return "trapped: memory access out of bounds";
-    case SWASHM_TRAP_TABLE:         return "trapped: table access out of bounds";
-    case SWASHM_TRAP_UNDEFINED:     return "trapped: call through an invalid function pointer";
-    case SWASHM_TRAP_UNINITIALIZED: return "trapped: call through a null function pointer";
-    case SWASHM_TRAP_SIGNATURE:     return "trapped: call through a pointer of the wrong type";
-    case SWASHM_TRAP_DIVZERO:       return "trapped: integer division by zero";
-    case SWASHM_TRAP_OVERFLOW:      return "trapped: integer overflow, or a float out of range";
-    case SWASHM_TRAP_CONVERSION:    return "trapped: conversion of NaN to an integer";
-    case SWASHM_TRAP_NULLFUNC:      return "trapped: call of a null function reference";
-    case SWASHM_TRAP_CAST:          return "trapped: failed cast of a reference";
-    case SWASHM_TRAP_ARRAY:         return "trapped: array access out of bounds";
-    case SWASHM_TRAP_HOST:
-    case SWASHM_TRAP_INTERNAL:
-        return message.len ? fromswashm(message) : Str("trapped in the host");
-    }
-    return "trapped: null reference";
-}
-
 // The frame to show first: the innermost of the user's own, but the innermost
 // of all if it's at an instruction that they chose.
 static iz sessionfirst(Session *s)
@@ -974,9 +959,9 @@ static Str framename(Session *s, Arena *a, iz i)
         printimport(&b, swashm_importinfo(s->mod->dbg.module, sessionguest(s).import));
         return finish(&b);
     } else if (all[f->frame].frame.funcidx >= 0) {
-        Slice<FuncExport> e = s->mod->exports;
+        Slice<WasmExport> e = s->mod->exports;
         for (iz k = 0; k < e.len; k++) {
-            if (e[k].func == all[f->frame].frame.funcidx) {
+            if (e[k].index == all[f->frame].frame.funcidx) {
                 return e[k].name;
             }
         }
@@ -995,6 +980,25 @@ static Str framename(Session *s, Arena *a, iz i)
         }
     }
     return "a function of the host";
+}
+
+// Which of the frames will catch what it threw, or end with it, or -1. Where
+// the handler's function was inlined, it's the one that has it.
+static iz sessiontaker(Session *s)
+{
+    Thrown *t  = &s->mod->dbg.thrown;
+    b32     is = t->will==WILL_CATCH || t->will==WILL_TERMINATE || t->will==WILL_DIE;
+    iz      r  = -1;
+    for (iz i = 0; i<s->stop.frames.len && t->frame>=0 && is; i++) {
+        b32 in = s->stop.frames[i].frame == t->frame;
+        r = in && (r<0 || s->stop.frames[r].name!=t->to.func) ? i : r;
+    }
+    return r;
+}
+
+static Str stopnote(Stop *s, iz frame)  // what a frame of the stack is told to do, if anything
+{
+    return frame==s->taker ? s->takes : Str{};
 }
 
 static void sessionstopped(Session *s, GuestStatus *st)
@@ -1016,14 +1020,25 @@ static void sessionstopped(Session *s, GuestStatus *st)
     s->seen        = seenlive(s->seen,    s->stop.ids);
     s->stop.first  = sessionfirst(s);
     s->stop.frame  = s->stop.first;
-    s->stop.fault  = {};
+    s->stop.did    = {};
+    s->stop.taker  = -1;
+    s->stop.takes  = {};
     s->pausing     = 0;
     s->entry      &= d->halt == HALT_IMPORT;  // that is only on the way
     swashm_DebugEvent *e = st->event;
     if (d->halt == HALT_TRAP) {
-        b32 fault = e && e->event==SWASHM_EV_FAULT;
-        s->stop.fault = clone(&a, fault ? faultwords(e->status, e->trap, e->message)
-                                        : faultwords(SWASHM_EXCEPTION, 0, {}));
+        s->stop.did = dbgwhy(d, &a, e);
+    } else if (d->halt == HALT_THROW) {
+        Thrown t = d->thrown;
+        placecatch(s->os, s->mod, newarena(s->work), &t);
+        Buf did(&a, 512);
+        printthrew(&did, &d->src, &t, 0);
+        s->stop.did   = finish(&did);
+        s->stop.taker = sessiontaker(s);
+        Buf how(&a, 256);
+        print(&how, t.will==WILL_CATCH ? Str("takes it at ") : t.will==WILL_DIE ? Str() : "calls ");
+        printtaker(&how, &d->src, &t, t.to.file);
+        s->stop.takes = finish(&how);
     }
     if (dbgmerged(d)) {
         sessiontell(s, "This trap has no line, as clang merged it with others of its function. "
@@ -1038,6 +1053,16 @@ static void sessionstopped(Session *s, GuestStatus *st)
         breaksend(s);
     }
     s->shows++;
+}
+
+static void sessionthrows(Session *s, i32 how)  // which throws are to stop it (THROWS_*)
+{
+    s->throws = how;
+    s->chosen = 1;
+    if (s->mod) {
+        runthrows(&s->mod->run, how);
+    }
+    sessionsave(s);
 }
 
 static void sessionlook(Session *s, iz i)  // look at another
@@ -1084,6 +1109,7 @@ static void sessionunstop(Session *s)  // it goes on
 static void sessionforget(Session *s)  // or is over, and another will begin
 {
     s->stop.halt       = HALT_NONE;
+    s->stop.did        = {};
     s->stop.frames.len = 0;
     s->stop.frame      = 0;
 }
@@ -1550,14 +1576,37 @@ static Str exportwhy(Arena *a, Module *m, Str name)
                "-Wl,--export=NAME, or the function __attribute((export_name(\"NAME\"))).";
 }
 
+// What the run ended by, or null. What was thrown last may be another, by what
+// the first destroyed on its way out, which caught that itself.
+static RunThrown *thrownout(Session *s)
+{
+    RunThrown *r = 0;
+    for (iz i = 0; i < s->thrown->len; i++) {
+        RunThrown *t   = s->thrown->sorted[i];
+        b32        out = t->what.will==WILL_LEAVE || t->what.will==WILL_UNKNOWN;
+        r = out && (!r || t->n>r->n) ? t : r;
+    }
+    return r;
+}
+
+static Str thrownlast(Session *s, Arena *a)  // as the run ended by that
+{
+    Buf b(a, 512);
+    printthrew(&b, &s->mod->dbg.src, &thrownout(s)->what, 1);
+    return finish(&b);
+}
+
 // Say how a run ended.
 static void sessionover(Session *s, GuestStatus *st)
 {
     Arena a = newarena(s->work);
     Buf   b(&a);
     b32   call = s->phase==PHASE_CALL && s->job.conf.nargs>1 && guestentry(s->mod->guest)<0;
-    Str   why  = st->message.len ? fromswashm(st->message)
-               : faultwords(st->result.status, st->result.trap, st->result.message);
+    i32   end  = st->result.status;
+    Str   why  = st->message.len     ? fromswashm(st->message)
+               : end==SWASHM_EXCEPTION && thrownout(s) ? thrownlast(s, &a)
+               : end && s->stop.did.len ? s->stop.did
+               : faultwords(end, st->result.trap, st->result.message);
     s->phase = PHASE_OVER;
     s->once  = {};
     sessionforget(s);
@@ -1644,7 +1693,7 @@ static b32 sessiontogoal(Session *s)
 static i64 argumentroom(Module *m, swashm_Instance *inst, swashm_Memory *mem, iz need)
 {
     enum : i64 { FEW = 1<<14, SPARE = 1<<12 };  // of the stack, and what is left of it
-    i32            i   = globalnamed(m, "__stack_pointer");
+    i32            i   = globalnamed(m->dbg.module, "__stack_pointer");
     swashm_Global *sp  = i<0 ? 0 : swashm_globalof(inst, i);
     swashm_Val     v   = sp ? swashm_globalget(sp) : swashm_Val{};
     i64            at  = v.type==SWASHM_I32 ? (i64)(u32)v.as.i32
@@ -1747,6 +1796,7 @@ static void sessionbegin(Session *s)
     Module *m = s->mod;
     sessionviews(s);
     conclear(&s->con);
+    runclear(&m->run, s->thrown);
     s->feed    = {};
     s->fed     = 0;
     s->fedend  = 0;
@@ -1872,6 +1922,7 @@ static void sessionrestore(Session *s)
     s->breaks  = breaks;
     s->watches = watches;
     s->answers = answers;
+    s->throws  = s->chosen ? s->throws : saved.throws;
     s->edits++;
 
     // If only the module was named, what is meant is that last command, which
@@ -1950,6 +2001,7 @@ static void sessionloaded(Session *s, Module *m)
     m->run.ctx      = s;
     s->mod          = m;
     s->phase        = PHASE_NONE;
+    runclear(&m->run, s->thrown);
     s->loads++;
     s->edits++;
     for (iz i = 0; i < countof(s->vars); i++) {
@@ -1967,6 +2019,8 @@ static void sessionloaded(Session *s, Module *m)
         s->breaks     = {};
         s->watches    = old ? Slice<Watch>{} : s->watches;  // the user's from before any stay
         s->answers    = {};
+        s->throws     = THROWS_UNCAUGHT;
+        s->chosen     = 0;
         s->result     = {};
         s->read       = {};
         s->lastfolder = clone(&s->perm, s->loader.folder);
@@ -1974,6 +2028,7 @@ static void sessionloaded(Session *s, Module *m)
         sessionremember(s, m->path);
         sessionrestore(s);
     }
+    runthrows(&m->run, s->throws);
     if (!m->rows.len) {
         sessiontell(s, "There isn't enough memory for the module's disassembly.");
     } else if (m->viewerr.len) {
@@ -2042,6 +2097,7 @@ static void sessionadvance(Session *s)
             s->todo |= TODO_LOAD | TODO_AGAIN;
         } else {
             sessiondrain(s, 0);
+            runthrown(&s->mod->run, s->thrown, newarena(s->work));
         }
         if (state!=GUEST_LOADED && s->phase!=PHASE_OVER) {
             s->phase = PHASE_OVER;
@@ -2245,6 +2301,7 @@ static void sessionpoll(Session *s)
         return;  // it's as good as over
     }
     GuestStatus st = runlook(&s->mod->run);
+    runthrown(&s->mod->run, s->thrown, newarena(s->work));
     if (st.state == GUEST_RUNNING) {
         sessionfeed(s);
     } else {
@@ -2289,6 +2346,7 @@ static b32 sessiontick(Session *s, i64 now)  // 1 if something was due
     if (s->read.due && now>=s->read.due) {
         sessionrestore(s);
         breaksplace(s, 1, 0);
+        runthrows(&s->mod->run, s->throws);
         answersend(s);
         sessionkeep(s);
         is = 1;
@@ -2331,6 +2389,7 @@ static Session *newsession(Os *os)
     s->varmem[0] = os_reserve((iz)1<<30);
     s->varmem[1] = os_reserve((iz)1<<30);
     s->vararena  = newarena(s->varmem[0]);
+    s->thrown    = alloc<RunSeen>(&perm);
     Str folder   = os_folder(os, &perm);
     s->settings  = settingsfolder(os, &perm);
     s->settings  = s->settings.len ? normpath(&perm, folder, s->settings, WINPATHS) : Str{};

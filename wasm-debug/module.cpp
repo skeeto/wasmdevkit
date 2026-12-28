@@ -35,11 +35,6 @@ struct CodeRow {
     u32 kind : 2;
 };
 
-struct FuncExport {
-    Str name;
-    i32 func;
-};
-
 struct Module {
     Region            *mem;
     Arena              perm;
@@ -51,7 +46,7 @@ struct Module {
     Dbg                dbg;
     Run                run;
     Str                nolines;  // why it has no debug info, or null
-    Slice<FuncExport>  exports;
+    Slice<WasmExport>  exports;
     GuestListing       code;
     Slice<CodeRow>     rows;
     Source            *sources;  // as many as LineInfo.files
@@ -394,10 +389,22 @@ static Str sourceline(Source *s, i32 line)  // from 1, or null
     return span(s->text.data+beg, s->text.data+end);
 }
 
+// Have the handler of something thrown be at the line of its catch, if the
+// source can tell which that is (dbgclause).
+static void placecatch(Os *os, Module *m, Arena scratch, Thrown *t)
+{
+    Source *s = t->tryline ? modulesource(os, m, scratch, t->to.file) : 0;
+    if (s && t->tryline<=sourcelines(s)) {
+        i32 line = t->tryline;
+        iz  at   = hlcatch(s->text, s->toks, s->start[line-1]+t->trycol-1, t->clause);
+        for (; at>=0 && line<sourcelines(s) && s->start[line]<=at; line++) {}
+        t->to.line = at<0 ? t->to.line : line;
+    }
+    t->tryline = 0;
+}
+
 
 // Names
-
-static Str typenameof(swashm_Type t);  // command.cpp
 
 enum : u64 { DW_AT_linkage = 0x6e };  // DW_AT_linkage_name, which dwarfvars.cpp doesn't read
 
@@ -406,36 +413,12 @@ enum : u8 {  // opcodes that plugdebug.cpp doesn't name
     WASM_CATCHALL = 0x19,
 };
 
-static Slice<FuncExport> functionexports(Str wasm, Arena *a)
-{
-    Slice<FuncExport> r = {};
-    DwCur             c = {wasm, 8};
-    while (c.at<c.b.len && !c.bad) {
-        u64 id   = dwint(&c, 1);
-        Str body = dwbytes(&c, dwuleb(&c));
-        if (id != 7) {
-            continue;
-        }
-        DwCur e = {body, 0};
-        for (u64 n = dwuleb(&e); n && !e.bad; n--) {
-            Str is   = dwbytes(&e, dwuleb(&e));
-            u64 kind = dwint(&e, 1);
-            u64 i    = dwuleb(&e);
-            if (!kind && i<0x7fffffff && !e.bad) {
-                r = push(a, r, FuncExport{is, (i32)i});
-            }
-        }
-        break;
-    }
-    return r;
-}
-
 // The index of a function by a name that it's exported by, or -1.
 static i32 functionexported(Module *m, Str name)
 {
     for (iz i = 0; i < m->exports.len; i++) {
         if (m->exports[i].name == name) {
-            return m->exports[i].func;
+            return m->exports[i].index;
         }
     }
     return -1;
@@ -568,27 +551,6 @@ static void printsignature(Buf *b, Module *m, DwView *v, swashm_Port *p)
         print(b, typenameof(s.results[i]));
     }
     print(b, s.nresults>1 ? Str(")") : Str{});
-}
-
-// The index of a global by its name, or -1.
-static i32 globalnamed(Module *m, Str name)
-{
-    enum : u64 { GLOBALS = 7 };  // of the name section
-    for (iz i = 0; i < swashm_customcount(m->dbg.module); i++) {
-        swashm_Custom s = swashm_customat(m->dbg.module, i);
-        DwCur         c = {fromswashm(s.data), 0};
-        while (fromswashm(s.name)=="name" && c.at<c.b.len && !c.bad) {
-            u64   id = dwint(&c, 1);
-            DwCur e  = {dwbytes(&c, dwuleb(&c)), 0};
-            for (u64 n = id==GLOBALS ? dwuleb(&e) : 0; n && !e.bad; n--) {
-                u64 at = dwuleb(&e);
-                if (dwbytes(&e, dwuleb(&e))==name && at<0x7fffffff) {
-                    return (i32)at;
-                }
-            }
-        }
-    }
-    return -1;
 }
 
 
@@ -732,7 +694,7 @@ static Module *moduleload(Os *os, Str path)
     m->guest   = o.guest;
     m->nolines = runload(&m->run, m->guest, &m->dbg);
     m->sources = alloc<Source>(&m->perm, m->dbg.src.files.len);
-    m->exports = functionexports(m->dbg.wasm, &m->perm);
+    m->exports = wasmexports(m->dbg.wasm, &m->perm, 0);
     m->code    = guestlisting(m->guest);
     m->main    = modulemain(m);
     moduleviews(os, m, newarena(m->run.work));

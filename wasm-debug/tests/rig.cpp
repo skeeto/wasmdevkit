@@ -235,8 +235,7 @@ static void dbgkeep(Os *, PlugDebug *d, Slice<DbgBreak> all, Arena)
 static void plugfree(Plugin *p)
 {
     if (p->run.guest) {
-        guestclose(p->run.guest, 10000);
-        p->run.guest = 0;
+        runclose(&p->run, 10000);
         freebell(&p->changed);
     }
     for (i32 i = 0; i < p->nregions; i++) {
@@ -285,19 +284,12 @@ static void dbload(DbRig *r, Str mode = {})
         return;
     }
     p->changed      = newbell();
-    p->run.guest    = o.guest;
-    p->run.dbg      = p;
-    p->run.work     = rigregion(p, (iz)256<<20);
     p->run.onchange = rigchanged;
     p->run.ctx      = p;
+    runjoin(&p->run, o.guest, p);
     GuestConfig conf = runconfig(&p->run);
     conf.onimport = rigimport;
     guestconfig(o.guest, &conf);
-    p->module      = o.load.module;
-    p->wasm        = dbgbytes(p->module);
-    p->code        = linewalk(p->wasm);
-    p->frames.data = alloc<swashm_DebugFrame>(r->a, DBG_FRAMES);
-    p->frames.cap  = DBG_FRAMES;
 
     Arena     perm = newarena(rigregion(p, (iz)256<<20));
     LineInput in   = {};

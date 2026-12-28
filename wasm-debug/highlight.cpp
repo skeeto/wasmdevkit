@@ -369,6 +369,49 @@ static Slice<HlTok> hlsource(Arena *perm, Str s, b32 cxx)
     return x.toks;
 }
 
+// Where in the source a try has its nth catch, from 0, by the brace that ends
+// its block. -1 if the text doesn't go on with that many, as if a macro has it.
+static iz hlcatch(Str s, Slice<HlTok> toks, iz at, i32 nth)
+{
+    if (hlat(s, at) != '}') {
+        return -1;
+    }
+    iz k = 0;
+    for (iz hi = toks.len; k < hi;) {
+        iz mid = k + (hi - k)/2;
+        if (toks[mid].end <= at) {
+            k = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    i32 deep = 1;
+    for (iz i = at; i < s.len;) {
+        for (; toks[k].end <= i; k++) {}
+        HlTok t = toks[k];
+        u8    c = s.data[i];
+        if (t.cls==HL_COMMENT || t.cls==HL_STRING) {
+            i = t.end;
+        } else if (t.cls == HL_PREPROC) {
+            for (; i<s.len && (s.data[i]!='\n' || s.data[i-1]=='\\'); i++) {}
+        } else if (deep) {
+            deep += c=='(' || c=='{' ? 1 : c==')' || c=='}' ? -1 : 0;
+            i++;
+        } else if (t.cls==HL_KEYWORD && startswith(cuthead(s, i), "catch")) {
+            if (!nth--) {
+                return i;
+            }
+            i = t.end;
+        } else if (whitespace(c) || c=='(' || c=='{') {
+            deep = !whitespace(c);
+            i++;
+        } else {
+            return -1;
+        }
+    }
+    return -1;
+}
+
 static Str hlcontrol[] = {
     "block", "br", "br_if", "br_on_cast", "br_on_cast_fail", "br_on_non_null",
     "br_on_null", "br_table", "call", "call_indirect", "call_ref", "catch",

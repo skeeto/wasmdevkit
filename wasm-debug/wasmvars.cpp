@@ -36,6 +36,7 @@ struct WasmNames {
     Str types;
     Str globals;
     Str fields;
+    Str tags;
 };
 
 static WasmNames wasmnames(Str wasm, i64 *work)
@@ -58,6 +59,7 @@ static WasmNames wasmnames(Str wasm, i64 *work)
         case  4: r.types   = body; break;
         case  7: r.globals = body; break;
         case 10: r.fields  = body; break;
+        case 11: r.tags    = body; break;
         }
     }
     return r;

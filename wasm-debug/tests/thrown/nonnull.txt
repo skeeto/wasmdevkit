@@ -1,0 +1,3 @@
+== 
+error(i32 7) | open 0x* | 0x*, catch
+error(i32 8) | open 0x* | 0x*, catch

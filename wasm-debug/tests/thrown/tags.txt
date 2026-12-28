@@ -1,0 +1,12 @@
+== 
+empty() | thrower 0x* | swallow 0x*, catch
+pair(i32 7, i64 -9) | thrower 0x* | catchpair 0x*, catch
+floats(f32 1.5, f64 2.25, i32 3) | thrower 0x* | swallow 0x*, catch
+floats(f32 1.5, f64 2.25, i32 3) | thrower 0x* | maybe 0x*, catch
+empty() | thrower 0x* | loop 0x*, catch
+error(i32 256) | open 0x* | guard 0x*, or further out
+error(i32 7) | open 0x* | keep 0x*, or further out
+error(i32 7) | open 0x* | other 0x*, catch
+pair(i32 7, i64 -9) | thrower 0x* | each 0x*, catch
+error(i32 7) | open 0x* | nested 0x*, catch
+floats(f32 1.5, f64 2.25, i32 3) | thrower 0x* | nothing

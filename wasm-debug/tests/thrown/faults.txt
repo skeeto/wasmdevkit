@@ -1,0 +1,98 @@
+== faults-O0
+0 It trapped: memory access out of bounds, reading 4 bytes at 0xfffffffc | main faults.cpp:75
+1 It trapped: memory access out of bounds, writing 4 bytes at 0xfffffffc | main faults.cpp:76
+2 It trapped: call through a pointer of the wrong type, to seven() | main faults.cpp:77
+3 It trapped: call through a null function pointer | main faults.cpp:78
+4 It trapped: call through an invalid function pointer, 0x1388 | main faults.cpp:79
+5 It trapped: integer division by zero | main faults.cpp:80
+6 It trapped: integer overflow | main faults.cpp:81
+7 It trapped: conversion of 1e30 to an integer that can't hold it | main faults.cpp:82
+8 It trapped: conversion of NaN to an integer | main faults.cpp:83
+9 It overflowed its stack | recurse faults.cpp:17
+10 It overflowed its stack | small faults.cpp:24
+11 It failed an assertion: n == 1 | main faults.cpp:86
+12 It called abort | main faults.cpp:87
+13 It trapped: unreachable | main faults.cpp:88
+14 It trapped: memory access out of bounds, reading 4 bytes at 0x4000fffc | main faults.cpp:89
+15 It trapped: memory access out of bounds, filling 1048576 bytes at 0x640000 | main faults.cpp:90
+16 It trapped: memory access out of bounds, copying 40 bytes from 0xffffff9c to 0x10000 | main faults.cpp:91
+17 It trapped: my reason (My category) | main faults.cpp:92
+18 It called std::terminate | main faults.cpp:93
+19 It called a pure virtual function | call faults.cpp:32
+20 It trapped: vector.h:414: libc++ Hardening assertion __n < size() failed: vector[] index out of bounds (libc++) | main faults.cpp:95
+21 It trapped: memory access out of bounds, reading 2 bytes at 0xffffffff | main faults.cpp:96
+22 It trapped: memory access out of bounds, reading 1 byte at 0xffffffff | main faults.cpp:97
+23 It trapped: memory access out of bounds, writing 8 bytes at 0xfffffff8 | main faults.cpp:98
+24 no fault
+25 It called a pure virtual function | call faults.cpp:42
+26 It overflowed its stack | leaf faults.cpp:51
+27 It trapped: memory access out of bounds, writing 1 byte at 0xffffffff | main faults.cpp:102
+== faults-O2
+0 It trapped: memory access out of bounds, reading 4 bytes at 0xfffffffc | main faults.cpp:75
+1 It trapped: memory access out of bounds, writing 4 bytes at 0xfffffffc | main faults.cpp:76
+2 It trapped: call through a pointer of the wrong type, to seven() | main faults.cpp:77
+3 It trapped: call through a null function pointer | main faults.cpp:78
+4 It trapped: call through an invalid function pointer, 0x1388 | main faults.cpp:79
+5 no fault
+6 It trapped: integer overflow | main faults.cpp:81
+7 It trapped: conversion of 1e30 to an integer that can't hold it | main faults.cpp:82
+8 It trapped: conversion of NaN to an integer | main faults.cpp:83
+9 It overflowed its stack | recurse faults.cpp:19
+10 It ran out of stack for its calls, 16384 deep | small faults.cpp:25
+11 It failed an assertion: n == 1 | main faults.cpp:86
+12 It called abort | main faults.cpp:87
+13 It trapped: unreachable (merged) | _start 0x320
+14 It trapped: memory access out of bounds, reading 4 bytes at 0x4000fffc | main faults.cpp:89
+15 It trapped: memory access out of bounds, filling 1048576 bytes at 0x640000 | main faults.cpp:90
+16 It trapped: memory access out of bounds, copying 40 bytes from 0xffffff9c to 0x10000 | main faults.cpp:91
+17 It trapped: unreachable (merged) | _start 0x320
+18 It called std::terminate | main faults.cpp:93
+19 It called a pure virtual function | call faults.cpp:32
+20 It trapped: unreachable (merged) | _start 0x320
+21 It trapped: memory access out of bounds, reading 2 bytes at 0xffffffff | main faults.cpp:96
+22 It trapped: memory access out of bounds, reading 1 byte at 0xffffffff | main faults.cpp:97
+23 It trapped: memory access out of bounds, writing 8 bytes at 0xfffffff8 | main faults.cpp:98
+24 no fault
+25 It called a pure virtual function | call faults.cpp:42
+26 It overflowed its stack | leaf faults.cpp:54
+27 It trapped: memory access out of bounds, writing 1 byte at 0xffffffff | main faults.cpp:102
+== checks-O0
+0 It trapped: signed integer addition overflow in '2147483647 + n' (Undefined Behavior Sanitizer) | run checks.cpp:22
+1 It trapped: signed integer subtraction overflow in '-2147483647 - 1 - n' (Undefined Behavior Sanitizer) | run checks.cpp:23
+2 It trapped: signed integer multiplication overflow in '2147483647 * (n + 1)' (Undefined Behavior Sanitizer) | run checks.cpp:24
+3 It trapped: Integer divide or remainder overflowed (Undefined Behavior Sanitizer) | run checks.cpp:25
+4 It trapped: Shift exponent is too large for the type (Undefined Behavior Sanitizer) | run checks.cpp:26
+5 It trapped: Array index out of bounds (Undefined Behavior Sanitizer) | run checks.cpp:27
+6 It trapped: Alignment, null, or object-size error (Undefined Behavior Sanitizer) | run checks.cpp:28
+7 It trapped: Loaded an invalid or uninitialized value for the type (Undefined Behavior Sanitizer) | run checks.cpp:29
+8 no fault
+9 It trapped: Floating-point to integer conversion overflowed (Undefined Behavior Sanitizer) | run checks.cpp:31
+10 It trapped: Alignment, null, or object-size error (Undefined Behavior Sanitizer) | run checks.cpp:32
+11 It trapped: Integer divide or remainder overflowed (Undefined Behavior Sanitizer) | run checks.cpp:33
+12 It trapped: Integer negation overflowed (Undefined Behavior Sanitizer) | run checks.cpp:34
+13 no fault
+14 It trapped: Variable length array bound evaluates to non-positive value (Undefined Behavior Sanitizer) | run checks.cpp:36
+15 It trapped: Pointer arithmetic overflowed bounds (Undefined Behavior Sanitizer) | run checks.cpp:37
+16 It trapped: Execution reached the end of a value-returning function without returning a value (Undefined Behavior Sanitizer) | noreturn checks.cpp:15
+17 It trapped: _builtin_unreachable(), execution reached an unreachable program point (Undefined Behavior Sanitizer) | run checks.cpp:39
+== checks-O2
+0 It trapped: signed integer addition overflow in '2147483647 + n' (Undefined Behavior Sanitizer) | run checks.cpp:22
+1 It trapped: signed integer subtraction overflow in '-2147483647 - 1 - n' (Undefined Behavior Sanitizer) | run checks.cpp:23
+2 It trapped: signed integer multiplication overflow in '2147483647 * (n + 1)' (Undefined Behavior Sanitizer) | run checks.cpp:24
+3 It trapped: Integer divide or remainder overflowed (Undefined Behavior Sanitizer) | run checks.cpp:25
+4 It trapped: Shift exponent is too large for the type (Undefined Behavior Sanitizer) | run checks.cpp:26
+5 It trapped: Array index out of bounds (Undefined Behavior Sanitizer) | run checks.cpp:27
+6 It trapped: Alignment, null, or object-size error (Undefined Behavior Sanitizer) | run checks.cpp:28
+7 It trapped: Loaded an invalid or uninitialized value for the type (Undefined Behavior Sanitizer) | run checks.cpp:29
+8 no fault
+9 It trapped: Floating-point to integer conversion overflowed (Undefined Behavior Sanitizer) | run checks.cpp:31
+10 It trapped: Alignment, null, or object-size error (Undefined Behavior Sanitizer) | run checks.cpp:32
+11 It trapped: Integer divide or remainder overflowed (Undefined Behavior Sanitizer) | run checks.cpp:33
+12 It trapped: Integer negation overflowed (Undefined Behavior Sanitizer) | run checks.cpp:34
+13 no fault
+14 It trapped: Variable length array bound evaluates to non-positive value (Undefined Behavior Sanitizer) | run checks.cpp:36
+15 It trapped: Pointer arithmetic overflowed bounds (Undefined Behavior Sanitizer) | run checks.cpp:37
+16 It trapped: Execution reached the end of a value-returning function without returning a value (Undefined Behavior Sanitizer) | noreturn checks.cpp:15
+17 It trapped: _builtin_unreachable(), execution reached an unreachable program point (Undefined Behavior Sanitizer) | run checks.cpp:39
+== deep64
+0 It overflowed its stack | recurse deep64.c:3

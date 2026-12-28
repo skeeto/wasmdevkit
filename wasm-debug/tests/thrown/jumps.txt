@@ -1,0 +1,27 @@
+== 
+longjmp 5 | deep jumps.c:13 | main jumps.c:92, setjmp
+longjmp 7 | two jumps.c:28 | two jumps.c:22, setjmp
+longjmp 7 | two jumps.c:28 | two jumps.c:25, setjmp
+longjmp 1 | deep jumps.c:13 | main jumps.c:99, setjmp
+longjmp 1 | retry jumps.c:47 | retry jumps.c:45, setjmp
+longjmp 2 | retry jumps.c:47 | retry jumps.c:45, setjmp
+longjmp 3 | retry jumps.c:47 | retry jumps.c:45, setjmp
+longjmp 1 | fail jumps.c:54 | looped jumps.c:61, setjmp
+longjmp 2 | fail jumps.c:54 | looped jumps.c:61, setjmp
+longjmp 1 | fail jumps.c:54 | several jumps.c:74, setjmp
+longjmp 1 | fail jumps.c:54 | several jumps.c:78, setjmp
+longjmp 1 | fail jumps.c:54 | several jumps.c:82, setjmp
+== 1
+longjmp 5 | deep jumps.c:13 | main jumps.c:92, setjmp
+longjmp 7 | two jumps.c:28 | two jumps.c:22, setjmp
+longjmp 7 | two jumps.c:28 | two jumps.c:25, setjmp
+longjmp 1 | deep jumps.c:13 | main jumps.c:99, setjmp
+longjmp 1 | retry jumps.c:47 | retry jumps.c:45, setjmp
+longjmp 2 | retry jumps.c:47 | retry jumps.c:45, setjmp
+longjmp 3 | retry jumps.c:47 | retry jumps.c:45, setjmp
+longjmp 1 | fail jumps.c:54 | looped jumps.c:61, setjmp
+longjmp 2 | fail jumps.c:54 | looped jumps.c:61, setjmp
+longjmp 1 | fail jumps.c:54 | several jumps.c:74, setjmp
+longjmp 1 | fail jumps.c:54 | several jumps.c:78, setjmp
+longjmp 1 | fail jumps.c:54 | several jumps.c:82, setjmp
+longjmp 9 | main jumps.c:108 | nothing

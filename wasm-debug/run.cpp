@@ -12,15 +12,40 @@
 // lasts until the window's thread looks, so that should be as it's told
 // (onchange), and not only once a frame.
 //
+// What the guest throws the user is to see as it runs. So that is in a list
+// of its own, under the guest's lock, and not only in the Dbg.
+//
 // This is free and unencumbered software released into the public domain.
 
-enum : iz { RUN_POINTS = 4096 };    // breakpoints
+enum : iz {
+    RUN_POINTS = 4096,              // breakpoints
+    RUN_THROWN = 512,               // different things thrown that are kept
+};
+
+struct RunThrown {
+    Thrown what;
+    u64    key;                     // the same for all that would show the same
+    i64    count;                   // how often it was
+    i64    first;                   // which of all that were thrown it was first,
+    i64    n;                       //   from 1, and which it was last
+};
+
+struct RunList {                    // under the guest's lock
+    i64       n;                    // thrown so far in this run
+    iz        len;
+    RunThrown all[RUN_THROWN];      // in no order: a new one takes the place
+                                    //   of that last thrown the longest ago,
+    i64       lost;                 // as so many have
+    b32       told;                 // the window's thread was, and has yet to look
+};
 
 struct Run {
     Guest   *guest;
     Dbg     *dbg;
     Region  *work;                  // the window's thread's scratch
-    Region  *info[4];               // the module's, for dbg
+    Region  *info[7];               // the module's, for dbg
+    RunList *thrown;
+    i32      throws;                // atomic: THROWS_*, from the next one on
     b32      pausing;               // the user wants it to stop
     b32      edited;                // these are yet to be dbg's points:
     iz       npoints;
@@ -43,9 +68,61 @@ static void runcalling(void *ctx, swashm_Instance *inst)
     dbgcalling(((Run *)ctx)->dbg, inst);
 }
 
+static u64 runkey(Thrown *t)
+{
+    i64 is[] = {t->kind, t->will, t->again, t->from.at, t->from.line, t->to.at, t->to.line};
+    u64 r    = hash({(u8 *)is, sizeof(is)});
+    r = r*31 ^ hash(brieftext(&t->type));
+    r = r*31 ^ hash(brieftext(&t->what));
+    return r*31 ^ hash(brieftext(&t->taken));
+}
+
+// Add what was thrown to the list. The window's thread is to be told, unless
+// it was since it looked last, or will be of the stop.
+static void runthrew(Run *r, b32 stops)
+{
+    Thrown  *t   = &r->dbg->thrown;
+    u64      key = runkey(t);
+    RunList *l   = r->thrown;
+    guestlock(r->guest);
+    iz at = 0;
+    for (; at<l->len && l->all[at].key!=key; at++) {}
+    if (at == RUN_THROWN) {
+        at = 0;
+        for (iz i = 1; i < l->len; i++) {
+            at = l->all[i].n<l->all[at].n ? i : at;
+        }
+        l->all[at].key = 0;
+        l->lost++;
+    }
+    RunThrown *e = &l->all[at];
+    b32 again = at<l->len && e->key==key;
+    e->n     = ++l->n;
+    e->first = again ? e->first : e->n;
+    e->count = again ? e->count+1 : 1;
+    e->key   = key;
+    e->what  = *t;
+    l->len  += at == l->len;
+    b32 tell = !l->told && !stops;
+    l->told |= tell;
+    guestunlock(r->guest);
+    if (tell) {
+        r->onchange(r->ctx);
+    }
+}
+
 static int runevent(void *ctx, swashm_DebugEvent *e, int pause)
 {
-    return dbgevent(((Run *)ctx)->dbg, e, pause);
+    Run *r = (Run *)ctx;
+    i64  n = r->dbg->nthrown;
+    if (e->event == SWASHM_EV_THROW) {
+        r->dbg->throws = __atomic_load_n(&r->throws, __ATOMIC_RELAXED);
+    }
+    i32 kind = dbgevent(r->dbg, e, pause);
+    if (r->dbg->nthrown != n) {
+        runthrew(r, kind);
+    }
+    return kind;
 }
 
 static void runhost(void *ctx, int why)
@@ -153,6 +230,68 @@ static GuestStatus runlook(Run *r)
     }
 }
 
+static void runthrows(Run *r, i32 how)  // which throws are to stop it (THROWS_*)
+{
+    __atomic_store_n(&r->throws, how, __ATOMIC_RELAXED);
+}
+
+// The window's copy of what was thrown.
+struct RunSeen {
+    i64        run;                 // in which of all runs, of any module
+    i64        n;
+    i64        lost;
+    iz         len;
+    RunThrown *sorted[RUN_THROWN];  // as they came first, so that none moves
+    RunThrown *last;                // the one thrown last, or null
+    RunThrown  all[RUN_THROWN];
+};
+
+static b32 runlessthrown(RunThrown **a, RunThrown **b)
+{
+    return (*a)->first < (*b)->first;
+}
+
+// Both of these, as another run is about to begin, or another module's first.
+static void runclear(Run *r, RunSeen *seen)
+{
+    RunList *l = r->thrown;
+    guestlock(r->guest);
+    l->n    = 0;
+    l->len  = 0;
+    l->lost = 0;
+    l->told = 0;
+    guestunlock(r->guest);
+    seen->run++;
+    seen->n    = 0;
+    seen->len  = 0;
+    seen->lost = 0;
+    seen->last = 0;
+}
+
+static b32 runthrown(Run *r, RunSeen *seen, Arena scratch)  // whether there is anything new
+{
+    RunList *l = r->thrown;
+    guestlock(r->guest);
+    b32 is = l->n != seen->n;
+    seen->last = is ? 0 : seen->last;
+    for (iz i = 0; i<l->len && is; i++) {
+        if (l->all[i].n > seen->n) {
+            seen->all[i] = l->all[i];
+        }
+        seen->sorted[i] = &seen->all[i];
+        seen->last      = seen->all[i].n==l->n ? &seen->all[i] : seen->last;
+    }
+    seen->n    = l->n;
+    seen->lost = l->lost;
+    seen->len  = l->len;
+    l->told    = 0;
+    guestunlock(r->guest);
+    if (is) {
+        sort(seen->sorted, seen->len, runlessthrown, scratch);
+    }
+    return is;
+}
+
 static b32 runcall(Run *r, iz exp, swashm_Val *args, i32 nargs)  // an export (guestcall)
 {
     i32 state = gueststatus(r->guest).state;
@@ -177,10 +316,31 @@ static b32 runkill(Run *r, i32 ms)
     return 1;
 }
 
-// Free the guest, or leave it to its thread, which knows the Dbg no more.
-static void runclose(Run *r, i32 ms = 1000)
+// Join them: all that the guest needs to run, with nothing known yet of its
+// source.
+static void runjoin(Run *r, Guest *g, Dbg *d)
 {
-    guestclose(r->guest, ms);
+    swashm_Module *m = guestmodule(g);
+    r->guest   = g;
+    r->dbg     = d;
+    r->work    = os_reserve((iz)1<<30);
+    r->info[0] = os_reserve((iz)1<<30);
+    r->info[1] = os_reserve((iz)1<<30);
+    r->info[2] = os_reserve((iz)1<<30);
+    Arena a = newarena(r->info[0]);
+    r->thrown      = alloc<RunList>(&a);
+    d->module      = m;
+    d->wasm        = dbgbytes(m);
+    d->code        = linewalk(d->wasm);
+    d->frames.data = alloc<swashm_DebugFrame>(&a, DBG_FRAMES);
+    d->frames.cap  = DBG_FRAMES;
+    d->work        = r->info[1];
+    d->exn         = exncode(newarena(r->info[2]), m);
+    d->sp          = globalnamed(m, "__stack_pointer");
+}
+
+static void runfree(Run *r)         // what it has, but for the guest
+{
     for (iz i = 0; i < countof(r->info); i++) {
         if (r->info[i]) {
             os_release(r->info[i]);
@@ -192,22 +352,22 @@ static void runclose(Run *r, i32 ms = 1000)
     r->guest = 0;
 }
 
-// Read the module's lines, functions, variables and places, for the guest
-// that runs it. Any thread may do it before that. Why there are none, or
-// null: without, steps are by instruction.
+// Free the guest, or leave it to its thread, which knows the Dbg no more.
+static void runclose(Run *r, i32 ms = 1000)
+{
+    guestclose(r->guest, ms);
+    runfree(r);
+}
+
+// Join them, and read the module's lines, functions, variables and places,
+// for the guest that runs it. Any thread may do it before that. Why there
+// are none, or null: without, steps are by instruction.
 static Str runload(Run *r, Guest *g, Dbg *d)
 {
-    swashm_Module *m = guestmodule(g);
-    r->guest   = g;
-    r->dbg     = d;
-    r->work    = os_reserve((iz)1<<30);
-    r->info[0] = os_reserve((iz)1<<30);
-    Arena a = newarena(r->info[0]);
-    d->module      = m;
-    d->wasm        = dbgbytes(m);
-    d->code        = linewalk(d->wasm);
-    d->frames.data = alloc<swashm_DebugFrame>(&a, DBG_FRAMES);
-    d->frames.cap  = DBG_FRAMES;
+    runjoin(r, g, d);
+    swashm_Module *m = d->module;
+    r->info[3] = os_reserve((iz)1<<30);
+    Arena a = newarena(r->info[3]);
 
     LineInput in = {};
     in.code    = d->code.off;
@@ -220,24 +380,24 @@ static Str runload(Run *r, Guest *g, Dbg *d)
 
     LineSize ls = linesize(in.line.len, in.map.len);
     Region  *lw = os_reserve(ls.scratch);
-    r->info[1] = os_reserve(ls.perm);
-    Arena    lp = newarena(r->info[1]);
+    r->info[4] = os_reserve(ls.perm);
+    Arena    lp = newarena(r->info[4]);
     d->src = lineinfo(&lp, newarena(lw), &in);
     d->src.funcs = in.funcs;        // though it has no lines
     os_release(lw);
 
     DwSize  ds = dwsize(&in);
     Region *dw = os_reserve(ds.scratch);
-    r->info[2] = os_reserve(ds.perm);
-    Arena   dp = newarena(r->info[2]);
+    r->info[5] = os_reserve(ds.perm);
+    Arena   dp = newarena(r->info[5]);
     d->vars = dwindex(&dp, newarena(dw), &in, &d->src);
     os_release(dw);
 
     iz      most = dbgmost(&d->src, &d->vars, d->wasm);
     DbgSize ps   = dbgsize(most, &d->src, &d->vars);
     Region *pw   = os_reserve(ps.scratch);
-    r->info[3] = os_reserve(ps.perm);
-    Arena   pp   = newarena(r->info[3]);
+    r->info[6] = os_reserve(ps.perm);
+    Arena   pp   = newarena(r->info[6]);
     d->places = dbgplaces(&pp, newarena(pw), &d->src, &d->vars, m, most);
     d->scopes = dbgscopes(&pp, newarena(pw), &d->src, &d->vars, d->places);
     os_release(pw);

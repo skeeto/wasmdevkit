@@ -1,0 +1,19 @@
+== 
+longjmp 10 | jump jumpers.cpp:14 | main jumpers.cpp:75, setjmp
+longjmp 20 | jump jumpers.cpp:14 | main jumpers.cpp:76, setjmp
+longjmp 30 | jump jumpers.cpp:14 | main jumpers.cpp:77, setjmp
+int 1 | mixed jumpers.cpp:59 | mixed jumpers.cpp:62, catch (int)
+longjmp 1 | mixed jumpers.cpp:64 | mixed jumpers.cpp:52, setjmp
+longjmp 2 | mixed jumpers.cpp:60 | mixed jumpers.cpp:52, setjmp
+std::runtime_error "mixed" | mixed jumpers.cpp:61 | mixed jumpers.cpp:65, catch (std::exception)
+longjmp 3 | jump jumpers.cpp:14 | mixed jumpers.cpp:52, setjmp
+== 1
+longjmp 10 | jump jumpers.cpp:14 | main jumpers.cpp:75, setjmp
+longjmp 20 | jump jumpers.cpp:14 | main jumpers.cpp:76, setjmp
+longjmp 30 | jump jumpers.cpp:14 | main jumpers.cpp:77, setjmp
+int 1 | mixed jumpers.cpp:59 | mixed jumpers.cpp:62, catch (int)
+longjmp 1 | mixed jumpers.cpp:64 | mixed jumpers.cpp:52, setjmp
+longjmp 2 | mixed jumpers.cpp:60 | mixed jumpers.cpp:52, setjmp
+std::runtime_error "mixed" | mixed jumpers.cpp:61 | mixed jumpers.cpp:65, catch (std::exception)
+longjmp 3 | jump jumpers.cpp:14 | mixed jumpers.cpp:52, setjmp
+longjmp 40 | jump jumpers.cpp:14 | quiet std::terminate, from jumpers.cpp:45

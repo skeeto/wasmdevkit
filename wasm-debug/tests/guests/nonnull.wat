@@ -1,0 +1,25 @@
+;; An exception's reference that is asked whether it's null, on its way
+(module
+  (memory (export "memory") 1)
+  (tag $error (param i32))
+  (func $open (param $n i32) (throw $error (local.get $n)))
+  (func $nonnull (param $n i32)
+    (block $h (result exnref)
+      (try_table (catch_all_ref $h) (call $open (local.get $n)))
+      (return))
+    (block $l (param exnref) (result (ref exn))
+      (br_on_non_null $l)
+      (unreachable))
+    (throw_ref))
+  (func $null (param $n i32)
+    (block $h (result exnref)
+      (try_table (catch_all_ref $h) (call $open (local.get $n)))
+      (return))
+    (block $l (param exnref)
+      (br_on_null $l)
+      (throw_ref)))
+  (func (export "_start")
+    (block $h
+      (try_table (catch_all $h) (call $nonnull (i32.const 7))))
+    (block $h
+      (try_table (catch_all $h) (call $null (i32.const 8))))))

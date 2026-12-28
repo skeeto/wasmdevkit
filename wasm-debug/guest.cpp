@@ -211,6 +211,11 @@ int         guestwrite(Guest *, swashm_Str, int eof);
 
 GuestStatus gueststatus(Guest *);
 
+// Have what the debugger's functions and the owner share beside ctx, as the
+// guest runs, for a moment: neither calls anything here meanwhile.
+void guestlock(Guest *);
+void guestunlock(Guest *);
+
 // Free it, after guestkill. One that this can't kill in time is its own
 // thread's to free, whenever its system call returns.
 void guestclose(Guest *, int ms = 1000);
@@ -1666,6 +1671,16 @@ int guestkill(Guest *g, int ms)
     }
     dropinstance(g);
     return 1;
+}
+
+void guestlock(Guest *g)
+{
+    glock(g);
+}
+
+void guestunlock(Guest *g)
+{
+    gunlock(g);
 }
 
 void guestclose(Guest *g, int ms)

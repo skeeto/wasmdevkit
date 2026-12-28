@@ -317,7 +317,8 @@ RUN sh $PREFIX/src/cfg/generate.sh . $(clang -dumpversion | cut -d. -f1) \
  && printf '#!/bin/sh\nexec wasm32-wasip1-clang "$@"\n' >wasm-cc \
  && printf '#!/bin/sh\nexec wasm32-wasip1-clang++ "$@"\n' >wasm-c++ \
  && chmod +x wasm-cc wasm-c++ \
- && ln -s wasm-binaryen wasm-opt
+ && ln -s wasm-binaryen wasm-opt \
+ && ln -s wasm-binaryen wasm-as
 COPY share/cmake/ /native/share/cmake/
 COPY tests/ /tests/
 RUN --network=none sh /tests/run.sh

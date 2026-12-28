@@ -312,8 +312,8 @@ static Str saystop(Session *s, Arena *a)  // why it's paused
 {
     switch (s->stop.halt) {
     case HALT_BREAK: return s->stop.once ? Str("Paused") : Str("Paused at a breakpoint");
-    case HALT_THROW: return "Paused at a throw";
-    case HALT_TRAP:  return concat(a, "It ", s->stop.fault);
+    case HALT_THROW:
+    case HALT_TRAP:  return concat(a, "It ", s->stop.did);
     case HALT_PAUSE: return sessionguest(s).why==STOP_WAIT
                           ? Str("Paused while waiting in a system call") : Str("Paused");
     case HALT_IMPORT: {

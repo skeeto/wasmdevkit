@@ -207,6 +207,7 @@ testprogram(guest_test tests/guest_test.cpp)
 testprogram(joint_test tests/joint_test.cpp)
 testprogram(session_test tests/session_test.cpp)
 testprogram(values_test tests/values_test.cpp)
+testprogram(thrown_test tests/thrown_test.cpp)
 testprogram(fuzz_test main_fuzz.cpp)
 file(GLOB found CONFIGURE_DEPENDS "${TESTS}/fuzz/*")  # what fuzzers have
 if(WIN32)
@@ -220,7 +221,7 @@ find_program(KIT_wasm_cc wasm-cc)
 get_filename_component(kit "${KIT_wasm_cc}" DIRECTORY)
 set(missing)
 foreach(tool wasm-cc wasm-c++ wasm32-cc wasm32-c++ wasm64-cc wasm64-c++
-             wat2wasm)
+             wat2wasm wasm-as wasm-opt)
   string(MAKE_C_IDENTIFIER "KIT_${tool}" var)
   find_program(${var} ${tool} PATHS "${kit}" NO_DEFAULT_PATH)
   if(NOT ${var})
@@ -235,7 +236,7 @@ if(missing)
 else()
   set(guests)
   set(headers "${TESTS}/guests/checked.h" "${TESTS}/guests/exprs.h"
-              "${TESTS}/guests/other.c"
+              "${TESTS}/guests/other.c" "${TESTS}/guests/kind.cpp"
               "${TESTS}/guests/unit.c"
               "${TESTS}/guests/two.h" "${TESTS}/guests/more/two.h"
               "${TESTS}/guests/include/c++/shelf.h")
@@ -301,6 +302,54 @@ else()
       guest(${name}-${level} ${name}.cpp wasm-c++ -g -${level})
     endforeach()
   endforeach()
+  guest(tags     tags.wat    wat2wasm --debug-names)
+  guest(spins    spins.wat   wat2wasm --debug-names)
+  guest(nonnull  nonnull.wat wasm-as  -g -all --disable-custom-descriptors
+        --disable-compact-imports)
+  guest(pads     pads.wat    wat2wasm --debug-names)
+  guest(nameless pads.wat    wat2wasm)
+  guest(type64   type64.wat  wat2wasm --debug-names)
+  guest(badseg   badseg.wat  wat2wasm)
+  guest(ownbase  ownbase.cpp wasm-c++ -g -O0)
+  guest(plain    throws.cpp  wasm-c++ -O0)
+  guest(onetry   onetry.cpp  wasm-c++ -O2)  # which has wasm-opt go over it
+  guest(onelto   onetry.cpp  wasm-c++ -O2 -flto)
+  guest(deep64   deep64.c    wasm64-cc -g -O0)
+  guest(eh64     eh64.cpp    wasm64-c++ -g -O0 -std=c++20 -fexceptions -fwasm-exceptions
+        -frtti -mllvm -wasm-enable-eh -mllvm -wasm-use-legacy-eh=false)
+  guest(ways     ways.cpp    wasm-c++ -g -O0)
+  guest(nodebug  nodebug.cpp wasm-c++ -c -O0)
+  guest(foreign  foreign.cpp wasm-c++ -g -O0 "${GUESTS}/nodebug.wasm")
+  add_custom_command(OUTPUT "${GUESTS}/foreign.wasm" APPEND
+    DEPENDS "${GUESTS}/nodebug.wasm")
+  foreach(level O0 O2 Os)
+    guest(whats-${level} whats.cpp wasm-c++ -g -${level} -std=c++20)
+  endforeach()
+  foreach(level O0 O1 O2 O3 Og Os Oz lto)
+    set(flags -g -${level})
+    if(level STREQUAL lto)
+      set(flags -g -O2 -flto)
+    endif()
+    guest(catches-${level} catches.cpp wasm-c++ ${flags})
+    if(level MATCHES "O0|O2|Os|lto")
+      guest(resumes-${level} resumes.cpp wasm-c++ ${flags} -std=c++20)
+      guest(jumps-${level}   jumps.c     wasm-cc  ${flags})
+      guest(jumpers-${level} jumpers.cpp wasm-c++ ${flags})
+      guest(kinds-${level}   kinds.cpp   wasm-c++ ${flags} "${TESTS}/guests/kind.cpp")
+    endif()
+  endforeach()
+  # The pads made anew, with the C++ runtime's functions inline in them
+  add_custom_command(OUTPUT "${GUESTS}/inlined.wasm"
+    COMMAND "${KIT_wasm_opt}" --strip-dwarf -g -O2 --always-inline-max-function-size=100
+            "${GUESTS}/catches-O2.wasm" -o "${GUESTS}/inlined.wasm"
+    DEPENDS "${GUESTS}/catches-O2.wasm" VERBATIM)
+  list(APPEND guests "${GUESTS}/inlined.wasm")
+  foreach(level O0 O2)
+    guest(faults-${level} faults.cpp wasm-c++ -g -${level} -Wno-everything
+          -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST)
+    guest(checks-${level} checks.cpp wasm-c++ -g -${level} -Wno-everything
+          -fsanitize=undefined -fsanitize-trap -fno-sanitize-merge)
+  endforeach()
   guest(holds   holds.cpp   wasm-c++ -g -O0 -std=c++26 -w -mexec-model=reactor)
   foreach(level O0 Og O2)
     guest(types-${level} types.cpp wasm-c++ -g -${level} -std=c++26)
@@ -349,6 +398,8 @@ else()
   set_tests_properties(session PROPERTIES FIXTURES_REQUIRED "guests;scratch")
   guesttest(values        values_test "${GUESTS}")
   guesttest(damage        values_test "${GUESTS}" damage 40 1)
+  guesttest(thrown        thrown_test "${GUESTS}")
+  guesttest(thrown-damage thrown_test "${GUESTS}" damage 40 1)
   set(small ${guests})
   list(FILTER small EXCLUDE REGEX "/(types-|holds)")  # which need more than ROOM_SIZE
   guesttest(fuzz          fuzz_test ${found} ${small})
