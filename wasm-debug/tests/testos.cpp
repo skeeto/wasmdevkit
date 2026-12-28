@@ -62,6 +62,9 @@ static Region *os_reserve(iz cap)
 
 static void os_release(Region *r)
 {
+    #if PROSPERO_ARENACHECK
+    arenaforget(r, r->base+r->cap);
+    #endif
     VirtualFree(r, 0, MEM_RELEASE_);
 }
 
@@ -81,6 +84,9 @@ static void os_decommit(Region *r, iz keep)
     byte *lo = (byte *)((uz)(r->base + keep + 4095) & -(uz)4096);
     byte *hi = r->base + r->committed;
     if (lo < hi) {
+        #if PROSPERO_ARENACHECK
+        arenaforget(lo, hi);
+        #endif
         VirtualFree(lo, (uz)(hi - lo), MEM_DECOMMIT_);
     }
     regioncommitted(r, keep);
@@ -109,6 +115,9 @@ static Region *os_reserve(iz cap)
 
 static void os_release(Region *r)
 {
+    #if PROSPERO_ARENACHECK
+    arenaforget(r, r->base+r->cap);
+    #endif
     munmap(r, (uz)r->cap+4096);
 }
 
@@ -129,9 +138,19 @@ static void os_decommit(Region *r, iz keep)
     byte *lo = (byte *)((uz)(r->base + keep + 4095) & -(uz)4096);
     byte *hi = r->base + r->committed;
     if (lo < hi) {
+        #if PROSPERO_ARENACHECK
+        arenaforget(lo, hi);
+        #endif
         madvise(lo, (uz)(hi - lo), MADV_DONTNEED);
     }
     regioncommitted(r, keep);
+}
+#endif
+
+#if PROSPERO_ARENACHECK
+static void os_arenafault(Str s)
+{
+    fwrite(s.data, 1, (uz)s.len, stderr);
 }
 #endif
 

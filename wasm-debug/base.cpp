@@ -114,6 +114,7 @@ struct Arena {
     mutable u32  aid    = 0;
     u32          parent = 0;
     b32          root   = 0;  // a root (arenaroot), not copied with it
+    b32          text   = 0;  // a Buf in it is growing, likewise
     u32          lender = 0;
     byte        *lentlo = {};
     byte        *lenthi = {};
@@ -685,6 +686,9 @@ static void reserve(Buf *b, iz need)
     }
     Arena *a = b->a;
     iz extend = b->cap > need ? b->cap : need;
+#if PROSPERO_ARENACHECK
+    a->text = 1;
+#endif
     if ((byte *)(b->data+b->cap) == a->beg) {
         allocbytes(a, extend);
     } else {
@@ -693,6 +697,9 @@ static void reserve(Buf *b, iz need)
         b->data = data;
     }
     b->cap += extend;
+#if PROSPERO_ARENACHECK
+    a->text = 0;
+#endif
 }
 
 static void print(Buf *b, Str s)

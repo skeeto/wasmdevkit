@@ -17,6 +17,7 @@
 #include "tests/debug_test.cpp"
 #include "tests/dwarfvars_test.cpp"
 #include "tests/steps_test.cpp"
+#include "tests/arenacheck_test.cpp"
 
 static void test_debug(Test *t)
 {
@@ -61,10 +62,11 @@ int main(int argc, char **argv)
 {
     char const *only = argc>1 ? argv[1] : 0;
     static struct { char const *name; void (*test)(Test *); } all[] = {
-        {"lineinfo",  test_lineinfo},
-        {"debug",     test_debug},
-        {"dwarfvars", test_dwarfvars},
-        {"steps",     test_steps},
+        {"arenacheck", test_arenacheck},
+        {"lineinfo",   test_lineinfo},
+        {"debug",      test_debug},
+        {"dwarfvars",  test_dwarfvars},
+        {"steps",      test_steps},
     };
     Test t = {};
     t.perm = newarena(os_reserve((iz)1<<30));

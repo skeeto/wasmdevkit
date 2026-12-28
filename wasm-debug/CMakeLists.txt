@@ -114,6 +114,9 @@ endif()
 target_link_options(coreflags INTERFACE
   "$<$<CONFIG:Debug>:-fsanitize=undefined;-fsanitize-trap>")
 target_link_libraries(coreflags INTERFACE swashm::swashm)
+# Debug builds, and tests always, check arenas for aliasing (arenacheck.cpp)
+target_compile_definitions(coreflags INTERFACE
+  "$<$<CONFIG:Debug>:PROSPERO_ARENACHECK=1>")
 
 # guest.cpp has Swashm's WASI host, whose flags are Swashm's own for it
 # (wasi/CMakeLists.txt).
@@ -189,7 +192,7 @@ guestobject(guesttest GUESTTEST)
 function(testprogram name source)
   add_executable(${name} ${source} $<TARGET_OBJECTS:guesttest>)
   target_link_libraries(${name} PRIVATE coreflags)
-  target_compile_definitions(${name} PRIVATE GUESTTEST
+  target_compile_definitions(${name} PRIVATE GUESTTEST PROSPERO_ARENACHECK=1
     TESTS="${TESTS}" GUESTS="${GUESTS}")
   if(WIN32)
     target_link_options(${name} PRIVATE -static)

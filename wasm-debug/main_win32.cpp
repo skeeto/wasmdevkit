@@ -200,6 +200,9 @@ static Region *os_reserve(iz cap)
 
 static void os_release(Region *r)
 {
+    #if PROSPERO_ARENACHECK
+    arenaforget(r, r->base+r->cap);
+    #endif
     VirtualFree((byte *)r, 0, MEM_RELEASE);
 }
 
@@ -221,6 +224,9 @@ static void os_decommit(Region *r, iz keep)
     byte *hi = r->base + r->committed;
     lo += -(uz)lo & 4095;
     if (lo < hi) {
+        #if PROSPERO_ARENACHECK
+        arenaforget(lo, hi);
+        #endif
         VirtualFree(lo, hi-lo, MEM_DECOMMIT);
         regioncommitted(r, lo - r->base);
     }
@@ -311,6 +317,13 @@ static b32 writehandle(uz h, Str s)
     }
     return ok;
 }
+
+#if PROSPERO_ARENACHECK
+static void os_arenafault(Str s)
+{
+    writehandle(GetStdHandle(STD_ERROR_HANDLE), s);
+}
+#endif
 
 static b32 os_writefile(Os *os, Arena a, Str path, Str data)
 {
@@ -462,7 +475,7 @@ extern "C" void wasmdebugassert(char const *expr, char const *file, int line)
     asserts++;
     #endif
     static u8 mem[1<<12];
-    Arena a = {(byte *)mem, (byte *)mem + sizeof(mem), 0};
+    Arena a = {(byte *)mem, (byte *)mem + sizeof(mem)};
     Buf   b(&a, 1<<10);
     print(&b, "imgui: ");
     print(&b, utf8head(strof(file), 300));
