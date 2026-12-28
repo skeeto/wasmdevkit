@@ -1,0 +1,36 @@
+# The watches, whose pane is behind another as the program goes on
+# command: app-O0.wasm
+wait ready
+click 157 584
+click 80 632
+type argc
+key Enter
+type s + 1
+key Enter
+type list.size()
+key Enter
+expect watches argc=|s + 1=|list.size()=
+click 33 584
+key F10
+wait paused
+key F10
+wait paused
+key F10
+wait paused
+key F5
+wait ready
+click 157 584
+frames 2
+expect watches argc=|s + 1=|list.size()=
+# With what they had where it stopped before
+key Ctrl+G
+type 78
+key Enter
+click 33 584
+key Ctrl+F10
+wait paused
+key F10
+wait paused
+click 157 584
+frames 2
+expect watches argc=1|s + 1=26|list.size()=3

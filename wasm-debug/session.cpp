@@ -101,17 +101,28 @@ struct Goal {                // a place to run to, or none
     u64   build;             //   in the module of this hash
 };
 
-struct Seen {                // a call's variables, as the user saw them last
-    u64       id;            // frameids'
+struct Watch {               // an expression that is to show at each stop
+    i32 id;                  // DwRow.entry, another once its text is
+    Str text;
+};
+
+enum : i32 { VARS_LOCALS, VARS_GLOBALS, VARS_WATCHES, VARS_COUNT };
+
+enum : u64 { SEEN_LAST };    // Seen.id of the watches at the last stop, in any call
+
+struct Seen {                // what the user saw last
+    i32       kind;          // VARS_*
+    u64       id;            // the call that it's of (frameids), or the unit, from 1
     Map<Str> *values;
 };
 
 struct VarRows {             // of the frame that is looked at
-    i64          stop;       // which stop, which frame, and with what
-    iz           frame;      //   open, for these to be made anew
-    i32          opened;
-    Slice<DwRow> rows;
-    b32         *changed;    // since the user saw them at another stop
+    i64           stop;      // which stop, which frame, and what was changed
+    iz            frame;     //   then, for these to be made anew
+    i64           edits;
+    Slice<DwRow>  rows;
+    b32          *changed;   // since the user saw them at another stop
+    Slice<DwOpen> open;
 };
 
 struct Retry {               // of a file that another program may have open
@@ -160,6 +171,9 @@ struct Session {
     i32            todo;
     b32            entry;    // TODO_START: to stop at the first line,
     Goal           goal;     //   or at a place
+    b32            asks;     // it waits for the user's choice of an export, if there
+    i64            asked;    //   is one to make, and counts that, for a view to tell
+    i64            callnone; // Session.loads, if they have none to call
     i32            tries;    // to end it
     i64            due;      // when to go on with that, or 0
     b32            more;     // there is more that it wrote, to be taken
@@ -174,9 +188,9 @@ struct Session {
     Stop           stop;
     Region        *stopmem;
     i64            shows;    // for a view to tell that it's to go there
-    VarRows        vars;
-    Slice<DwOpen>  open;
-    i32            opened;   // counts the changes of that
+    VarRows        vars[VARS_COUNT];
+    i64            edits;    // counts the changes of what shows how
+    b32            viewsdue; // the user's rules are to be looked at, at the next stop
     Region        *varmem[2];    // for all that, by turns
     Arena          vararena;
     i32            varturn;
@@ -184,10 +198,12 @@ struct Session {
     Slice<Seen>    seenwas;      // at stops before this one,
     Slice<Seen>    seen;         //   and at this
 
+    Slice<Watch>   watches;
+    b32            hex;      // whole numbers show in hexadecimal
     Slice<Break>   breaks;
     Slice<Answer>  answers;
     b32            unsent;   // the guest has yet to be told those
-    i32            breakids;
+    i32            breakids; // of all three
     Slice<Str>     recent;   // modules' paths, the last one first
 
     // Its input
@@ -230,8 +246,9 @@ static i32 sessionstate(Session *s)
 // Settings
 //
 // Each module has a file of its own, by its path: the command, the folder
-// that's run in, the breakpoints, and what its imports return. It's written
-// as any of those changes, so that whatever ends this program costs nothing.
+// that's run in, the breakpoints, the watches, and what its imports return.
+// It's written as any of those changes, so that whatever ends this program
+// costs nothing.
 
 static Str settingsfile(Session *s, Arena *a, Str module)
 {
@@ -331,6 +348,9 @@ static void sessionsave(Session *s)
         }
         print(&b, k->off ? Str("off=1\n") : Str{});
     }
+    for (iz i = 0; i < s->watches.len; i++) {
+        printpair(&b, "watch", s->watches[i].text);
+    }
     for (iz i = 0; i < s->answers.len; i++) {
         printpair(&b, "import",  s->answers[i].module);
         printpair(&b, "name",    s->answers[i].name);
@@ -348,6 +368,7 @@ struct Saved {
     Str           folder;
     Str           command;
     Slice<Break>  breaks;
+    Slice<Watch>  watches;
     Slice<Answer> answers;
     b32           unread;  // the file is there, but can't be read now
 };
@@ -397,6 +418,8 @@ static Saved sessionsaved(Session *s, Arena *a, Str module, u64 build)
             }
         } else if (p.key=="off" && k) {
             k->off = 1;
+        } else if (p.key=="watch" && v.len) {
+            r.watches = push(a, r.watches, Watch{0, clone(&s->perm, v)});
         } else if (p.key == "import") {
             r.answers = push(a, r.answers, Answer{0, clone(&s->perm, v), {}, {}});
         } else if (p.key=="name" && r.answers.len) {
@@ -907,12 +930,13 @@ static u64 *frameids(Session *s, Arena *a)
     return r;
 }
 
-// Let go of the variables of calls that are over.
+// Let go of the variables of calls that are over, but not of what is no
+// call's own.
 static Slice<Seen> seenlive(Slice<Seen> r, Slice<u64> ids)
 {
     iz n = 0;
     for (iz i = 0; i < r.len; i++) {
-        b32 is = 0;
+        b32 is = r[i].kind==VARS_GLOBALS || r[i].id==SEEN_LAST;
         for (iz k = 0; k<ids.len && !is; k++) {
             is = ids[k] == r[i].id;
         }
@@ -1075,27 +1099,85 @@ static b32 sessionshows(Session *s)
 
 // Values
 
-// The variables of a frame, or what a path is there.
-static Slice<DwRow> frameeval(Session *s, Arena *perm, DbgFrame *f, Str path,
-                              Slice<DwOpen> open)
+struct Look {   // at a frame, for as long as the program stays there
+    b32      ok;
+    b32      own;     // it's by the source, else by Wasm's names
+    DwView   dw;
+    WasmView wasm;
+};
+
+static Look lookat(Session *s, DbgFrame *f)  // in Session.work and .views[0]
 {
-    // Swashm needs this much to find a function's operands again
-    Dbg  *d    = &s->mod->dbg;
-    iz    size = swashm_debugfunc(d->module, d->frames[f->frame].frame.funcidx).size;
-    iz    need = (SWASHM_LOAD_PERM_PER_BYTE_DEBUG + SWASHM_LOAD_SCRATCH_PER_BYTE)*size +
-                 SWASHM_LOAD_SCRATCH_FIXED + (1<<16);
-    Arena a    = newarena(s->work);
-    Arena b    = newarena(s->views[0]);
-    Arena c    = newarena(s->views[1]);
-    b = carve(&b, need);
+    Look  r = {};
+    Dbg  *d = &s->mod->dbg;
+    Arena a = newarena(s->work);
     if (f->call >= 0) {
-        DwView v = frameview(d, &a, b, f);
-        return path.data ? dwlistpath(&v, perm, c, path, open) : dwlistvars(&v, perm, c, open);
+        // Swashm needs this much to find a function's operands again
+        iz size = swashm_debugfunc(d->module, d->frames[f->frame].frame.funcidx).size;
+        iz need = (SWASHM_LOAD_PERM_PER_BYTE_DEBUG + SWASHM_LOAD_SCRATCH_PER_BYTE)*size +
+                  SWASHM_LOAD_SCRATCH_FIXED + (1<<16);
+        Arena b = newarena(s->views[0]);
+        r.ok     = r.own = 1;
+        r.dw     = frameview(d, &a, carve(&b, need), f);
+        r.dw.hex = s->hex;
     } else if (d->frames[f->frame].frame.funcidx >= 0) {
-        WasmView v = framewasm(d, sessionguest(s).store, &a, newarena(s->views[0]), f);
-        return path.data ? wasmlistpath(&v, perm, c, path, open) : wasmlistvars(&v, perm, c, open);
+        r.ok       = 1;
+        r.wasm     = framewasm(d, sessionguest(s).store, &a, newarena(s->views[0]), f);
+        r.wasm.hex = s->hex;
     }
-    return {};
+    return r;
+}
+
+static i64 *lookwork(Look *k)  // what is left of what may be read
+{
+    return k->own ? &k->dw.d->work : &k->wasm.work;
+}
+
+// What an expression comes to: its row, and those within that are open.
+static Slice<DwRow> lookpath(Session *s, Arena *perm, Look *k, Str path, Slice<DwOpen> open)
+{
+    Arena c = newarena(s->views[1]);
+    return !k->ok ? Slice<DwRow>{} : k->own ? dwlistpath(&k->dw, perm, c, path, open)
+                                            : wasmlistpath(&k->wasm, perm, c, path, open);
+}
+
+// The watches, each with what is open of it. None takes what all the rest
+// would need, as a search of a large map may.
+static Slice<DwRow> lookwatches(Session *s, Arena *perm, Look *k, Slice<DwOpen> open)
+{
+    Slice<DwRow> r    = {};
+    i64          left = 4*(i64)DW_LOOK;
+    for (iz i = 0; i < s->watches.len; i++) {
+        Watch *w    = &s->watches[i];
+        i64    most = left/2<DW_LOOK ? left/2 : (i64)DW_LOOK;
+        *lookwork(k) = most;
+        Slice<DwRow> rows = lookpath(s, perm, k, w->text, open);
+        left -= most - (*lookwork(k)<0 ? 0 : *lookwork(k));
+        if (!rows.len) {
+            DwRow none = {};
+            none.name = none.path = w->text;
+            rows = push(perm, rows, none);
+        }
+        for (iz n = 0; n < rows.len; n++) {
+            rows[n].entry = w->id;
+            r = push(perm, r, rows[n]);
+        }
+    }
+    return r;
+}
+
+static Slice<DwRow> lookrows(Session *s, Arena *perm, Look *k, i32 kind, Slice<DwOpen> open)
+{
+    Arena c = newarena(s->views[1]);
+    if (kind == VARS_WATCHES) {
+        return lookwatches(s, perm, k, open);
+    } else if (!k->ok) {
+        return {};
+    } else if (kind == VARS_GLOBALS) {
+        return k->own ? dwlistglobals(&k->dw, perm, c, open)
+                      : wasmlistglobals(&k->wasm, perm, c, open);
+    }
+    return k->own ? dwlistvars(&k->dw, perm, c, open) : wasmlistvars(&k->wasm, perm, c, open);
 }
 
 static Str rowvalue(DwRow *r)  // or why there is none
@@ -1103,12 +1185,15 @@ static Str rowvalue(DwRow *r)  // or why there is none
     return r->why.len ? r->why : r->value;
 }
 
-// What a path is, in the frame that is looked at: its row, and those within
-// if it's among those that are open.
+// What an expression is in the frame that is looked at.
 static Slice<DwRow> sessioneval(Session *s, Arena *perm, Str path)
 {
     DbgFrame *f = sessionframe(s);
-    return f && sessionstate(s)==AT_STOPPED ? frameeval(s, perm, f, path, {}) : Slice<DwRow>{};
+    if (!f || sessionstate(s)!=AT_STOPPED) {
+        return {};
+    }
+    Look k = lookat(s, f);
+    return lookpath(s, perm, &k, path, {});
 }
 
 static Map<Str> *seencopy(Arena *a, Map<Str> *m)
@@ -1125,14 +1210,22 @@ static Map<Str> *seencopy(Arena *a, Map<Str> *m)
     return r;
 }
 
-static Seen *seenof(Slice<Seen> r, u64 id)
+static Seen *seenof(Slice<Seen> r, i32 kind, u64 id)  // or null
 {
     for (iz i = 0; i < r.len; i++) {
-        if (r[i].id == id) {
+        if (r[i].id==id && r[i].kind==kind) {
             return &r[i];
         }
     }
     return 0;
+}
+
+static Seen *seennow(Session *s, i32 kind, u64 id)  // it's made if there's none
+{
+    if (!seenof(s->seen, kind, id)) {
+        s->seen = push(&s->vararena, s->seen, Seen{kind, id, 0});
+    }
+    return seenof(s->seen, kind, id);
 }
 
 // Another stop: what was seen at the last ones goes on from there, in
@@ -1142,13 +1235,18 @@ static void seennext(Session *s)
     s->varturn  = !s->varturn;
     s->varstop  = s->stop.n;
     s->vararena = newarena(s->varmem[s->varturn]);
+    for (iz i = 0; i < countof(s->vars); i++) {
+        s->vars[i].rows  = {};  // those of a pane that is behind may be in there
+        s->vars[i].edits = -1;
+    }
     Arena      *a = &s->vararena;
     Slice<Seen> r = {};
     for (iz i = 0; i < s->seen.len; i++) {
         r = push(a, r, s->seen[i]);
     }
     for (iz i = 0; i < s->seenwas.len; i++) {
-        r = seenof(s->seen, s->seenwas[i].id) ? r : push(a, r, s->seenwas[i]);
+        Seen *was = &s->seenwas[i];
+        r = seenof(s->seen, was->kind, was->id) ? r : push(a, r, *was);
     }
     for (iz i = 0; i < r.len; i++) {
         r[i].values = seencopy(a, r[i].values);
@@ -1157,68 +1255,244 @@ static void seennext(Session *s)
     s->seen    = {};
 }
 
-// The variables of the frame that is looked at. They stay as they are until
-// the next stop, another frame, or a change of what is open.
-static VarRows *sessionvars(Session *s)
+// A row by what it's of, to know it by at another stop: by the entry of its
+// variable, as the name may be another's meanwhile, and by whether it's in
+// hexadecimal. Null if there's no telling.
+static Str seenkey(Session *s, Arena *a, DwRow *r, Str root)
 {
-    VarRows  *v = &s->vars;
+    iz at = root.len ? find(r->path, root) : -1;
+    if (at < 0) {
+        return {};
+    }
+    Buf b(a, 32);
+    print(&b, s->hex ? Str("x") : Str("d"));
+    print(&b, (i64)r->entry);
+    print(&b, " ");
+    print(&b, r->entry ? takehead(r->path, at) : r->path);
+    print(&b, r->entry ? cuthead(r->path, at+root.len) : Str{});
+    return finish(&b);
+}
+
+// Which rows have another value than when the user saw them last. That is in
+// the same call, or for a watch in one that they haven't seen yet, or of what
+// is no call's own, at the last stop. Where a watch comes to nothing, it keeps
+// what it was before.
+static b32 *seenrows(Session *s, VarRows *v, i32 kind, u64 id)
+{
+    Arena *a    = &s->vararena;
+    b32   *r    = alloc<b32>(a, v->rows.len);
+    Seen  *here = seenof(s->seenwas, kind, id);
+    Seen  *last = kind==VARS_WATCHES ? seenof(s->seenwas, kind, SEEN_LAST) : 0;
+    Str    root = {};
+    for (iz i = 0; i < v->rows.len; i++) {
+        DwRow *row = &v->rows[i];
+        root = row->depth ? root : row->path;
+        Str key = seenkey(s, a, row, root);
+        Str is  = rowvalue(row);
+        if (!key.data) {
+            continue;
+        }
+        Seen *was = here && !row->shared ? here : last;
+        Str  *had = was ? upsert(&was->values, key, (Arena *)0) : 0;
+        if (kind==VARS_WATCHES && row->why.len) {
+            is = had ? *had : Str{};
+        }
+        r[i] = had && *had!=is;
+        if (is.data) {
+            *upsert(&seennow(s, kind, id)->values, key, a) = is;
+        }
+        if (is.data && kind==VARS_WATCHES) {
+            *upsert(&seennow(s, kind, SEEN_LAST)->values, key, a) = is;
+        }
+    }
+    return r;
+}
+
+// The watches without a stop to look at: as they were at the last one, as
+// long as that shows, and else alone. The user may add some meanwhile.
+static void watchesheld(Session *s, VarRows *v)
+{
+    b32 keep = sessionshows(s) && v->stop==s->stop.n;
+    if (v->edits==s->edits && (keep || !v->stop)) {
+        return;
+    }
+    Slice<DwRow> was  = keep ? v->rows : Slice<DwRow>{};
+    b32         *had  = v->changed;
+    b32         *is   = alloc<b32>(&s->vararena, was.len+s->watches.len);
+    Slice<DwRow> rows = {};
+    for (iz i = 0; i < s->watches.len; i++) {
+        Watch *w = &s->watches[i];
+        iz     n = rows.len;
+        for (iz k = 0; k < was.len; k++) {
+            if (was[k].entry == w->id) {
+                is[rows.len] = had[k];
+                rows = push(&s->vararena, rows, was[k]);
+            }
+        }
+        if (rows.len == n) {
+            DwRow r = {};
+            r.name  = r.path = w->text;
+            r.entry = w->id;
+            rows    = push(&s->vararena, rows, r);
+        }
+    }
+    v->stop    = keep ? v->stop : 0;
+    v->edits   = s->edits;
+    v->rows    = rows;
+    v->changed = is;
+}
+
+// The variables of the frame that is looked at, the globals of its source,
+// or the watches there (VARS_*). They stay as they are until the next stop,
+// another frame, or a change of what is to show.
+static VarRows *sessionvars(Session *s, i32 kind)
+{
+    VarRows  *v = &s->vars[kind];
     DbgFrame *f = sessionframe(s);
     if (!f || sessionstate(s)!=AT_STOPPED) {
+        if (kind == VARS_WATCHES) {
+            watchesheld(s, v);
+        }
         return v;
-    } else if (v->stop==s->stop.n && v->frame==s->stop.frame && v->opened==s->opened) {
+    } else if (v->stop==s->stop.n && v->frame==s->stop.frame && v->edits==s->edits) {
         return v;
     } else if (s->varstop != s->stop.n) {
         seennext(s);
     }
-    Arena *a   = &s->vararena;
-    u64    id  = s->stop.ids[s->stop.frame];
-    Seen  *was = seenof(s->seenwas, id);
-    Seen  *now = seenof(s->seen, id);
-    if (!now) {
-        s->seen = push(a, s->seen, Seen{id, 0});
-        now     = &s->seen[s->seen.len-1];
+    Look k  = lookat(s, f);
+    u64  id = s->stop.ids[s->stop.frame];
+    if (kind == VARS_GLOBALS) {
+        id = k.own && k.dw.unit ? (u64)(k.dw.unit - k.dw.d->units.data) + 1 : 0;
     }
     v->stop    = s->stop.n;
     v->frame   = s->stop.frame;
-    v->opened  = s->opened;
-    v->rows    = frameeval(s, a, f, {}, s->open);
-    v->changed = alloc<b32>(a, v->rows.len);
-    Str root = {};
-    for (iz i = 0; i < v->rows.len; i++) {
-        DwRow *r = &v->rows[i];
-        root = r->depth ? root : r->path;
-        iz at = root.len ? find(r->path, root) : -1;
-        if (at < 0) {
-            continue;
-        }
-        // By the variable's entry, as its name may be another's meanwhile
-        Buf key(a, 32);
-        print(&key, (i64)r->entry);
-        print(&key, " ");
-        print(&key, r->entry ? takehead(r->path, at) : r->path);
-        print(&key, r->entry ? cuthead(r->path, at+root.len) : Str{});
-        Str  is  = rowvalue(r);
-        Str *had = was ? upsert(&was->values, finish(&key), (Arena *)0) : 0;
-        v->changed[i] = had && *had!=is;
-        *upsert(&now->values, finish(&key), a) = is;
-    }
+    v->edits   = s->edits;
+    v->rows    = lookrows(s, &s->vararena, &k, kind, v->open);
+    v->changed = seenrows(s, v, kind, id);
     return v;
 }
 
-// Open a path of the variables, to show so many rows of it, or close it (0).
-static void sessionexpand(Session *s, Str path, iz most)
+// Open a path, to show so many rows of it, or close it (0).
+static void sessionexpand(Session *s, i32 kind, Str path, iz most)
 {
-    iz i = 0;
-    for (; i<s->open.len && s->open[i].path!=path; i++) {}
-    s->opened++;
-    if (i<s->open.len && most) {
-        s->open[i].most = most;
-    } else if (i < s->open.len) {
-        s->open[i] = s->open[s->open.len-1];
-        s->open.len--;
+    Slice<DwOpen> *open = &s->vars[kind].open;
+    iz             i    = 0;
+    for (; i<open->len && open->data[i].path!=path; i++) {}
+    s->edits++;
+    if (i<open->len && most) {
+        open->data[i].most = most;
+    } else if (i < open->len) {
+        open->data[i] = open->data[open->len-1];
+        open->len--;
     } else if (most) {
-        s->open = push(&s->perm, s->open, DwOpen{clone(&s->perm, path), most});
+        *open = push(&s->perm, *open, DwOpen{clone(&s->perm, path), most});
     }
+}
+
+static iz sessionopened(Session *s, i32 kind, Str path)  // the rows of it to show, or 0
+{
+    Slice<DwOpen> open = s->vars[kind].open;
+    iz            r    = 0;
+    for (iz i = 0; i < open.len; i++) {
+        r = open[i].path==path ? open[i].most : r;
+    }
+    return r;
+}
+
+static void sessionhex(Session *s, b32 on)
+{
+    s->hex = on;
+    s->edits++;
+}
+
+// Take the user's rules for values anew, if they edited them. As the program
+// runs, which has the module's memory then, that is put off to its next stop.
+static void sessionviews(Session *s)
+{
+    Module *m     = s->mod;
+    i32     state = sessionstate(s);
+    s->viewsdue = state!=AT_STOPPED && state!=AT_READY;
+    if (s->viewsdue) {
+        return;
+    }
+    b32 told = m->viewerr.len && s->notice==m->viewerr;
+    if (moduleviews(s->os, m, newarena(s->work))) {
+        s->edits++;
+        s->seen    = {};  // what the rules before made of values, which says
+        s->seenwas = {};  //   nothing of a change
+        if (told || m->viewerr.len) {
+            sessiontell(s, m->viewerr);
+        }
+    }
+}
+
+
+// Watches
+
+static Watch *watchof(Session *s, i32 id)  // or null
+{
+    for (iz i = 0; i < s->watches.len; i++) {
+        if (s->watches[i].id == id) {
+            return &s->watches[i];
+        }
+    }
+    return 0;
+}
+
+static i32 watchnamed(Slice<Watch> all, Str text)  // the id of the one with a text, or 0
+{
+    for (iz i = 0; i < all.len; i++) {
+        if (all[i].text == text) {
+            return all[i].id;
+        }
+    }
+    return 0;
+}
+
+static i32 watchadd(Session *s, Str text)  // its id, 0 if there's no text
+{
+    text = trim(text);
+    if (!text.len) {
+        return 0;
+    }
+    s->watches = push(&s->perm, s->watches, Watch{++s->breakids, clone(&s->perm, text)});
+    s->edits++;
+    sessionsave(s);
+    return s->breakids;
+}
+
+static void watchremove(Session *s, i32 id)
+{
+    iz n = 0;
+    for (iz i = 0; i < s->watches.len; i++) {
+        s->watches[n] = s->watches[i];
+        n += s->watches[i].id != id;
+    }
+    if (n < s->watches.len) {
+        s->watches.len = n;
+        s->edits++;
+        sessionsave(s);
+    }
+}
+
+static void watchset(Session *s, i32 id, Str text)  // empty to remove it
+{
+    Watch *w = watchof(s, id);
+    text = trim(text);
+    if (!text.len) {
+        watchremove(s, id);
+    } else if (w && w->text!=text) {
+        *w = {++s->breakids, clone(&s->perm, text)};  // the values so far weren't its
+        s->edits++;
+        sessionsave(s);
+    }
+}
+
+static void watchesclear(Session *s)
+{
+    s->watches.len = 0;
+    s->edits++;
+    sessionsave(s);
 }
 
 
@@ -1454,10 +1728,24 @@ static Str zeroglobals(Session *s, Module *m)
     return finish(&b);
 }
 
+// Whether it's the user who says what a run is to begin with: the module has
+// no _start, but functions that can be called.
+static b32 sessioncalls(Session *s)
+{
+    Module *m = s->mod;
+    b32     r = 0;
+    for (iz i = 0; i<swashm_exportcount(m->dbg.module) && guestentry(m->guest)<0 && !r; i++) {
+        swashm_Port p = swashm_exportinfo(m->dbg.module, i);
+        r = exportcalls(&p);
+    }
+    return r;
+}
+
 // Run the job, whose module is there and has no instance.
 static void sessionbegin(Session *s)
 {
     Module *m = s->mod;
+    sessionviews(s);
     conclear(&s->con);
     s->feed    = {};
     s->fed     = 0;
@@ -1558,6 +1846,7 @@ static void sessionrestore(Session *s)
                                   "and won't be saved: ", settingsfile(s, &a, m->path)));
     }
     Slice<Break>  breaks  = {};
+    Slice<Watch>  watches = {};
     Slice<Answer> answers = {};
     for (iz i = 0; i < saved.breaks.len; i++) {
         saved.breaks[i].id = ++s->breakids;
@@ -1565,6 +1854,13 @@ static void sessionrestore(Session *s)
     }
     for (iz i = 0; i < s->breaks.len; i++) {
         breaks = push(&s->perm, breaks, s->breaks[i]);
+    }
+    for (iz i = 0; i < saved.watches.len; i++) {
+        watches = push(&s->perm, watches, Watch{++s->breakids, saved.watches[i].text});
+    }
+    for (iz i = 0; i < s->watches.len; i++) {
+        Watch w = s->watches[i];
+        watches = watchnamed(watches, w.text) ? watches : push(&s->perm, watches, w);
     }
     for (iz i = 0; i < saved.answers.len; i++) {
         saved.answers[i].id = ++s->breakids;
@@ -1574,7 +1870,9 @@ static void sessionrestore(Session *s)
         answers = push(&s->perm, answers, s->answers[i]);
     }
     s->breaks  = breaks;
+    s->watches = watches;
     s->answers = answers;
+    s->edits++;
 
     // If only the module was named, what is meant is that last command, which
     // may have taken some work
@@ -1652,8 +1950,12 @@ static void sessionloaded(Session *s, Module *m)
     m->run.ctx      = s;
     s->mod          = m;
     s->phase        = PHASE_NONE;
-    s->vars         = {};
     s->loads++;
+    s->edits++;
+    for (iz i = 0; i < countof(s->vars); i++) {
+        s->vars[i].rows = {};
+        s->vars[i].stop = 0;
+    }
     sessionforget(s);
     if (m->dbg.src.cut) {
         sessiontell(s, "A function of this module is too large for all of its lines to be found, "
@@ -1663,6 +1965,7 @@ static void sessionloaded(Session *s, Module *m)
     b32 edited = other || old->hash!=m->hash;
     if (other) {
         s->breaks     = {};
+        s->watches    = old ? Slice<Watch>{} : s->watches;  // the user's from before any stay
         s->answers    = {};
         s->result     = {};
         s->read       = {};
@@ -1673,6 +1976,8 @@ static void sessionloaded(Session *s, Module *m)
     }
     if (!m->rows.len) {
         sessiontell(s, "There isn't enough memory for the module's disassembly.");
+    } else if (m->viewerr.len) {
+        sessiontell(s, m->viewerr);
     }
     breaksplace(s, edited, edited && !other ? old : 0);
     if (old) {
@@ -1755,7 +2060,12 @@ static void sessionadvance(Session *s)
     }
     if (s->todo & TODO_START) {
         s->todo = 0;
-        sessionbegin(s);
+        if (s->asks && s->callnone!=s->loads && s->job.conf.nargs==1 &&
+                s->job.text==s->cmd.text && sessioncalls(s)) {
+            s->asked++;  // and for the run then, entry and goal stay
+        } else {
+            sessionbegin(s);
+        }
     }
 }
 
@@ -1942,6 +2252,9 @@ static void sessionpoll(Session *s)
     }
     if (st.state==GUEST_STOPPED && !s->stop.halt) {
         sessionstopped(s, &st);
+        if (s->viewsdue) {
+            sessionviews(s);
+        }
     } else if (st.state==GUEST_IDLE && s->phase==PHASE_MAKE && st.why==END_RETURN &&
                s->job.conf.nargs>1) {
         sessioncall(s);
@@ -2001,7 +2314,7 @@ static Str settingsfolder(Os *os, Arena *a)
 
 // Of its regions only the address space is taken here, so each has more than
 // it can ever use. In the first of views Swashm reads a function once more
-// (frameeval), which takes many times that one's size.
+// (lookat), which takes many times that one's size.
 static Session *newsession(Os *os)
 {
     Arena    perm = newarena(os_reserve((iz)1<<34));
@@ -2017,13 +2330,14 @@ static Session *newsession(Os *os)
     s->feedmem   = os_reserve((iz)1<<34);
     s->varmem[0] = os_reserve((iz)1<<30);
     s->varmem[1] = os_reserve((iz)1<<30);
+    s->vararena  = newarena(s->varmem[0]);
     Str folder   = os_folder(os, &perm);
     s->settings  = settingsfolder(os, &perm);
     s->settings  = s->settings.len ? normpath(&perm, folder, s->settings, WINPATHS) : Str{};
     s->perm      = perm;
     sessioncommand(s, folder, "");
     conclear(&s->con);
-    sessionexpand(s, "$", DW_LEVEL);  // Wasm's locals without a name
+    sessionexpand(s, VARS_LOCALS, "$", DW_LEVEL);  // Wasm's locals without a name
     return s;
 }
 

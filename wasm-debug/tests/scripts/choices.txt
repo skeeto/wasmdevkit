@@ -1,0 +1,73 @@
+# What is to be called: chosen by the keys, by the mouse, or by some of its name
+# command: free32.wasm
+wait ready
+# The first of the list, whose arguments are typed next
+key F5
+frames 3
+key Down
+key Enter
+frames 3
+type 5 6
+key Enter
+wait ready
+expect state addi32 returned 11
+key Ctrl+E
+frames 6
+key Ctrl+A
+key Delete
+click 420 153
+frames 3
+type 7 8
+key Enter
+wait ready
+expect state addi32 returned 15
+# Some of a name, and arguments. They stay with it
+key Ctrl+E
+frames 6
+key Ctrl+A
+type mul 3 4
+key Enter
+wait ready
+expect state mulf32 returned 12
+key Ctrl+E
+frames 6
+key Ctrl+A
+type size 3
+key Enter
+frames 3
+expect wanted sizeofptr 3
+key Escape
+# An input of its own
+key Ctrl+E
+frames 6
+key Ctrl+A
+type addi32 1 2 <free32.wasm
+key Enter
+wait ready
+expect state addi32 returned 3
+expect command free32.wasm addi32 1 2 <free32.wasm
+# A reactor's _initialize isn't one to call
+key Ctrl+L
+key Ctrl+A
+type reactor.wasm
+key F5
+wait ready
+frames 6
+expect exports check(int x) -> int|say(int x) -> int|leave(int x) -> int
+key Escape
+# Another module's command is typed and run at once
+key Ctrl+L
+key Ctrl+A
+type app-O0.wasm
+key Enter
+wait ready
+key Ctrl+L
+key Ctrl+A
+type free32.wasm
+key F5
+wait ready
+frames 6
+type divf64 6 3
+key Enter
+wait ready
+expect state divf64 returned 2

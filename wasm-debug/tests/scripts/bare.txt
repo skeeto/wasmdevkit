@@ -22,3 +22,20 @@ type x
 key Escape
 frames 2
 expect state Exited with 0
+# Its locals in hexadecimal, and back
+key Ctrl+L
+key Ctrl+A
+type bare32.wasm addi32 300 45
+key F10
+wait paused
+frames 2
+expect place 0x0000df addi32
+expect vars $0=300|$1=45
+click 60 632 right
+click 120 718
+frames 2
+expect vars $0=0x12c|$1=0x2d
+click 60 632 right
+click 120 718
+frames 2
+expect vars $0=300|$1=45

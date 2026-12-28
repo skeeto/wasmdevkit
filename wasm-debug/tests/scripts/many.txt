@@ -1,0 +1,54 @@
+# More watches than the pane has room for, and what else shows values
+# command: app-O0.wasm
+wait ready
+key Ctrl+G
+type 1
+key Enter
+key Ctrl+G
+type 78
+key Enter
+key Ctrl+F10
+wait paused
+# More than fit in the pane, one after another
+key Shift+F9
+type s + 1
+key Enter
+type s + 2
+key Enter
+type s + 3
+key Enter
+type s + 4
+key Enter
+type s + 5
+key Enter
+type s + 6
+key Enter
+type s + 7
+key Enter
+type s + 8
+key Enter
+type s + 9
+key Enter
+type s + 10
+key Enter
+type s + 11
+key Enter
+type s + 12
+key Enter
+expect watches s + 1=26|s + 2=27|s + 3=28|s + 4=29|s + 5=30|s + 6=31|s + 7=32|s + 8=33|s + 9=34|s + 10=35|s + 11=36|s + 12=37
+key Escape
+# Nothing to copy there: what the clipboard has stays
+click 33 584
+click 250 825
+clip mine
+key Ctrl+C
+expect clip mine
+# The value under the mouse is as the panes have it
+move 343 271
+frames 40
+expect hover 79:34 s=25
+click 60 632 right
+click 120 718
+move 343 271
+frames 40
+expect hover 79:34 s=0x19

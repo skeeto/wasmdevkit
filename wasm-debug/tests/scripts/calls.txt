@@ -1,0 +1,88 @@
+# A module without a _start: the user is asked what to call
+# command: free32.wasm
+wait ready
+key F10
+frames 3
+type add
+key Enter
+type 7
+key Enter
+frames 3
+expect wanted addi32 7
+type  8
+key Enter
+wait paused
+expect command free32.wasm addi32 7 8
+expect place free.c:8 addi32
+key F5
+wait ready
+expect state addi32 returned 15
+# Now the command says it
+key F5
+wait ready
+expect state addi32 returned 15
+# Another, which takes nothing
+key Ctrl+E
+frames 3
+expect wanted addi32 7 8
+type size
+key Enter
+wait ready
+expect state sizeofptr returned 4
+expect command free32.wasm sizeofptr
+# To the cursor
+key Ctrl+L
+key Ctrl+A
+type free32.wasm
+key Enter
+key Ctrl+G
+type 9
+key Enter
+key Ctrl+F10
+frames 3
+type addi64 1 2
+key Enter
+wait paused
+expect place free.c:9 addi64
+key Shift+F5
+wait ready
+# Nothing, and then it doesn't ask again
+key Ctrl+L
+key Ctrl+A
+type free32.wasm
+key Enter
+key F5
+frames 3
+click 400 490
+wait ready
+expect state Nothing was called
+key F5
+wait ready
+expect state Nothing was called
+expect command free32.wasm
+# Another module, typed and run at once, asks as soon as it's there. Part of a
+# name is enough, with arguments too
+key Ctrl+L
+key Ctrl+A
+type bytes32.wasm
+key F10
+wait ready
+type len abc
+key Enter
+wait paused
+expect command bytes32.wasm length abc
+expect place bytes.c:8 length
+key F5
+wait ready
+expect state length returned 3
+# One that was built anew has other exports
+copy free32.wasm built.wasm
+drop built.wasm
+wait ready
+copy bytes32.wasm built.wasm
+key Ctrl+E
+wait ready
+type length abcd
+key Enter
+wait ready
+expect state length returned 4

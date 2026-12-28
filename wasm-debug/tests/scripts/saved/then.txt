@@ -1,0 +1,10 @@
+# As first.txt left it
+# command: app-O0.wasm
+wait ready
+expect look dark, 110%
+expect breaks app.cpp:78
+key F5
+wait paused
+expect place app.cpp:78 main
+expect watches s + 1=0x1a
+expect vars argc=0x1|v={x=0x3, y=0x4}|s=0x19|t=0x68|f=0x18|g=0x64|list=[3] {0x3, 0x2, 0x1}|text="hi"

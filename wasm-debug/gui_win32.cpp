@@ -178,9 +178,9 @@ static int inputkind(UINT msg)
         return W32IN_KEY;
     case WM_CHAR:
         return W32IN_TEXT;
-    case WM_SETFOCUS: case WM_KILLFOCUS: case WM_MOUSELEAVE:
-    case WM_NCMOUSELEAVE:
+    case WM_SETFOCUS:
         return W32IN_FOCUS;
+    case WM_KILLFOCUS: case WM_MOUSELEAVE: case WM_NCMOUSELEAVE:
     case WM_INPUTLANGCHANGE: case WM_DEVICECHANGE: case WM_SETTINGCHANGE:
         return W32IN_OTHER;
     }
@@ -430,8 +430,7 @@ static void resetdevice(W32Gui *w)
     ImGui::GetPlatformIO().Platform_GetClipboardTextFn = clipboard;  // the core's own
     dropdevice(w);
     if (!makedevices(w)) {
-        MessageBoxW(w->hwnd, L"Could not create a Direct3D 11 device.",
-                    L"wasm-debug", MB_ICONERROR);
+        w32gui_message(w, u"Could not create a Direct3D 11 device.");
         ExitProcess(2);
     }
     ImGui_ImplWin32_Init(w->hwnd);
@@ -737,7 +736,15 @@ extern "C" void w32gui_close(void *p)
 
 extern "C" void w32gui_message(void *p, c16 const *text)
 {
+    #if WASM_DEBUG_SCRIPT  // nobody is there to close it
+    char  s[1<<10];
+    int   n   = WideCharToMultiByte(CP_UTF8, 0, (LPCWSTR)text, -1, s, sizeof(s), 0, 0);
+    DWORD out = 0;
+    (void)p;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), s, n>0 ? (DWORD)n-1 : 0, &out, 0);
+    #else
     MessageBoxW(p ? ((W32Gui *)p)->hwnd : 0, (LPCWSTR)text, L"wasm-debug", MB_ICONERROR);
+    #endif
 }
 
 extern "C" void *w32gui_font(int id, int *len)

@@ -1,0 +1,63 @@
+# The list of what can be called: what each takes, which come first, and what
+# is said if the arguments don't fit
+# command: signs.wasm
+wait ready
+key F5
+frames 3
+expect exports make(int n) -> Big, in Wasm (i32, i32)|maker() -> int|remake(Pt a, Pt b) -> int|empty(None, int n) -> int, in Wasm (i32) -> i32|variadic(int n, ...) -> int, in Wasm (i32, i32) -> i32|two words(int a, int b) -> int|say "hi"() -> int|apply(void (*fn)(Pt *), Pt *p, const unsigned char *s, float (&r)[3])
+type make
+expect exports make(int n) -> Big, in Wasm (i32, i32)|maker() -> int|remake(Pt a, Pt b) -> int
+type  1
+expect exports make(int n) -> Big, in Wasm (i32, i32)
+key Enter
+frames 3
+expect wanted make 1
+expect why make takes 2 arguments
+key Ctrl+A
+type two
+expect exports two words(int a, int b) -> int
+key Enter
+frames 3
+expect why
+type 6 7 8
+key Enter
+frames 3
+expect wanted "two words" 6 7 8
+expect why two words takes 2 arguments
+key Backspace
+key Backspace
+expect why
+key Enter
+wait ready
+expect state two words returned 42
+expect command signs.wasm "two words" 6 7
+key Ctrl+E
+frames 3
+expect wanted "two words" 6 7
+key Ctrl+A
+type hi
+key Enter
+wait ready
+expect state say "hi" returned 7
+expect command signs.wasm "say \"hi\""
+key Ctrl+E
+frames 3
+key Ctrl+A
+type nosuch
+expect exports
+key Enter
+frames 3
+type 1
+expect wanted nosuch1
+key Escape
+frames 3
+key Ctrl+L
+key Ctrl+A
+type signs.wasm
+key Enter
+key Ctrl+Shift+F5
+frames 3
+type empty 5
+key Enter
+wait ready
+expect state empty returned 5

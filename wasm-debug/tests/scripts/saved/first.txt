@@ -1,0 +1,22 @@
+# What is to be there again when the program is started anew: see then.txt
+# command: app-O0.wasm
+wait ready
+key Ctrl+G
+type 78
+key Enter
+key F9
+key F5
+wait paused
+click 157 584
+click 80 632
+type s + 1
+key Enter
+expect watches s + 1=26
+click 33 584
+click 60 632 right
+click 120 718
+frames 2
+expect watches s + 1=0x1a
+key Ctrl+=
+theme dark
+expect look dark, 110%

@@ -47,6 +47,7 @@ static void savelayout(Gui *g)
     printpair(&b, "theme",  (i64)g->theme);
     printpair(&b, "zoom",   (i64)g->zoom);
     printpair(&b, "follow", (i64)g->follow);
+    printpair(&b, "hex",    (i64)g->s->hex);
     for (iz i = 0; i < g->s->recent.len; i++) {
         printpair(&b, "recent", g->s->recent[i]);
     }
@@ -88,6 +89,8 @@ static Str loadlayout(Gui *g, Arena *a)
             g->zoom = zoomfit(v);
         } else if (p.key == "follow") {
             g->follow = v != 0;
+        } else if (p.key == "hex") {
+            sessionhex(g->s, v!=0);
         } else if (p.key == "recent") {
             sessionrecent(g->s, p.value);
         }
@@ -107,7 +110,7 @@ static void frame(Gui *g)
     io.MouseSingleClickDelay   = io.MouseDoubleClickTime + 0.1f;  // as ImGui asks for
     io.MouseDoubleClickMaxDist = 6*g->scale;
     ImGui::NewFrame();
-    drawui(g);
+    drawui(g, g->frame);
     ImGui::Render();
     if (io.WantSaveIniSettings) {
         io.WantSaveIniSettings = 0;
@@ -148,6 +151,8 @@ static void gui_input(Gui *g, i32 kind)
         schedkey(&g->sched, g->sched.now);
         g->timers.lastkey = g->sched.now;
         ImGui::GetIO().ConfigInputTextCursorBlink = 1;
+    } else if (kind==INPUT_FOCUS && g->opened) {
+        sessionviews(g->s);  // which the user may come from, in an editor
     }
 }
 
@@ -215,11 +220,11 @@ static void gui_placed(Gui *g, WinGeom at)
     }
 }
 
-static i32 sourceat(Gui *g, Str path)  // the module's source that a file is, or -1
+static i32 sourceat(Gui *g, Arena a, Str path)  // the module's source that a file is, or -1
 {
     for (i32 i = 0; module(g) && i<module(g)->dbg.src.files.len; i++) {
         Str name = basename(module(g)->dbg.src.files[i].path);
-        if (equalfold(name, basename(path)) && equalfold(sourceof(g, g->frame, i)->path, path)) {
+        if (equalfold(name, basename(path)) && equalfold(sourceof(g, a, i)->path, path)) {
             return i;
         }
     }
@@ -228,7 +233,7 @@ static i32 sourceat(Gui *g, Str path)  // the module's source that a file is, or
 
 static void gui_open(Gui *g, Str path)  // a file, dropped on the window
 {
-    i32 source = sourceat(g, path);
+    i32 source = sourceat(g, g->frame, path);
     if (source >= 0) {
         jump(g, g->frame, {source, 0, 0}, 1);
     } else {
@@ -322,7 +327,8 @@ static b32 goodlayout(Str panes)
 
 static b32 allplaced()  // each pane has a place, though another version saved them
 {
-    static char const *panes[] = {"Disassembly", "Locals", "Call Stack", "Breakpoints", "Console"};
+    static char const *panes[] = {"Disassembly", "Locals", "Globals", "Watch", "Call Stack",
+                                  "Breakpoints", "Console"};
     for (iz i = 0; i < countof(panes); i++) {
         ImGuiWindowSettings *w = ImGui::FindWindowSettingsByID(ImHashStr(panes[i]));
         if (!w) {
@@ -330,6 +336,19 @@ static b32 allplaced()  // each pane has a place, though another version saved t
         }
     }
     return 1;
+}
+
+// The panes, where they were, or if that isn't known, in their first places.
+static void placepanes(Gui *g, Arena a)
+{
+    Str panes = loadlayout(g, &a);
+    if (panes.data && !goodlayout(panes)) {
+        panes = {};
+    }
+    if (panes.data) {
+        ImGui::LoadIniSettingsFromMemory(panes.cdata, (uz)panes.len);
+    }
+    g->relayout = !panes.data || !allplaced();
 }
 
 // Run it all, with a command to begin with, or null. Returns an exit status.
@@ -341,7 +360,12 @@ static i32 wasmdebug(Os *os, Str command)
     g->perm     = perm;
     g->os       = os;
     g->s        = newsession(os);
+    g->s->asks  = 1;
     g->frame    = newarena(os_reserve((iz)1<<32));
+    #if PROSPERO_ARENACHECK
+    arenaroot(&g->frame);  // whose copies are each a function's own
+    arenacheck.rootmode = ARENAROOT_FAULT;
+    #endif
     #if WASM_DEBUG_SCRIPT
     if (!os_env(os, &g->frame, "XDG_CONFIG_HOME").len) {
         g->s->settings = {};  // none are read or written
@@ -379,15 +403,7 @@ static i32 wasmdebug(Os *os, Str command)
     g->clipboard = pio.Platform_GetClipboardTextFn;
     pio.Platform_GetClipboardTextFn = clipboardtext;
 
-    Arena a     = g->frame;
-    Str   panes = loadlayout(g, &a);
-    if (panes.data && !goodlayout(panes)) {
-        panes = {};
-    }
-    if (panes.data) {
-        ImGui::LoadIniSettingsFromMemory(panes.cdata, (uz)panes.len);
-    }
-    g->relayout = !panes.data || !allplaced();
+    placepanes(g, g->frame);
     loadfonts(g);
     applytheme(g);
     if (!os_guiopen(os, g, g->frame, g->geom)) {

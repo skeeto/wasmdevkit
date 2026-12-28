@@ -1,0 +1,28 @@
+# A step makes a watch longer, and the keys are still for the same row of the
+# one below it
+# command: app-O0.wasm
+wait ready
+key Ctrl+G
+type 78
+key Enter
+key Ctrl+F10
+wait paused
+key Shift+F9
+type text
+key Enter
+type v
+key Enter
+key Escape
+click 19 632
+frames 2
+click 19 724
+frames 2
+click 250 770
+key Ctrl+C
+expect clip 4
+key F10
+wait paused
+key Ctrl+C
+expect clip 4
+key Delete
+expect watches text*="hi!"|[0]=104 'h'|[1]=105 'i'|[2]=33 '!'|[raw]*={__rep_={__s={__data_="hi!", __padding_={}, __size_=3, __is_long_=0}, __l={__data_=0x216968 (outside of memory), __size_=0, __cap_=50331648, __is_long_=0}}, __alloc_={}}

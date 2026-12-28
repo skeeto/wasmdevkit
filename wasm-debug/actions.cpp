@@ -15,9 +15,11 @@ enum : i32 {  // in the order that Help lists their keys
     ACT_INTO,
     ACT_OUT,
     ACT_RUNTO,
+    ACT_CALL,       // an export
     ACT_TOGGLE,     // a breakpoint
     ACT_ENABLE,
     ACT_CLEAR,
+    ACT_WATCH,
     ACT_SWITCH,     // to the other view of code
     ACT_SHOWNEXT,
     ACT_FIND,
@@ -34,6 +36,7 @@ enum : i32 {  // in the order that Help lists their keys
     ACT_ZOOMRESET,
     ACT_KEYS,
     ACT_BYINSTR,    // from here on they have no key of their own
+    ACT_HEX,
     ACT_FOLLOW,
     ACT_LAYOUT,
     ACT_SYSTEM,     // the themes
@@ -90,6 +93,13 @@ static Spot cursor(Gui *g)  // of that view
     return r;
 }
 
+static b32 callable(Gui *g)  // whether the command may have an export to call, now
+{
+    Session *s = g->s;
+    return sessionstate(s)==AT_READY && !s->cmd.err.len &&
+           equalfold(s->cmd.path, module(g)->path) && sessioncalls(s);
+}
+
 static Action action(Gui *g, i32 id)
 {
     Session *s     = g->s;
@@ -121,6 +131,8 @@ static Action action(Gui *g, i32 id)
         return {"Step Out", "Shift+F11", SHIFT|ImGuiKey_F11, held, 0, KEY_REPEAT};
     case ACT_RUNTO:
         return {"Run to Cursor", "Ctrl+F10", CTRL|ImGuiKey_F10, go && code};
+    case ACT_CALL:
+        return {"Call Export...", "Ctrl+E", CTRL|ImGuiKey_E, callable(g), "Call an Export"};
     case ACT_TOGGLE:
         return {"Toggle Breakpoint", "F9", ImGuiKey_F9, code};
     case ACT_ENABLE:
@@ -129,6 +141,8 @@ static Action action(Gui *g, i32 id)
     case ACT_CLEAR:
         return {"Remove All Breakpoints", "Ctrl+Shift+F9", CTRL|SHIFT|ImGuiKey_F9,
                 s->breaks.len > 0};
+    case ACT_WATCH:
+        return {"Add Watch", "Shift+F9", SHIFT|ImGuiKey_F9, 1};
     case ACT_SWITCH:
         return {indisasm(g) ? "Go to Source" : "Go to Disassembly", "Ctrl+F11",
                 CTRL|ImGuiKey_F11, mod, "Go to Disassembly, Source"};
@@ -161,6 +175,7 @@ static Action action(Gui *g, i32 id)
     case ACT_KEYS:
         return {"Keys", "F1", ImGuiKey_F1, 1};
     case ACT_BYINSTR: return {"Step by Instruction", 0, 0, 1, 0, 0, g->byinstr};
+    case ACT_HEX:     return {"Hexadecimal Display", 0, 0, 1, 0, 0, g->s->hex};
     case ACT_FOLLOW:  return {"Link Source and Disassembly", 0, 0, 1, 0, 0, g->follow};
     case ACT_LAYOUT:  return {"Reset Layout", 0, 0, 1};
     case ACT_SYSTEM:  return {"System", 0, 0, 1, 0, 0, g->theme==THEME_SYSTEM};
@@ -205,9 +220,8 @@ static Str answerof(Gui *g, Arena *a)
 
 // Before it goes on: if it's stopped at an import, what the user has for that
 // is what it returns. 0 if it can't be.
-static b32 answered(Gui *g)
+static b32 answered(Gui *g, Arena a)
 {
-    Arena a = g->frame;
     if (sessionasks(g->s) < 0) {
         return 1;
     } else if (!sessionanswer(g->s, answerof(g, &a), g->always)) {
@@ -218,26 +232,58 @@ static b32 answered(Gui *g)
     return 1;
 }
 
-static void goon(Gui *g, i32 how)  // GO_*
+static void goon(Gui *g, Arena a, i32 how)  // GO_*
 {
-    if (answered(g)) {
+    if (answered(g, a)) {
         sessiongo(g->s, how);
     }
 }
 
-static void dogo(Gui *g, i32 how)
+static void askwhere(Gui *g, i32 popup)  // by a popup with a field
 {
-    commit(g);
-    goon(g, g->byinstr ? byinstruction(how) : how);
+    g->popup     = popup;
+    g->wanted[0] = 0;
+    g->wantmore  = 0;
+    g->wantwhy   = {};
 }
 
-static void dorunto(Gui *g)
+static void askcall(Gui *g, Arena a)
+{
+    askwhere(g, POP_CALL);
+    setfield(g->wanted, countof(g->wanted), commandcall(&a, &g->s->cmd));
+}
+
+static void docallanother(Gui *g, Arena a)  // of the module as it's now
+{
+    askcall(g, a);
+    g->s->entry = 0;
+    g->s->goal  = {};
+    sessionopen(g->s);
+}
+
+static void dogo(Gui *g, Arena a, i32 how)
+{
+    commit(g);
+    goon(g, a, g->byinstr ? byinstruction(how) : how);
+}
+
+static void dorunto(Gui *g, Arena a)
 {
     Spot at = cursor(g);
     commit(g);
-    if (answered(g)) {
+    if (answered(g, a)) {
         sessiongoto(g->s, at);
     }
+}
+
+// What the user has chosen, or null for nothing.
+static void docall(Gui *g, Arena a, Str call)
+{
+    Session *s = g->s;
+    s->callnone = call.data ? 0 : s->loads;
+    sessioncommand(s, s->cmd.folder, commandcalling(&a, &s->cmd, call));
+    sessionrestart(s, s->entry, s->goal);
+    refocus(g);
 }
 
 static void doenable(Gui *g)
@@ -246,11 +292,10 @@ static void doenable(Gui *g)
     breakset(g->s, b, b->off);
 }
 
-static void doswitch(Gui *g)  // to the same place, if the other view has it
+static void doswitch(Gui *g, Arena a)  // to the same place, if the other view has it
 {
-    Arena a    = g->frame;
-    Spot  from = cursor(g);
-    Spot  to   = {-1, 0, 0};
+    Spot from = cursor(g);
+    Spot to   = {-1, 0, 0};
     if (from.at) {
         LineRow *r = codeline(module(g), (u32)from.at);
         to.file = r ? r->file : -1;
@@ -282,9 +327,8 @@ static void findnext(Gui *g, Arena scratch, i32 dir)
     }
 }
 
-static void copylines(Gui *g, Listing *l)  // what is selected, else the cursor's line
+static void copylines(Gui *g, Arena a, Listing *l)  // what is selected, else the cursor's line
 {
-    Arena a = g->frame;
     if (l && listselecting(l)) {
         ImGui::SetClipboardText(cstr(&a, listselected(&a, l)));
     } else if (l && l->cur<l->nrows && (l!=&g->conlist || g->s->con.len)) {
@@ -292,16 +336,9 @@ static void copylines(Gui *g, Listing *l)  // what is selected, else the cursor'
     }
 }
 
-static void askwhere(Gui *g, i32 popup)  // by a popup with a field
+static void doopen(Gui *g, Arena a)
 {
-    g->popup     = popup;
-    g->wanted[0] = 0;
-}
-
-static void doopen(Gui *g)
-{
-    Arena a    = g->frame;
-    Str   path = os_guiopenfile(g->os, &a, g->s->cmd.folder);
+    Str path = os_guiopenfile(g->os, &a, g->s->cmd.folder);
     if (path.len) {
         sessionchoose(g->s, path);
     }
@@ -342,40 +379,52 @@ static void dofind(Gui *g)  // in the view that the user is in, which is to show
     g->findfocus = 1;
 }
 
-static void act(Gui *g, i32 id)
+// What the source's cursor is at, else what the user will type.
+static void dowatch(Gui *g, Arena a)
+{
+    Str e = exprhere(g, &a);
+    closepopups();
+    showwatch(g, e);
+    g->watchfocus = !g->watchseen;
+}
+
+static void act(Gui *g, Arena a, i32 id)
 {
     Session *s = g->s;
     if (!action(g, id).can) {
         return;
     }
     switch (id) {
-    case ACT_GO:        dogo(g, GO_ON);                         break;
+    case ACT_GO:        dogo(g, a, GO_ON);                      break;
     case ACT_BREAK:     sessionpause(s);                        break;
     case ACT_STOP:      sessionend(s);                          break;
-    case ACT_RESTART:   commit(g); sessionrestart(s);           break;
-    case ACT_OVER:      dogo(g, GO_OVER);                       break;
-    case ACT_INTO:      dogo(g, GO_INTO);                       break;
-    case ACT_OUT:       dogo(g, GO_OUT);                        break;
-    case ACT_RUNTO:     dorunto(g);                             break;
+    case ACT_RESTART:   commit(g);     sessionrestart(s);       break;
+    case ACT_OVER:      dogo(g, a, GO_OVER);                    break;
+    case ACT_INTO:      dogo(g, a, GO_INTO);                    break;
+    case ACT_OUT:       dogo(g, a, GO_OUT);                     break;
+    case ACT_RUNTO:     dorunto(g, a);                          break;
+    case ACT_CALL:      docallanother(g, a);                    break;
     case ACT_TOGGLE:    breaktoggle(s, cursor(g));              break;
     case ACT_ENABLE:    doenable(g);                            break;
     case ACT_CLEAR:     breaksclear(s);                         break;
-    case ACT_SWITCH:    doswitch(g);                            break;
-    case ACT_SHOWNEXT:  sessionlook(s, s->stop.first);         break;
+    case ACT_WATCH:     dowatch(g, a);                          break;
+    case ACT_SWITCH:    doswitch(g, a);                         break;
+    case ACT_SHOWNEXT:  sessionlook(s, s->stop.first);          break;
     case ACT_FIND:      dofind(g);                              break;
-    case ACT_FINDNEXT:  findnext(g, g->frame, +1);              break;
-    case ACT_FINDPREV:  findnext(g, g->frame, -1);              break;
+    case ACT_FINDNEXT:  findnext(g, a, +1);                     break;
+    case ACT_FINDPREV:  findnext(g, a, -1);                     break;
     case ACT_GOTO:      askwhere(g, POP_GOTO);                  break;
-    case ACT_OPEN:      doopen(g);                              break;
+    case ACT_OPEN:      doopen(g, a);                           break;
     case ACT_SOURCE:    askwhere(g, POP_FILES);                 break;
     case ACT_COMMAND:   g->cmdfocus = 1;   closepopups();       break;
     case ACT_INPUT:     g->inputfocus = 1; closepopups();       break;
-    case ACT_COPY:      copylines(g, g->last==&g->conlist ? g->last : viewlist(g)); break;
+    case ACT_COPY:      copylines(g, a, g->last==&g->conlist ? g->last : viewlist(g)); break;
     case ACT_ZOOMIN:    dozoom(g, g->zoom+ZOOM_STEP);           break;
     case ACT_ZOOMOUT:   dozoom(g, g->zoom-ZOOM_STEP);           break;
     case ACT_ZOOMRESET: dozoom(g, 100);                         break;
     case ACT_KEYS:      g->popup = POP_KEYS;                    break;
     case ACT_BYINSTR:   g->byinstr = !g->byinstr;               break;
+    case ACT_HEX:       sessionhex(s, !s->hex); savesoon(g);    break;
     case ACT_FOLLOW:    g->follow = !g->follow; savesoon(g);    break;
     case ACT_LAYOUT:    g->relayout = 1;                        break;
     case ACT_SYSTEM:    dotheme(g, THEME_SYSTEM);               break;
@@ -394,27 +443,27 @@ static struct { i32 id; i32 chord; char const *key; } const morekeys[] = {
     {ACT_ZOOMRESET, CTRL|ImGuiKey_Keypad0,        "Ctrl+Num 0"},
 };
 
-static void dokeys(Gui *g)
+static void dokeys(Gui *g, Arena a)
 {
     for (i32 id = 0; id < ACT_COUNT; id++) {
-        Action          a     = action(g, id);
+        Action          k     = action(g, id);
         ImGuiInputFlags flags = ImGuiInputFlags_RouteGlobal;
-        flags |= a.how&KEY_FIELD  ? 0 : ImGuiInputFlags_RouteOverActive;
-        flags |= a.how&KEY_REPEAT ? ImGuiInputFlags_Repeat : 0;
-        if (a.chord && ImGui::Shortcut(a.chord, flags)) {
-            act(g, id);
+        flags |= k.how&KEY_FIELD  ? 0 : ImGuiInputFlags_RouteOverActive;
+        flags |= k.how&KEY_REPEAT ? ImGuiInputFlags_Repeat : 0;
+        if (k.chord && ImGui::Shortcut(k.chord, flags)) {
+            act(g, a, id);
         }
     }
     for (iz i = 0; i < countof(morekeys); i++) {
         ImGuiInputFlags flags = ImGuiInputFlags_RouteGlobal | ImGuiInputFlags_RouteOverActive;
         if (ImGui::Shortcut(morekeys[i].chord, flags)) {
-            act(g, morekeys[i].id);
+            act(g, a, morekeys[i].id);
         }
     }
     ImGuiIO &io = ImGui::GetIO();
     g->pinch = io.KeyCtrl ? g->pinch+io.MouseWheel : 0;  // a touchpad's steps are small
     if (g->pinch>=1 || g->pinch<=-1) {
-        act(g, g->pinch>0 ? ACT_ZOOMIN : ACT_ZOOMOUT);
+        act(g, a, g->pinch>0 ? ACT_ZOOMIN : ACT_ZOOMOUT);
         g->pinch = 0;
     }
 }

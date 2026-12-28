@@ -16,19 +16,23 @@ struct Command {
     Str         folder; //   and the folder that it runs in
     Str         err;    // what is wrong with it, or null
     GuestConfig conf;   // args are the module's name and what is after it,
-    b32        *quoted; //   and whether each was in quotes
+    b32        *quoted; //   and whether each is text for certain: Word.quoted
     Str         path;   // the module's, absolute
     Str         input;  // the file for its standard input, absolute, or null
 };
 
 struct Word {
     Str text;
-    b32 quoted;  // some of it was, so if it's digits it's still text
+    b32 quoted;  // from its first character on, so if it's digits it's still text
+    b32 open;    // a quote in it isn't closed
+    iz  end;     // where it does, in the command
 };
 
 struct Words {
     Slice<Word> words;
-    Str         input;  // after a <
+    Str         input;  // after a <,
+    iz          from;   //   and where that is, up to the end of its file
+    iz          to;
     Str         err;
 };
 
@@ -44,6 +48,7 @@ static Word commandword(Arena *a, Str s, iz *i)
     Word r = {};
     Buf b(a, 32);
     b32 quoted = 0;
+    r.quoted = *i<s.len && s[*i]=='"';
     for (; *i<s.len && (quoted || !wordgap(s[*i])); ++*i) {
         iz n = 0;
         for (; *i+n<s.len && s[*i+n]=='\\'; n++) {}
@@ -58,8 +63,7 @@ static Word commandword(Arena *a, Str s, iz *i)
                 putbyte(&b, '"');
                 ++*i;
             } else {
-                quoted   = !quoted;
-                r.quoted = 1;
+                quoted = !quoted;
             }
         } else if (n) {
             print(&b, takehead(cuthead(s, *i), n));
@@ -69,6 +73,8 @@ static Word commandword(Arena *a, Str s, iz *i)
         }
     }
     r.text = finish(&b);
+    r.end  = *i;
+    r.open = quoted;
     return r;
 }
 
@@ -83,8 +89,8 @@ static Words commandwords(Arena *a, Str s)
         }
         u8 c = s[i];
         if (c=='<' && !from) {
-            from = 1;
-            i++;
+            from   = 1;
+            r.from = i++;
             continue;
         } else if (c=='>' || c=='|' || c=='&' || c=='<') {
             Str is = takehead(cuthead(s, i), 1);
@@ -95,6 +101,7 @@ static Words commandwords(Arena *a, Str s)
         Word w = commandword(a, s, &i);
         if (from) {
             r.input = w.text;
+            r.to    = w.end;
             from    = 0;
         } else {
             r.words = push(a, r.words, w);
@@ -167,6 +174,40 @@ static void printword(Buf *b, Str s)
         }
     }
     putbyte(b, '"');
+}
+
+// What a command, which has no mistake, says after the module's name.
+static Str commandcall(Arena *a, Command *c)
+{
+    Words w    = commandwords(a, c->text);
+    iz    beg  = w.words[w.words.len - c->conf.nargs].end;
+    b32   in   = w.from >= beg;  // the input is among that
+    Str   head = trim(span(c->text.data+beg, c->text.data+(in ? w.from : c->text.len)));
+    Str   tail = in ? trim(cuthead(c->text, w.to)) : Str{};
+    return !head.len ? tail : !tail.len ? head : concat(a, concat(a, head, " "), tail);
+}
+
+// The same command with something else there: an export, and its arguments.
+// The command's input stays, unless they have one too. A quote that they leave
+// open is closed before that.
+static Str commandcalling(Arena *a, Command *c, Str call)
+{
+    Words w   = commandwords(a, c->text);
+    Words k   = commandwords(a, call);
+    iz    beg = w.words[w.words.len - c->conf.nargs].end;
+    Buf   b(a, c->text.len+call.len+8);
+    print(&b, takehead(c->text, beg));
+    print(&b, call.len ? Str(" ") : Str{});
+    print(&b, call);
+    if (w.from>=beg && !k.input.data) {
+        b32 open = k.words.len && k.words[k.words.len-1].open;
+        for (iz i = call.len; open && call[i-1]=='\\'; i--) {
+            putbyte(&b, '\\');  // twice before a quote
+        }
+        print(&b, open ? Str("\" ") : Str(" "));
+        print(&b, span(c->text.data+w.from, c->text.data+w.to));
+    }
+    return finish(&b);
 }
 
 
@@ -417,7 +458,8 @@ static void printvals(Buf *b, swashm_Val *v, iz n, b32 hex)
 // A number is itself. Any other is bytes that go in the module's memory, with
 // a zero after them, and what is passed is their address: @FILE is a file's,
 // [N] is so many zeros, and anything else is the text as it is, as is what
-// was in quotes. What begins as a number does but isn't one is a mistake.
+// begins with a quote. A file with a space is so @"FILE". What begins as a
+// number does but isn't one is a mistake.
 
 enum : iz { ARG_BYTES = (iz)1<<30, ARG_COUNT = 32 };
 

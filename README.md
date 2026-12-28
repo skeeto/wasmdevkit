@@ -112,9 +112,10 @@ wasm64.
 ## Debugging
 
 `wasm-debug` is a source-level debugger for WASI programs and freestanding
-modules. Its window has the source beside the disassembly, local variables,
-the call stack, breakpoints, and a console. Compile and link with `-g`, and
-give it the program's command as `wasm-run` takes it, except `-f`:
+modules. Its window has the source beside the disassembly, local and global
+variables, watches, the call stack, breakpoints, and a console. Compile and
+link with `-g`, and give it the program's command as `wasm-run` takes it,
+except `-f`:
 
     wasm-cc -g -o hello.wasm hello.c
     wasm-debug hello.wasm
@@ -124,8 +125,8 @@ the cursor, F5 runs to it, and F10 steps, from the start of `main` if the
 program isn't running. The command can be edited in the window, too, where
 `<FILE` makes a file the program's standard input. Otherwise, type its
 input in the console. Restarting loads the module again if it was rebuilt,
-and breakpoints follow their lines through edits. Each module's command and
-breakpoints are saved in `wasm-debug/` under `$XDG_CONFIG_HOME`,
+and breakpoints follow their lines through edits. Each module's command,
+breakpoints and watches are saved in `wasm-debug/` under `$XDG_CONFIG_HOME`,
 `$HOME/.config` or `%APPDATA%`, the first of these that is set. Naming only
 the module, as above, brings back its last command, arguments and all.
 
@@ -135,11 +136,23 @@ exports, followed by the arguments:
     wasm32-cc -g -o lib.wasm lib.c
     wasm-debug lib.wasm parse @input.txt 512 [4096]
 
-For a pointer, a number is the address itself, `@FILE` passes that of a
-file's contents, `[N]` that of N zero bytes, and any other text that of
-itself, all zero-terminated. In the window, quotes make a number text. When
-the module calls an import that nothing defines, the debugger stops, shows
-the arguments, and asks what to return.
+Without a name, the debugger asks for one as you run the module, and lists
+the exports. Ctrl+E calls another. For a pointer, a number is the address
+itself, `@FILE` passes that of a file's contents, `[N]` that of N zero
+bytes, and any other text that of itself, all zero-terminated. In the
+window, quotes make a number text, and `@"FILE"` may have spaces. When the
+module calls an import that nothing defines, the debugger stops, shows the
+arguments, and asks what to return.
+
+Values from C++'s library show what they hold, such as a string's text or a
+map's items. For types of your own, put rules in a file named `types.views`
+beside the module, or in a folder above it. See `wasm-debug/example.views`,
+which is under `src/` in the kit.
+
+The Watch pane takes expressions in C and C++, such as `((Node *)p)->len/2`
+or `map["key"].size()`, computed as the program would. They can't call its
+functions or change anything. `p,8` shows the 8 elements at a pointer, and
+`n,x` a number in hexadecimal. Shift+F9 adds the expression at the cursor.
 
 Optimized code works as well, though some of its variables will be gone.
 Above `-O0`, clang merges all the traps in a function, so with

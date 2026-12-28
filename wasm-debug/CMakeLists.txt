@@ -209,7 +209,8 @@ testprogram(session_test tests/session_test.cpp)
 testprogram(values_test tests/values_test.cpp)
 if(WIN32)
   # The program, driven by a script (tests/script.cpp), in a hidden window
-  windowprogram(window_test WASM_DEBUG_SCRIPT TESTS="${TESTS}")
+  windowprogram(window_test
+    WASM_DEBUG_SCRIPT PROSPERO_ARENACHECK=1 TESTS="${TESTS}")
 endif()
 
 # All of them from one kit, as another program of a name may come first
@@ -231,6 +232,7 @@ if(missing)
 else()
   set(guests)
   set(headers "${TESTS}/guests/exprs.h" "${TESTS}/guests/other.c"
+              "${TESTS}/guests/unit.c"
               "${TESTS}/guests/two.h" "${TESTS}/guests/more/two.h"
               "${TESTS}/guests/include/c++/shelf.h")
   # OUTPUT.wasm of a source by one of the kit's commands, with flags
@@ -262,6 +264,8 @@ else()
   guest(bump32  bump.c      wasm32-cc -g -O0)
   guest(bump64  bump.c      wasm64-cc -g -O0)
   guest(ctor    ctor.cpp    wasm32-c++ -g -O0)
+  guest(signs   signs.cpp   wasm32-c++ -g -O0)
+  guest(units   units.c     wasm-cc -g -O0 "${TESTS}/guests/unit.c")
   guest(bare    hello.c     wasm-cc -O2 -Wl,--strip-debug)
   guest(bare32  free.c      wasm32-cc -O1 -Wl,--strip-debug)
   guest(object  bytes.c     wasm32-cc -c)
@@ -368,6 +372,17 @@ else()
       set_tests_properties(window-${name} PROPERTIES WORKING_DIRECTORY "${GUESTS}"
         ENVIRONMENT "WASM_DEBUG_SCRIPT=${script};XDG_CONFIG_HOME=")
     endforeach()
+    # What is saved, by a window and then by another
+    set(saved "${GUESTS}/cfg/saved")
+    add_test(NAME saved COMMAND "${CMAKE_COMMAND}" -E rm -rf "${saved}")
+    set_tests_properties(saved PROPERTIES FIXTURES_SETUP saved)
+    foreach(script first then)
+      guesttest(saved-${script} window_test app-O0.wasm)
+      set_tests_properties(saved-${script} PROPERTIES WORKING_DIRECTORY "${GUESTS}"
+        FIXTURES_REQUIRED "guests;saved" ENVIRONMENT
+        "WASM_DEBUG_SCRIPT=${TESTS}/scripts/saved/${script}.txt;XDG_CONFIG_HOME=${saved}")
+    endforeach()
+    set_tests_properties(saved-then PROPERTIES DEPENDS saved-first)
     # It holds up whoever opens the file that these read
     set_tests_properties(guest-block guest-run guest-call guest-stress session
                          PROPERTIES RESOURCE_LOCK input.txt)

@@ -35,6 +35,7 @@ enum : i32 {    // a popup to open, at the next frame
     POP_NONE,
     POP_FILES,
     POP_GOTO,
+    POP_CALL,
     POP_KEYS,
     POP_ABOUT,
 };
@@ -56,8 +57,9 @@ struct Hover {      // the value of the name under the mouse
     i64           since;
     i64           seen;   // the last stop, and whether it moved since: else
     b32           moved;  //   it only rests there
-    i64           stop;
+    i64           stop;   // what the rows are of, as VarRows
     iz            frame;
+    i64           edits;
     Str           path;
     Slice<DwRow>  rows;
     Arena         mem;
@@ -110,7 +112,11 @@ struct Gui {
     Region        *linkmem;
     Slice<CodeRange> links;
     Hover          hover;
-    i32            varsel;     // the row that the user is at in Locals, from 1, or 0
+    i32            varsel[VARS_COUNT];  // the row that the user is at, from 1, or 0
+    b32            watchfocus; // the field for one more is to be given the keyboard
+    i32            watchseen;  // the id of the watch to bring into view, or 0
+    i32            watchnext;  // the row to be at, from 1, as the one there was removed
+    Str            menuexpr;   // what the source's menu is for, or null
     i64            stackat;    // the frame that the Call Stack showed last, by
     iz             stackframe; //   Stop.n and .frame
     i32            breaksel;   // the id of the Break or Answer that is selected, or 0
@@ -127,7 +133,10 @@ struct Gui {
     char           command[3<<15];  // the most that Windows has for one, as UTF-8
     char           find[256];
     char           input[1<<12];
-    char           wanted[256];    // a popup's
+    char           wanted[3<<15];  // a popup's, which may be some of the command,
+    b32            wantmore;       //   to go on with, its caret at the end,
+    Str            wantwhy;        //   and why that can't be had, or null
+    i64            calls;          // Session.asked, as this knows it
     char           answers[8][64]; // what an import is to return,
     bool           always;         //   at each call,
     i64            asked;          //   for this stop (Stop.n),
@@ -584,17 +593,17 @@ static void showmodule(Gui *g, Arena scratch)
 }
 
 // Take notice of what the session did since.
-static void catchup(Gui *g)
+static void catchup(Gui *g, Arena a)
 {
     Session *s = g->s;
     if (g->loads != s->loads) {
         g->loads = s->loads;
-        showmodule(g, g->frame);
+        showmodule(g, a);
         savesoon(g);  // the recent ones
     }
     if (g->shows != s->shows) {
         g->shows = s->shows;
-        showstop(g, g->frame);
+        showstop(g, a);
     }
     if (g->asked != s->stop.n) {
         enum : i32 { SHOWN = 3 };  // frames until the views, which come first, show the stop
@@ -723,4 +732,96 @@ static ListRow conrow(void *gui, Arena *a, i64 i)
         r.toks = t.end>t.beg ? push(a, r.toks, t) : r.toks;
     }
     return r;
+}
+
+
+// Expressions in a source
+
+// Where the bracket is whose other one is the last before an offset, or -1.
+static iz bracketof(Str s, iz end)
+{
+    i32 depth = 0;
+    for (iz i = end-1; i >= 0; i--) {
+        depth += cpin(")]}", s[i]) ? 1 : cpin("([{", s[i]) ? -1 : 0;
+        if (!depth) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// The path whose last name is under the mouse: of a->b[i].c, a->b if it's b,
+// and of (*p)->b all that. Null if it's no name, or that of a member of what
+// has none, as of what a call returns.
+static Str hoverpath(Str s, i32 off)
+{
+    if (off<0 || off>=s.len || !hlidchar(s[off])) {
+        return {};
+    }
+    ListWord w   = listword(s, off);
+    iz       beg = w.beg;
+    if (!hlidstart(s[beg])) {
+        return {};  // a number
+    }
+    for (;;) {
+        iz  k    = beg;
+        b32 name = k>=2 && s[k-1]==':' && s[k-2]==':';
+        b32 to   = k>=2 && s[k-1]=='>' && s[k-2]=='-';
+        b32 dot  = k>=1 && s[k-1]=='.';
+        if (!name && !to && !dot) {
+            break;
+        }
+        k -= dot ? 1 : 2;
+        while (k && s[k-1]==']') {  // past its indexes
+            k = bracketof(s, k);
+            if (k < 0) {
+                return {};
+            }
+        }
+        if (k && s[k-1]==')') {
+            beg = bracketof(s, k);
+            b32 call = beg>0 && (hlidchar(s[beg-1]) || cpin(")]", s[beg-1]));
+            return beg<0 || call ? Str{} : span(s.data+beg, s.data+w.end);
+        }
+        iz n = k;
+        for (; n && hlidchar(s[n-1]); n--) {}
+        if ((n==k || !hlidstart(s[n])) && !name) {
+            return {};
+        } else if (n==k || !hlidstart(s[n])) {
+            break;  // ::x
+        }
+        beg = n;
+    }
+    return span(s.data+beg, s.data+w.end);
+}
+
+// What there is to look at in a row of a source, at an offset: what is
+// selected, if it's in that, else the path there.
+static Str exprat(Listing *l, Str text, i64 row, i32 off)
+{
+    ListRange s = listrange(l);
+    s.off1 = s.off1<text.len ? s.off1 : (i32)text.len;  // another build's line may be shorter
+    if (listselecting(l) && s.row0==row && s.row1==row && off>=s.off0 && off<=s.off1) {
+        return trim(takehead(cuthead(text, s.off0), s.off1-s.off0));
+    }
+    return hoverpath(text, off);
+}
+
+static Str exprhere(Gui *g, Arena *a)  // at the source's cursor, or null
+{
+    Listing *l = indisasm(g) ? 0 : &g->front->list;
+    if (!l || l->cur>=l->nrows) {
+        return {};
+    }
+    Str text = l->row(l->ctx, a, l->cur).text;
+    i32 off  = l->off<text.len ? l->off : (i32)text.len;
+    Str r    = exprat(l, text, l->cur, off);
+    return r.len || !off ? r : exprat(l, text, l->cur, off-1);
+}
+
+static void showwatch(Gui *g, Str text)  // among the watches, where it's added unless it's there
+{
+    text = trim(text);
+    i32 id = watchnamed(g->s->watches, text);
+    g->watchseen = id ? id : watchadd(g->s, text);
 }

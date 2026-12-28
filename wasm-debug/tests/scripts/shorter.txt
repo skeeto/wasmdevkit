@@ -1,0 +1,26 @@
+# Another build, a line of which is shorter than what is selected in it
+# command: hello.wasm
+wait ready
+copy edit2/edit.c shorter/edit.c
+copy edit2/edit.wasm shorter/edit.wasm
+drop shorter/edit.wasm
+wait ready
+key Ctrl+G
+type 4
+key Enter
+key Home
+key Shift+End
+key Ctrl+C
+expect clip // What was here has moved down, and there is more of it.
+copy edit1/edit.c shorter/edit.c
+copy edit1/edit.wasm shorter/edit.wasm
+key Ctrl+Shift+F5
+wait ready
+expect state Exited with 9
+key Ctrl+C
+expect clip static int triple(int n)
+move 150 143
+frames 40
+expect hover 4:10 =
+key Shift+F9
+expect watches static int triple(int n)=

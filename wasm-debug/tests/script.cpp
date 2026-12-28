@@ -23,10 +23,12 @@
 //   scale N            of the display, in percent
 //   theme light|dark
 //   reset              the panes to where they are at first
+//   focus              the window has the keyboard again
 //   say TEXT           print it
 //   show WHAT          print: state, place, output, notice, title, command,
-//                      steps, vars, stack, breaks, cursor, views, sources,
-//                      hover, console, clip, input, find
+//                      steps, vars, globals, watches, stack, breaks, cursor,
+//                      views, sources, hover, console, clip, input, find,
+//                      wanted, why, exports, look
 //   expect WHAT TEXT   the same, compared: the program's exit status is how
 //                      many weren't as they should be
 //
@@ -160,9 +162,10 @@ static Str scriptwhat(Gui *g, Arena *a, Str what)  // null if it's nothing known
             print(&b, i ? Str("|") : Str{});
             print(&b, conline(&s->con, i));
         }
-    } else if (what == "vars") {
-        VarRows *v = sessionvars(s);
-        for (iz i = 0; i<v->rows.len && sessionshows(s); i++) {
+    } else if (what=="vars" || what=="globals" || what=="watches") {
+        i32      kind = what=="vars" ? VARS_LOCALS : what=="globals" ? VARS_GLOBALS : VARS_WATCHES;
+        VarRows *v    = sessionvars(s, kind);
+        for (iz i = 0; i<v->rows.len && (sessionshows(s) || kind==VARS_WATCHES); i++) {
             print(&b, i ? Str("|") : Str{});
             print(&b, v->rows[i].name);
             print(&b, v->changed[i] ? Str("*=") : Str("="));
@@ -210,6 +213,31 @@ static Str scriptwhat(Gui *g, Arena *a, Str what)  // null if it's nothing known
         return strof(g->input);
     } else if (what == "find") {
         return strof(g->find);
+    } else if (what == "look") {
+        print(&b, g->theme==THEME_DARK ? Str("dark, ") : g->theme==THEME_LIGHT ? Str("light, ")
+                                                                               : Str("as Windows, "));
+        print(&b, (i64)g->zoom);
+        print(&b, "%");
+    } else if (what == "wanted") {
+        return strof(g->wanted);
+    } else if (what == "why") {
+        return g->wantwhy.data ? g->wantwhy : Str("");
+    } else if (what=="exports" && callable(g)) {  // as listed for what is wanted
+        Module    *m    = module(g);
+        DwView     v    = moduletypes(m, a);
+        Str        text = trimleft(strof(g->wanted));
+        iz         past = 0;
+        Str        want = commandword(a, text, &past).text;
+        Slice<i32> list = exportslike(m->dbg.module, a, want, past<text.len);
+        for (iz i = 0; i < list.len; i++) {
+            swashm_Port p = swashm_exportinfo(m->dbg.module, list[i]);
+            Arena       t = *a;
+            Buf         r(&t, 256);
+            printsignature(&r, m, &v, &p);
+            print(&b, i ? Str("|") : Str{});
+            print(&b, fromswashm(p.name));
+            print(&b, clone(a, finish(&r)));
+        }
     } else if (what == "sources") {  // that are open, the front one with a *
         for (iz i = 0; i < g->views.len; i++) {
             View        *v = g->views[i];
@@ -375,6 +403,9 @@ static void scriptline(Script *x, Str line)
         for (i32 i = 0; i < 4; i++) {
             scriptframe(g);
         }
+    } else if (cmd == "focus") {
+        gui_input(g, INPUT_FOCUS);
+        scriptframe(g);
     } else if (cmd == "scale") {
         gui_scale(g, (f32)parseint(arg).val/100);
         scriptframe(g);

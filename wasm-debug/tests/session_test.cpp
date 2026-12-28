@@ -611,25 +611,25 @@ static void testprogram(Test *t)
     sessiongo(s, GO_ON);
     settle(s);
     expect(t, "program.on", variable(&a, s, "by"), "5");
-    VarRows *v = sessionvars(s);
+    VarRows *v = sessionvars(s, VARS_LOCALS);
     expect(t, "program.rows", istr(&a, v->rows.len), "3");
     expect(t, "program.unchanged", istr(&a, v->changed[0] + v->changed[1]), "0");
     sessiongo(s, GO_OVER);
     settle(s);
     expect(t, "program.over", place(&a, s), "session.cpp:12 scale");
-    v = sessionvars(s);
+    v = sessionvars(s, VARS_LOCALS);
     expect(t, "program.changed",
            istr(&a, v->rows.len==3 && v->changed[2] && !v->changed[0] && !v->changed[1]), "1");
     sessionlook(s, 1);
     expect(t, "program.up", place(&a, s), "session.cpp:18 mix");
     expect(t, "program.up.value", variable(&a, s, "v.y"), "1");
-    v = sessionvars(s);
+    v = sessionvars(s, VARS_LOCALS);
     expect(t, "program.up.rows", v->rows.len ? v->rows[0].name : Str{}, "v");
-    sessionexpand(s, "v", 50);
-    v = sessionvars(s);
+    sessionexpand(s, VARS_LOCALS, "v", 50);
+    v = sessionvars(s, VARS_LOCALS);
     expect(t, "program.open", v->rows.len>1 ? v->rows[1].path : Str{}, "v.x");
-    sessionexpand(s, "v", 0);
-    v = sessionvars(s);
+    sessionexpand(s, VARS_LOCALS, "v", 0);
+    v = sessionvars(s, VARS_LOCALS);
     expect(t, "program.close", v->rows.len>1 ? v->rows[1].name : Str{}, "a");
     sessiongo(s, GO_OUT);
     settle(s);
@@ -813,8 +813,21 @@ static void testexports(Test *t)
         b32 is  = find(got, all[i].end)>=0;
         expect(t, all[i].command, is ? all[i].end : got, all[i].end);
     }
-    // Its first line
+    // A file with a space in its name, and what is a text for its quotes
     Arena a = t->perm;
+    char  path[1<<10];
+    snprintf(path, sizeof(path), "%s/a file.txt", scratch);
+    os_writefile(s->os, a, strof(path), "seven b");
+    Str at = concat(&a, "bytes32.wasm length @\"", strof(path));
+    sessioncommand(s, s->cmd.folder, concat(&a, at, "\""));
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "exports.space", s->notice.len ? s->notice : s->result, "length returned 7");
+    sessioncommand(s, s->cmd.folder, "bytes32.wasm length \"@a b\"");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "exports.at", s->notice.len ? s->notice : s->result, "length returned 4");
+    // Its first line
     sessioncommand(s, s->cmd.folder, "ctor.wasm room 100");
     sessiongo(s, GO_OVER);
     settle(s);
@@ -1248,9 +1261,10 @@ static void testasks(Test *t)  // for input, without a wait
     sessionclose(s, 1000);
 }
 
-static Str marks(Arena *a, Session *s)  // the variables, with a * for those that changed
+// The variables, or what else shows, with a * for those that changed.
+static Str marks(Arena *a, Session *s, i32 kind = VARS_LOCALS)
 {
-    VarRows *v = sessionvars(s);
+    VarRows *v = sessionvars(s, kind);
     Buf      b(a);
     for (iz i = 0; i < v->rows.len; i++) {
         print(&b, i ? Str(" ") : Str{});
@@ -1304,6 +1318,367 @@ static void testmarks(Test *t)
     settle(s);
     expect(t, "marks.outer", marks(&a, s), "x=1 r*=201");
     sessionclose(s, 1000);
+}
+
+static void testglobals(Test *t)
+{
+    Arena    a = t->perm;
+    Session *s = start("marks.wasm");
+    breaksclear(s);
+    toggle(s, "marks.c", "peak = x + y");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "globals.again", marks(&a, s, VARS_GLOBALS), "peak=0");
+    sessionexpand(s, VARS_GLOBALS, "peak", 1);
+    expect(t, "globals.before", marks(&a, s, VARS_GLOBALS), "peak=0");
+    sessiongo(s, GO_OVER);
+    settle(s);
+    expect(t, "globals.after", marks(&a, s, VARS_GLOBALS), "peak*=229");
+    sessiongo(s, GO_OVER1);
+    settle(s);
+    expect(t, "globals.on", statename(s), "stopped");
+    expect(t, "globals.same", marks(&a, s, VARS_GLOBALS), "peak=229");
+    sessionclose(s, 1000);
+
+    // Those of each source are compared with what they were as it showed last
+    s = start("units.wasm");
+    breaksclear(s);
+    toggle(s, "units.c", "// at first");
+    toggle(s, "units.c", "// and then");
+    toggle(s, "unit.c",  "// in the other");
+    static Str const units[] = {"here=1", "away=10", "here*=2", "away*=11"};
+    for (i32 i = 0; i < countof(units); i++) {
+        sessiongo(s, GO_ON);
+        settle(s);
+        expect(t, concat(&a, "globals.unit", istr(&a, i)), marks(&a, s, VARS_GLOBALS), units[i]);
+    }
+    sessionclose(s, 1000);
+}
+
+static void testwatches(Test *t)
+{
+    Arena    a = t->perm;
+    Session *s = start("marks.wasm");
+    breaksclear(s);
+    watchesclear(s);
+    expect(t, "watches.none", marks(&a, s, VARS_WATCHES), "");
+    watchadd(s, " x ");
+    watchadd(s, "y + 1");
+    watchadd(s, "peak");
+    expect(t, "watches.blank", istr(&a, watchadd(s, "  ")), "0");
+    expect(t, "watches.ready", marks(&a, s, VARS_WATCHES), "x= y + 1= peak=");
+    toggle(s, "marks.c", "// both change");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "watches.first", marks(&a, s, VARS_WATCHES), "x=1 y + 1=3 peak=0");
+    sessiongo(s, GO_INTO);
+    settle(s);
+    Str in = marks(&a, s, VARS_WATCHES);
+    expect(t, "watches.in", in, "x=there is no x here y + 1=there is no y here peak=0");
+    sessiongo(s, GO_OUT);
+    settle(s);
+    expect(t, "watches.out", marks(&a, s, VARS_WATCHES), "x*=2 y + 1*=2 peak=0");
+    sessionhex(s, 1);
+    expect(t, "watches.hex", marks(&a, s, VARS_WATCHES), "x=0x2 y + 1=0x2 peak=0x0");
+    sessiongo(s, GO_OVER);
+    settle(s);
+    expect(t, "watches.hexed", marks(&a, s, VARS_WATCHES), "x=0x2 y + 1=0x2 peak=0x0");
+    sessionhex(s, 0);
+    expect(t, "watches.decimal", marks(&a, s, VARS_WATCHES), "x=2 y + 1=2 peak=0");
+
+    // One in a call that wasn't seen yet has its value at the last stop
+    watchesclear(s);
+    i32 r = watchadd(s, "n<2");
+    i32 n = watchadd(s, "n");
+    breaksclear(s);
+    toggle(s, "marks.c", "if (n < 2)");
+    sessionrestart(s);
+    settle(s);
+    expect(t, "watches.fact4", marks(&a, s, VARS_WATCHES), "n<2=false n=4");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "watches.fact3", marks(&a, s, VARS_WATCHES), "n<2=false n*=3");
+    sessionlook(s, 1);
+    expect(t, "watches.up", marks(&a, s, VARS_WATCHES), "n<2=false n=4");
+    sessionlook(s, 0);
+
+    // What is no call's own is compared with the last stop, in any call
+    Session *app = start("app-O0.wasm");
+    breaksclear(app);
+    watchesclear(app);
+    watchadd(app, "counter");
+    toggle(app, "app.cpp", "int t = twice(s)");
+    sessiongo(app, GO_ON);
+    settle(app);
+    expect(t, "watches.shared", marks(&a, app, VARS_WATCHES), "counter=0");
+    breaksclear(app);
+    toggle(app, "app.cpp", "return n + n");
+    sessiongo(app, GO_ON);
+    settle(app);
+    expect(t, "watches.shared.in", marks(&a, app, VARS_WATCHES), "counter*=1");
+    breaksclear(app);
+    sessiongo(app, GO_OUT);
+    settle(app);
+    expect(t, "watches.shared.out", marks(&a, app, VARS_WATCHES), "counter=1");
+    watchesclear(app);
+    sessionclose(app, 1000);
+
+    // As they are changed
+    watchset(s, n, "n*n");
+    watchset(s, r, "");
+    watchadd(s, "peak");
+    expect(t, "watches.edited", marks(&a, s, VARS_WATCHES), "n*n=9 peak=0");
+    expect(t, "watches.gone", istr(&a, watchof(s, r)!=0 || watchof(s, n)!=0), "0");
+    sessionend(s);
+    settle(s);
+    expect(t, "watches.over", marks(&a, s, VARS_WATCHES), "n*n= peak=");
+    watchadd(s, "a \\ b");
+    sessionclose(s, 1000);
+    s = start("marks.wasm");
+    expect(t, "watches.saved", marks(&a, s, VARS_WATCHES), "n*n= peak= a \\ b=");
+    watchset(s, s->watches[2].id, "x/2");
+    Session *other = start("marks.wasm");  // while the first is still there
+    expect(t, "watches.set", marks(&a, other, VARS_WATCHES), "n*n= peak= x/2=");
+    sessionclose(other, 1000);
+    watchset(s, s->watches[2].id, "");
+    other = start("marks.wasm");
+    expect(t, "watches.unset", marks(&a, other, VARS_WATCHES), "n*n= peak=");
+    sessionclose(other, 1000);
+    sessionchoose(s, "hello.wasm");
+    settle(s);
+    expect(t, "watches.other", istr(&a, s->watches.len), "0");
+    sessionclose(s, 1000);
+
+    // While it goes on they are what they were, and new ones have none yet
+    s = start("session-O0.wasm");
+    breaksclear(s);
+    watchesclear(s);
+    watchadd(s, "limit");
+    watchadd(s, "nosuch");
+    sessiongoto(s, {filenamed(s, "session.cpp"), 57, 0});
+    settle(s);
+    Str held = marks(&a, s, VARS_WATCHES);
+    expect(t, "watches.held", held, "limit=7 nosuch=there is no nosuch here");
+    sessiongo(s, GO_ON);
+    settleinput(s);
+    expect(t, "watches.runs", statename(s), "running");
+    watchadd(s, "sum");
+    Str runs = marks(&a, s, VARS_WATCHES);
+    expect(t, "watches.running", runs, "limit=7 nosuch=there is no nosuch here sum=");
+    sessionclose(s, 1000);
+
+    // Only the Locals show at its stops, and at the end they are what they were
+    s = start("marks.wasm");
+    breaksclear(s);
+    watchesclear(s);
+    watchadd(s, "x");
+    watchadd(s, "peak");
+    expect(t, "watches.before", marks(&a, s, VARS_WATCHES), "x= peak=");
+    for (i32 i = 0; i < 4; i++) {
+        sessiongo(s, GO_OVER);
+        settle(s);
+        sessionvars(s, VARS_LOCALS);
+        if (!i) {
+            expect(t, "watches.shown", marks(&a, s, VARS_WATCHES), "x=0 peak=0");
+        }
+    }
+    expect(t, "watches.behind", statename(s), "stopped");
+    sessionend(s);
+    settle(s);
+    expect(t, "watches.after", marks(&a, s, VARS_WATCHES), "x= peak=");
+    sessionclose(s, 1000);
+
+    // Those that a stop didn't show have nothing as it goes on from there
+    s = start("session-O0.wasm");
+    breaksclear(s);
+    watchesclear(s);
+    watchadd(s, "limit");
+    sessiongoto(s, {filenamed(s, "session.cpp"), 57, 0});
+    settle(s);
+    expect(t, "watches.once", marks(&a, s, VARS_WATCHES), "limit=7");
+    Str once = marks(&a, s, VARS_GLOBALS);
+    expect(t, "watches.once.globals", istr(&a, once.len>0), "1");
+    for (i32 i = 0; i < 2; i++) {
+        sessiongo(s, GO_OVER);
+        settle(s);
+        sessionvars(s, VARS_LOCALS);
+    }
+    sessiongo(s, GO_ON);
+    settleinput(s);
+    expect(t, "watches.unseen", marks(&a, s, VARS_WATCHES), "limit=");
+    expect(t, "watches.unseen.globals", marks(&a, s, VARS_GLOBALS), "");
+    sessionclose(s, 1000);
+
+    // Those of before there is any module stay, but for what it has already
+    copyfile(a, ".", "work", "marks.wasm");
+    os_.folder = strof(scratch);
+    for (i32 i = 0; i < 2; i++) {
+        s = newsession(&os_);
+        watchadd(s, "x + y");
+        sessionchoose(s, concat(&a, strof(scratch), "/work/marks.wasm"));
+        settle(s);
+        expect(t, "watches.early", marks(&a, s, VARS_WATCHES), "x + y=");
+        sessionclose(s, 1000);
+    }
+}
+
+static void testviews(Test *t)  // the user's rules for values, which they edit
+{
+    static Str const rule = "# Ours\nRing<*>\n    each[count] items[(head + $i)%$1]\n";
+    static Str const bare = "{items={10, 11, 12, 13}, head=3, count=3}";
+    Arena a = t->perm;
+    char  path[1<<10];
+    char  views[1<<10];
+    snprintf(path, sizeof(path), "%s/work/mine32.wasm", scratch);
+    snprintf(views, sizeof(views), "%s/types.views", scratch);
+    remove(views);
+    copyfile(t->room, ".", "work", "mine32.wasm");
+    Session *s = start("hello.wasm");
+    sessionchoose(s, strof(path));
+    settle(s);
+    breaksclear(s);
+    toggle(s, "mine.cpp", "stop(n);");
+    sessioncommand(s, s->cmd.folder, "mine32.wasm run 5");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "views.none", variable(&a, s, "ring"), bare);
+    expect(t, "views.rows", istr(&a, find(marks(&a, s), "ring={items=")>=0), "1");
+
+    os_writefile(s->os, a, strof(views), rule);
+    expect(t, "views.later", variable(&a, s, "ring"), bare);
+    sessionviews(s);
+    expect(t, "views.above", variable(&a, s, "ring"), "[3] {13, 10, 11}");
+    expect(t, "views.anew", istr(&a, find(marks(&a, s), "ring=[3] {13, 10, 11}")>=0), "1");
+    expect(t, "views.quiet", s->notice, "");
+
+    os_writefile(s->os, a, strof(views), "Ring<*>\n    frobnicate items\n");
+    sessionviews(s);
+    expect(t, "views.bad", variable(&a, s, "ring"), bare);
+    expect(t, "views.why", istr(&a, find(s->notice, "/types.views:2: ")>0), "1");
+    os_writefile(s->os, a, strof(views), rule);
+    sessionviews(s);
+    expect(t, "views.again", variable(&a, s, "ring"), "[3] {13, 10, 11}");
+    expect(t, "views.good", s->notice, "");
+
+    // However far above the module it is
+    static char const folder[] = "work/a/b/c/d/e/f/g/h/i/j";
+    char deep[1<<10];
+    snprintf(deep, sizeof(deep), "%s/%s/mine32.wasm", scratch, folder);
+    copyfile(t->room, ".", folder, "mine32.wasm");
+    Session *far = start("hello.wasm");
+    sessionchoose(far, strof(deep));
+    settle(far);
+    expect(t, "views.far", far->mod->views, strof(views));
+    sessionclose(far, 1000);
+
+    // To show in another way is no change
+    sessiongo(s, GO_OVER);
+    settle(s);
+    expect(t, "views.next", istr(&a, find(marks(&a, s), "ring=[3]")>=0), "1");
+    remove(views);
+    sessionviews(s);
+    expect(t, "views.unmarked", istr(&a, find(marks(&a, s), "ring={items=")>=0), "1");
+
+    // As some editors write it, and while one has it
+    os_writefile(s->os, a, strof(views), concat(&a, "\xef\xbb\xbf", cuthead(rule, 7)));
+    held = strof(views);
+    sessionviews(s);
+    expect(t, "views.held", istr(&a, find(s->notice, "can't be read")>0), "1");
+    held = {};
+    sessionviews(s);
+    expect(t, "views.bom", variable(&a, s, "ring"), "[3] {13, 10, 11}");
+    os_writefile(s->os, a, strof(views), rule);
+
+    // It's read as the module is, and as it begins
+    sessionclose(s, 1000);
+    s = start("hello.wasm");
+    sessionchoose(s, strof(path));
+    settle(s);
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "views.loaded", variable(&a, s, "ring"), "[3] {13, 10, 11}");
+    sessionend(s);
+    settle(s);
+    remove(views);
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "views.removed", variable(&a, s, "ring"), bare);
+
+    // Edited while it runs, it's read at the next stop
+    snprintf(path, sizeof(path), "%s/work/session-O0.wasm", scratch);
+    copyfile(t->room, ".", "work", "session-O0.wasm");
+    sessionchoose(s, strof(path));
+    settle(s);
+    breaksclear(s);
+    sessiongo(s, GO_ON);
+    settleinput(s);
+    toggle(s, "session.cpp", "int a = scale(v.x");
+    os_writefile(s->os, a, strof(views), "Vec\n    say point {x}/{y}\n");
+    sessionviews(s);
+    sessioninput(s, "3\n");
+    settle(s);
+    expect(t, "views.late", variable(&a, s, "v"), "point 0/0");
+
+    // The user's come before the library's
+    snprintf(path, sizeof(path), "%s/work/app-O0.wasm", scratch);
+    copyfile(t->room, ".", "work", "app-O0.wasm");
+    os_writefile(s->os, a, strof(views), "string say mine\n");
+    sessionchoose(s, strof(path));
+    settle(s);
+    breaksclear(s);
+    toggle(s, "app.cpp", "printf(\"%d %d %d %d %d %s\\n\"");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "views.typedef", variable(&a, s, "text"), "mine");
+    expect(t, "views.library", variable(&a, s, "list"), "[3] {3, 2, 1}");
+    os_writefile(s->os, a, strof(views), "std::basic_string<*> say mine too\n");
+    sessionviews(s);
+    expect(t, "views.first", variable(&a, s, "text"), "mine too");
+    sessionclose(s, 1000);
+    remove(views);
+}
+
+static void testasked(Test *t)  // whether it's for the user to say what to call
+{
+    Arena    a = t->perm;
+    Session *s = start("free32.wasm");
+    s->asks = 1;
+    i64 n = s->asked;
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "asked.none", istr(&a, s->asked-n), "1");
+    // While that is loaded, the command becomes another
+    sessioncommand(s, strof(guests), "bytes32.wasm");
+    sessiongo(s, GO_ON);
+    sessioncommand(s, strof(guests), "bytes32.wasm sum abc 3");
+    settle(s);
+    expect(t, "asked.edited", istr(&a, s->asked-n), "1");
+    sessionclose(s, 1000);
+}
+
+static void testcalls(Test *t)  // what a command has an export be called with
+{
+    static struct { Str command; Str call; Str other; } const all[] = {
+        {"lib.wasm",                    "",             "lib.wasm f 1"},
+        {"-d . lib.wasm add 1 2",       "add 1 2",      "-d . lib.wasm f 1"},
+        {"lib.wasm <in.txt",            "",             "lib.wasm f 1 <in.txt"},
+        {"<in.txt lib.wasm a",          "a",            "<in.txt lib.wasm f 1"},
+        {"lib.wasm add < in.txt 1 2",   "add 1 2",      "lib.wasm f 1 < in.txt"},
+        {"\"my lib.wasm\" g \"a b\" ", "g \"a b\"", "\"my lib.wasm\" f 1"},
+        {"-e A=\"1 2\" -- -x.wasm b",   "b",            "-e A=\"1 2\" -- -x.wasm f 1"},
+    };
+    for (iz i = 0; i < countof(all); i++) {
+        Arena   a = t->perm;
+        Command c = commandparse(&a, "C:/x", all[i].command);
+        expect(t, "calls.parse", c.err, "");
+        if (!c.err.len) {
+            expect(t, "calls.is", commandcall(&a, &c), all[i].call);
+            expect(t, "calls.other", commandcalling(&a, &c, "f 1"), all[i].other);
+        }
+    }
+    Arena   a = t->perm;
+    Command c = commandparse(&a, "C:/x", "lib.wasm <in.txt");
+    expect(t, "calls.open", commandcalling(&a, &c, "f \"1 2\\"), "lib.wasm f \"1 2\\\\\" <in.txt");
 }
 
 static void testagain(Test *t)  // a breakpoint on one of the lines that are alike
@@ -1738,7 +2113,7 @@ static void testbare(Test *t)  // no debug info at all
     settle(s);
     i64 now = s->mod->dbg.frames[0].frame.offset;
     expect(t, "bare.step", istr(&a, s->stop.halt==HALT_STEP && now>at && now<at+16), "1");
-    VarRows *v = sessionvars(s);
+    VarRows *v = sessionvars(s, VARS_LOCALS);
     expect(t, "bare.locals", istr(&a, v->rows.len>0), "1");
 
     // At an import's call, it's the caller that has a place
@@ -1814,6 +2189,11 @@ int main(int argc, char **argv)
         {"floods",    testfloods},
         {"asks",      testasks},
         {"marks",     testmarks},
+        {"globals",   testglobals},
+        {"watches",   testwatches},
+        {"views",     testviews},
+        {"calls",     testcalls},
+        {"asked",     testasked},
         {"again",     testagain},
         {"goals",     testgoals},
         {"moves",     testmoves},

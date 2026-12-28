@@ -17,7 +17,7 @@ enum : i32 {  // gui_input's kinds
     INPUT_WHEEL,
     INPUT_KEY,
     INPUT_TEXT,
-    INPUT_FOCUS,
+    INPUT_FOCUS,    // the window got the keyboard
     INPUT_OTHER,
 };
 

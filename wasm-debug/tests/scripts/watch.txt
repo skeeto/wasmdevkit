@@ -1,0 +1,106 @@
+# Watches, globals, hexadecimal, and what the menus have for them
+# command: app-O0.wasm
+wait ready
+expect watches
+key Ctrl+G
+type 78
+key Enter
+key Ctrl+F10
+wait paused
+expect globals counter=4
+# Typed, one after another
+click 157 584
+click 80 632
+type s + 1
+key Enter
+type list.size()
+key Enter
+expect watches s + 1=26|list.size()=3
+# From the source: what the mouse is on, then what the cursor is at
+click 131 243 right
+click 181 282
+frames 2
+expect watches s + 1=26|list.size()=3|v={x=3, y=4}
+click 117 471
+key Shift+F9
+expect watches s + 1=26|list.size()=3|v={x=3, y=4}|text="hi"
+key Shift+F9
+expect watches s + 1=26|list.size()=3|v={x=3, y=4}|text="hi"
+# From Locals
+click 33 584
+click 60 678 right
+click 120 737
+frames 2
+expect watches s + 1=26|list.size()=3|v={x=3, y=4}|text="hi"|s=25
+# In hexadecimal, and back
+click 33 584
+click 60 632 right
+click 120 718
+frames 2
+expect vars argc=0x1|v={x=0x3, y=0x4}|s=0x19|t=0x68|f=0x18|g=0x64|list=[3] {0x3, 0x2, 0x1}|text="hi"
+expect watches s + 1=0x1a|list.size()=0x3|v={x=0x3, y=0x4}|text="hi"|s=0x19
+click 60 632 right
+click 120 718
+frames 2
+expect watches s + 1=26|list.size()=3|v={x=3, y=4}|text="hi"|s=25
+# What is in one, and one that is edited
+click 157 584
+click 19 678
+frames 2
+expect watches s + 1=26|list.size()=3|v={x=3, y=4}|x=3|y=4|text="hi"|s=25
+click 80 632
+key Ctrl+A
+type s * 2
+key Enter
+expect watches s * 2=50|list.size()=3|v={x=3, y=4}|x=3|y=4|text="hi"|s=25
+# Those that go: the next one has the keyboard then
+click 250 655
+key Delete
+expect watches s * 2=50|v={x=3, y=4}|x=3|y=4|text="hi"|s=25
+key Down
+key Delete
+expect watches s * 2=50|text="hi"|s=25
+click 80 632
+key Ctrl+A
+key Delete
+key Enter
+expect watches text="hi"|s=25
+# A step, and the end
+key F10
+wait paused
+expect watches text*="hi!"|s=25
+# One after another by the same key
+click 250 632
+key Delete
+expect watches s=25
+key Delete
+expect watches
+# The cursor after a word
+key Ctrl+G
+type 78
+key Enter
+key Home
+key Home
+key Right
+key Right
+key Right
+key Right
+key Right
+key Right
+key Right
+key Right
+key Shift+F9
+expect watches text="hi!"
+key F5
+wait ready
+expect watches text=
+# What is selected shows its value under the mouse
+key Ctrl+G
+type 67
+key Enter
+key Ctrl+F10
+wait paused
+drag 171 243 235 243
+move 200 243
+frames 40
+expect hover 66:16 argc + 2=3

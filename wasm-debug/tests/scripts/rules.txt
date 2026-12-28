@@ -1,0 +1,40 @@
+# The user's rules for values, which are read again once the window has the
+# keyboard, and the value under the mouse with them
+# command: hello.wasm
+wait ready
+copy mine32.wasm rules/mine32.wasm
+copy @/rules/none.views rules/types.views
+drop rules/mine32.wasm
+wait ready
+key Ctrl+L
+key Ctrl+A
+type mine32.wasm run 5
+key Enter
+key Ctrl+P
+type mine.cpp
+key Enter
+frames 3
+key Ctrl+F
+type stop(n);
+key Enter
+key Escape
+key Ctrl+F10
+wait paused
+expect place mine.cpp:287 run
+key Shift+F9
+type ring
+key Enter
+key Escape
+expect watches ring={items={10, 11, 12, 13}, head=3, count=3}
+copy @/rules/ring.views rules/types.views
+expect watches ring={items={10, 11, 12, 13}, head=3, count=3}
+focus
+expect watches ring=[3] {13, 10, 11}
+expect notice
+copy @/rules/bad.views rules/types.views
+focus
+expect watches ring={items={10, 11, 12, 13}, head=3, count=3}
+copy @/rules/none.views rules/types.views
+focus
+expect watches ring={items={10, 11, 12, 13}, head=3, count=3}
+expect notice
