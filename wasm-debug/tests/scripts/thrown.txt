@@ -40,16 +40,16 @@ key Ctrl+C
 expect clip std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1|std::out_of_range "too far"  session.cpp:25  nothing  1|
 # Which ones stop it is in the menu as well
 click 150 12
-click 183 317
-click 402 357
+click 183 337
+click 402 377
 expect throws none: std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1|std::out_of_range "too far"  session.cpp:25  nothing  1
 click 150 12
-click 183 317
-click 402 337
+click 183 337
+click 402 357
 expect throws all: std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1|std::out_of_range "too far"  session.cpp:25  nothing  1
 click 150 12
-click 183 317
-click 450 317
+click 183 337
+click 450 337
 expect throws uncaught: std::out_of_range "too far"  session.cpp:25  session.cpp:35, catch (std::out_of_range)  1|std::out_of_range "too far"  session.cpp:25  nothing  1
 # Without debug info it goes to the instruction
 key Ctrl+L

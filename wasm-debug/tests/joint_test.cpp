@@ -192,7 +192,7 @@ static void startin(Con *c)
     Slice<DbgPoint>  all = {};
     Slice<DbgPlace> *l   = &c->dbg.places;
     for (iz i = 0; i < l->len; i++) {
-        all = push(&a, all, DbgPoint{l->data[i].file, l->data[i].line, 0, 0, REAL});
+        all = push(&a, all, DbgPoint{l->data[i].file, l->data[i].line, 0, 0, REAL, 0});
     }
     runpoints(&c->run, all);
     start(c);

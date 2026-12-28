@@ -28,7 +28,7 @@
 //   show WHAT          print: state, place, output, notice, title, command,
 //                      steps, vars, globals, watches, stack, breaks, cursor,
 //                      views, sources, hover, console, clip, input, find,
-//                      wanted, why, exports, look, throws, loose, docks
+//                      wanted, why, exports, functions, look, throws, loose, docks
 //   expect WHAT TEXT   the same, compared: the program's exit status is how
 //                      many weren't as they should be
 //
@@ -183,7 +183,7 @@ static Str scriptwhat(Gui *g, Arena *a, Str what)  // null if it's nothing known
         for (iz i = 0; i < s->breaks.len; i++) {
             Break *k = &s->breaks[i];
             print(&b, i ? Str("|") : Str{});
-            printplace(&b, k->path, breakline(k), k->at);
+            printbreak(&b, k);
             print(&b, k->off ? Str(" off") : Str{});
         }
     } else if (what == "hover") {
@@ -249,6 +249,12 @@ static Str scriptwhat(Gui *g, Arena *a, Str what)  // null if it's nothing known
         print(&b, "%");
     } else if (what == "wanted") {
         return strof(g->wanted);
+    } else if (what=="functions" && module(g)) {  // as listed for what is wanted
+        Slice<FnName *> list = funcslike(module(g), a, trim(strof(g->wanted)));
+        for (iz i = 0; i<list.len && i<5; i++) {
+            print(&b, i ? Str("|") : Str{});
+            print(&b, list[i]->name);
+        }
     } else if (what == "why") {
         return g->wantwhy.data ? g->wantwhy : Str("");
     } else if (what=="exports" && callable(g)) {  // as listed for what is wanted

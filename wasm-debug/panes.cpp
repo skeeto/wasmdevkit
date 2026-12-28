@@ -153,6 +153,7 @@ static void drawmenus(Gui *g, Arena a)
         menuitem(g, a, ACT_CALL);
         ImGui::Separator();
         menuitem(g, a, ACT_TOGGLE);
+        menuitem(g, a, ACT_FUNCTION);
         menuitem(g, a, ACT_ENABLE);
         menuitem(g, a, ACT_CLEAR);
         if (ImGui::BeginMenu("Stop at Exceptions", module(g)!=0)) {
@@ -1362,12 +1363,32 @@ static Str breaktext(Gui *g, Arena scratch, Break *b)  // what is there
         return trim(fromswashm(guestline(m->guest, m->rows[coderow(m, b->at)].ref)));
     } else if (b->at) {
         return {};
+    } else if (b->func.data && !b->points.len) {
+        return "This module has no such function";
+    } else if (b->func.data && b->file<0) {
+        return "It has no debug info";
+    } else if (b->func.data) {
+        return dbgtext(sourceline(sourceof(g, scratch, b->file), b->line));
     } else if (!b->stop) {
         return "There is no code here";
     } else if (b->file < 0) {
         return b->text;
     }
     return dbgtext(sourceline(sourceof(g, scratch, b->file), b->stop));
+}
+
+// Where a breakpoint on a function stops: "fib.cpp:12, and 2 more places".
+static Str breakwhere(Gui *g, Arena *a, Break *b)
+{
+    Buf r(a, 256);
+    Str path = b->file<0 ? Str{} : module(g)->dbg.src.files[b->file].path;
+    printplace(&r, path, b->line, b->points[0].at);
+    if (b->points.len > 1) {
+        print(&r, ", in ");
+        print(&r, (i64)b->points.len);
+        print(&r, " places");  // of overloads, and where it's inline
+    }
+    return finish(&r);
 }
 
 // Whether the row of a breakpoint or an answer is to go: by its key.
@@ -1395,16 +1416,19 @@ static b32 drawbreak(Gui *g, Arena a, Break *b)  // 1 if it's to be removed
     ImGui::PopStyleVar();
     ImGui::TableNextColumn();
     Buf p(&a, 128);
-    printplace(&p, b->path, breakline(b), b->at);
+    printbreak(&p, b);
     print(&p, "##place");
     pushmono(g);
-    ImGui::PushStyleColor(ImGuiCol_Text, b->off || (!b->at && !b->stop) ? pal->dim : pal->text);
+    ImGui::PushStyleColor(ImGuiCol_Text, b->off || !breakstops(b) ? pal->dim : pal->text);
     if (rowitem(g, cstr(&a, finish(&p)), g->breaksel==b->id,
                 ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_SelectOnNav)) {
         g->breaksel = b->id;
-        jump(g, a, {b->file, breakline(b), b->at}, 0);
+        i64 at = b->points.len && b->file<0 ? b->points[0].at : b->at;
+        jump(g, a, {b->file, breakline(b), at}, 0);
     }
-    if (b->path.data) {
+    if (b->func.data && b->points.len) {
+        tooltip(breakwhere(g, &a, b));
+    } else if (b->path.data) {
         tooltip(b->path);
     }
     if (beginrowmenu(g)) {
@@ -1417,7 +1441,7 @@ static b32 drawbreak(Gui *g, Arena a, Break *b)  // 1 if it's to be removed
     }
     remove |= rowdeleted(g, b->id);
     ImGui::TableNextColumn();
-    cell(g, b->off || (!b->at && !b->stop) ? pal->dim : pal->text, breaktext(g, a, b));
+    cell(g, b->off || !breakstops(b) ? pal->dim : pal->text, breaktext(g, a, b));
     ImGui::PopStyleColor();
     ImGui::PopFont();
     ImGui::PopID();
@@ -1460,7 +1484,7 @@ static void drawbreaks(Gui *g, Arena a)
         return;
     }
     if (!s->breaks.len && !s->answers.len) {
-        emptytext(g, "F9, or a click beside a line, sets a breakpoint");
+        emptytext(g, "F9, or a click beside a line, sets a breakpoint, and Ctrl+B one on a function");
     } else if (ImGui::BeginTable("##breaks", 3, tableflags)) {
         i32 fixed = ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize;
         ImGui::TableSetupScrollFreeze(0, 1);
@@ -2124,6 +2148,74 @@ static void popgoto(Gui *g, Arena a)
     ImGui::EndPopup();
 }
 
+// The functions with what the user typed in their names, the likeliest first.
+static Slice<FnName *> funcslike(Module *m, Arena *a, Str want)
+{
+    enum : iz { MOST = 1000 };  // of them that show
+    Slice<FnName>   all = m->funcs.names;
+    Slice<FnName *> r   = {};
+    Slice<FnName *> by[FN_RANKS] = {};
+    Arena           t   = carve(a, (iz)1<<20);
+    for (iz i = 0; i < all.len; i++) {
+        i32 rank = fnrank(&all[i], want);
+        if (rank>=0 && by[rank].len<MOST) {
+            by[rank] = push(&t, by[rank], &all[i]);
+        }
+    }
+    for (i32 k = 0; k < FN_RANKS; k++) {
+        for (iz i = 0; i<by[k].len && r.len<MOST; i++) {
+            r = push(a, r, by[k][i]);
+        }
+    }
+    return r;
+}
+
+static void popfunction(Gui *g, Arena a)  // for a breakpoint on one of the module's
+{
+    if (!beginpopup(g, "##function", POP_FUNC, 640, 420)) {
+        return;
+    }
+    b32             enter = popupfield(g, "Part of a function's name");
+    Str             want  = trim(strof(g->wanted));
+    Slice<FnName *> list  = {};
+    FnName         *pick  = 0;
+    if (module(g)) {
+        list = funcslike(module(g), &a, endswith(want, "()") ? cuttail(want, 2) : want);
+    }
+    if (enter) {
+        ImGui::SetKeyboardFocusHere(-1);  // for another try, if there's none
+        pick = list.len ? list[0] : 0;
+    }
+    ImGui::BeginChild("##list", v2(0, 0), ImGuiChildFlags_NavFlattened);
+    pushmono(g);
+    for (iz i = 0; i < list.len; i++) {
+        FnName *f = list[i];
+        ImGui::PushID((i32)i);
+        pick = ImGui::Selectable("##func", false, ImGuiSelectableFlags_AllowOverlap) ? f : pick;
+        ImGui::SameLine(0, 0);
+        textcol(f->own ? g->pal->text : g->pal->dim, f->name);
+        if (f->file >= 0) {
+            Arena t = a;
+            Buf   b(&t, 128);
+            printplace(&b, module(g)->dbg.src.files[f->file].path, f->line, 0);
+            ImGui::SameLine(0, u(g, 16));
+            textcol(g->pal->dim, finish(&b));
+        }
+        ImGui::PopID();
+    }
+    ImGui::PopFont();
+    if (!list.len) {
+        textcol(g->pal->dim, "None");
+    }
+    ImGui::EndChild();
+    if (pick && module(g)) {
+        g->breaksel = breakfunction(g->s, pick->name);
+        selecttab("Breakpoints");
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
 static void keyrow(Gui *g, Str key, Str what)
 {
     ImGui::TableNextRow();
@@ -2260,6 +2352,7 @@ static void drawui(Gui *g, Arena a)
     drawnothing(g, a, mid);
     popfiles(g, a);
     popgoto(g, a);
+    popfunction(g, a);
     popcall(g, a);
     popkeys(g);
     popabout(g);

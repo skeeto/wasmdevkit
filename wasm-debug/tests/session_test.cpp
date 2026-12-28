@@ -27,6 +27,7 @@ struct Os {
 
 #include "platform.cpp"
 #include "highlight.cpp"
+#include "functions.cpp"
 #include "module.cpp"
 #include "console.cpp"
 #include "command.cpp"
@@ -2053,6 +2054,135 @@ static i32 stopsof(Session *s)  // how often a run stops
 
 // The lines of a library's, which breakpoints have by instruction, and places
 // to run to that are no lines of code or have a breakpoint that is off.
+// Run, and count its stops in calls of a function: each is to be in the first
+// frame. -1 for another stop.
+static i32 callsof(Session *s, Str name)
+{
+    i32 r = 0;
+    sessiongo(s, GO_ON);
+    settle(s);
+    for (; statename(s)=="stopped" && r>=0 && r<1000; r++) {
+        if (s->stop.first || s->stop.names[0]!=name) {
+            printf("    in %.*s\n", (int)s->stop.names[0].len, s->stop.names[0].cdata);
+            r = -2;
+        }
+        sessiongo(s, GO_ON);
+        settle(s);
+    }
+    sessionend(s);
+    settle(s);
+    return r;
+}
+
+// A breakpoint on a function stops each of its calls once, inlined or not,
+// though it begins with a loop. The guest counts those itself.
+static void testfunctions(Test *t)
+{
+    static struct { Str name; i32 count; } const all[] = {
+        {"turns", 0},             {"whiles", 1},              {"endless", 2},
+        {"geo::area", 3},         {"geo::Shape::Shape", 4},   {"geo::Shape::sides", 5},
+        {"geo::Square::sides", 6}, {"geo::Shape::grow", 7},   {"twice", 8},
+        {"outer", 9},             {"fall", 11},               {"sum", 12},
+    };
+    static char const *const levels[] = {"O0", "Og", "O1", "O2", "O3", "Os", "lto"};
+    for (iz k = 0; k < countof(levels); k++) {
+        Arena a = t->perm;
+        char  name[64];
+        snprintf(name, sizeof(name), "funcs-%s.wasm", levels[k]);
+        Session *s = start(strof(name));
+        breaksclear(s);
+        sessiongo(s, GO_ON);
+        settle(s);
+        Str counts = clone(&a, conline(&s->con, 1));
+        for (iz i = 0; i < countof(all); i++) {
+            Arena b    = a;
+            Str   want = counts;
+            if (i==8 && !strcmp(levels[k], "lto")) {
+                continue;  // twice: two of its calls became one
+            }
+            for (i32 n = 0; n < all[i].count; n++) {
+                want = cut(want, ' ').tail;
+            }
+            breaksclear(s);
+            breakfunction(s, all[i].name);
+            i32 n = callsof(s, fnbase(all[i].name));
+            snprintf(name, sizeof(name), "functions.%s.%.*s", levels[k],
+                     (int)all[i].name.len, all[i].name.cdata);
+            expect(t, strof(name), istr(&b, n), cut(want, ' ').head);
+        }
+        breaksclear(s);
+        sessionclose(s, 1000);
+    }
+
+    // Past the prologue, where its parameters are set, each with its own count
+    Arena    a = t->perm;
+    Session *s = start("funcs-O0.wasm");
+    breakfunction(s, "fall");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "functions.at", place(&a, s), concat(&a, textplace(&a, s, "funcs.cpp", "counts[11]++;"),
+                                                   " fall"));
+    expect(t, "functions.param", variable(&a, s, "n"), "6");
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "functions.again", variable(&a, s, "n"), "5");
+    sessiongo(s, GO_OUT);       // stops in the next call on the way
+    settle(s);
+    expect(t, "functions.out", variable(&a, s, "n"), "4");
+    breakset(s, &s->breaks[0], 0);
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "functions.off", s->result, "Exited with 0");
+
+    // Set again it's the same one, on. One set as the guest is stopped works
+    breakfunction(s, "fall");
+    expect(t, "functions.one", istr(&a, s->breaks.len*10 + s->breaks[0].off), "10");
+    sessiongo(s, GO_ON);
+    settle(s);
+    breaksclear(s);
+    breakfunction(s, "printf");  // which has no debug info, and is stopped in
+    sessiongo(s, GO_ON);
+    settle(s);
+    expect(t, "functions.libc", s->stop.names.len && !s->stop.first ? s->stop.names[0] : Str{},
+           "printf");
+    sessionend(s);
+    settle(s);
+    breakfunction(s, "nosuch");
+    expect(t, "functions.none", istr(&a, s->breaks[1].points.len), "0");
+    sessionclose(s, 1000);
+
+    // As it's begun another day
+    s = start("funcs-O0.wasm");
+    expect(t, "functions.saved", istr(&a, s->breaks.len), "2");
+    expect(t, "functions.name", s->breaks.len ? s->breaks[0].func : Str{}, "printf");
+    expect(t, "functions.finds", istr(&a, s->breaks.len ? s->breaks[0].points.len : -1), "1");
+    breaksclear(s);
+    sessionclose(s, 1000);
+
+    // In another build of the module
+    char path[1<<10];
+    snprintf(path, sizeof(path), "%s/work/edit.wasm", scratch);
+    copyfile(t->room, "edit1", "work", "edit.c");
+    copyfile(t->room, "edit1", "work", "edit.wasm");
+    s = start("hello.wasm");
+    sessionchoose(s, strof(path));
+    settle(s);
+    breaksclear(s);
+    breakfunction(s, "triple");
+    expect(t, "functions.first", istr(&a, s->breaks[0].points.len), "1");
+    i64 was = s->breaks[0].points.len ? s->breaks[0].points[0].at : 0;
+    nap(1100);                  // so that its time is another
+    copyfile(t->room, "edit2", "work", "edit.c");
+    copyfile(t->room, "edit2", "work", "edit.wasm");
+    sessionrestart(s);
+    settle(s);
+    expect(t, "functions.built", sessionframe(s) ? sessionframe(s)->name : Str{}, "triple");
+    b32 is = s->breaks[0].points.len && s->breaks[0].points[0].at!=was;
+    expect(t, "functions.moved", istr(&a, is), "1");
+    breaksclear(s);
+    sessionclose(s, 1000);
+}
+
 static void testlibrary(Test *t)
 {
     static struct { Str line; Str stops; } lines[] = {
@@ -2571,6 +2701,7 @@ int main(int argc, char **argv)
         {"held",      testheld},
         {"amid",      testamid},
         {"library",   testlibrary},
+        {"functions", testfunctions},
         {"style",     teststyle},
         {"traps",     testtraps},
         {"throws",    testthrows},

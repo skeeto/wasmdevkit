@@ -17,6 +17,7 @@ enum : i32 {  // in the order that Help lists their keys
     ACT_RUNTO,
     ACT_CALL,       // an export
     ACT_TOGGLE,     // a breakpoint
+    ACT_FUNCTION,   // one on a function
     ACT_ENABLE,
     ACT_CLEAR,
     ACT_WATCH,
@@ -138,6 +139,8 @@ static Action action(Gui *g, i32 id)
         return {"Call Export...", "Ctrl+E", CTRL|ImGuiKey_E, callable(g), "Call an Export"};
     case ACT_TOGGLE:
         return {"Toggle Breakpoint", "F9", ImGuiKey_F9, code};
+    case ACT_FUNCTION:
+        return {"Function Breakpoint...", "Ctrl+B", CTRL|ImGuiKey_B, mod, "New Function Breakpoint"};
     case ACT_ENABLE:
         return {b && b->off ? "Enable Breakpoint" : "Disable Breakpoint", "Ctrl+F9",
                 CTRL|ImGuiKey_F9, b != 0, "Disable, Enable Breakpoint"};
@@ -411,6 +414,7 @@ static void act(Gui *g, Arena a, i32 id)
     case ACT_RUNTO:     dorunto(g, a);                          break;
     case ACT_CALL:      docallanother(g, a);                    break;
     case ACT_TOGGLE:    breaktoggle(s, cursor(g));              break;
+    case ACT_FUNCTION:  askwhere(g, POP_FUNC);                  break;
     case ACT_ENABLE:    doenable(g);                            break;
     case ACT_CLEAR:     breaksclear(s);                         break;
     case ACT_WATCH:     dowatch(g, a);                          break;

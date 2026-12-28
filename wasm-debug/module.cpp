@@ -51,6 +51,7 @@ struct Module {
     Slice<CodeRow>     rows;
     Source            *sources;  // as many as LineInfo.files
     i64                main;     // where its main begins, or else its _start, or 0
+    FnTable            funcs;    // by name
     Str                views;    // the user's rules for values, or null if there
     Stamp              viewstamp; //  are none, their file's as it was read,
     Str                viewerr;  //   and why they aren't in use, or null
@@ -697,6 +698,7 @@ static Module *moduleload(Os *os, Str path)
     m->exports = wasmexports(m->dbg.wasm, &m->perm, 0);
     m->code    = guestlisting(m->guest);
     m->main    = modulemain(m);
+    m->funcs   = fntable(&m->dbg, &m->perm, newarena(m->run.work));
     moduleviews(os, m, newarena(m->run.work));
     modulerows(m);
     return m;

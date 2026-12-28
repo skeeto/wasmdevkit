@@ -130,16 +130,18 @@ takes it, except `-f`:
     wasm-cc -g -o hello.wasm hello.c
     wasm-debug hello.wasm
 
-The keys are Visual Studio's, and F1 lists them. F9 sets a breakpoint at
-the cursor, F5 runs to it, and F10 steps, from the start of `main` if the
-program isn't running. The command can be edited in the window, too, where
-`<FILE` makes a file the program's standard input. Otherwise, type its
-input in the console. Restarting loads the module again if it was rebuilt,
-and breakpoints follow their lines through edits. Each module's command,
-breakpoints, watches and choice of exceptions to stop at are saved in
-`wasm-debug/` under `$XDG_CONFIG_HOME`, `$HOME/.config` or `%APPDATA%`, the
-first of these that is set. Naming only the module, as above, brings back its
-last command, arguments and all.
+The keys are Visual Studio's, and F1 lists them. F9 sets a breakpoint at the
+cursor, F5 runs to it, and F10 steps, from the start of `main` if the
+program isn't running. Ctrl+B sets one on a function by its name, for all
+its overloads, and stops at each call, even where that was inlined. The
+command can be edited in the window, too, where `<FILE` makes a file the
+program's standard input. Otherwise, type its input in the console.
+Restarting loads the module again if it was rebuilt, and breakpoints follow
+their lines through edits. Each module's command, breakpoints, watches and
+choice of exceptions to stop at are saved in `wasm-debug/` under
+`$XDG_CONFIG_HOME`, `$HOME/.config` or `%APPDATA%`, the first of these that
+is set. Naming only the module, as above, brings back its last command,
+arguments and all.
 
 A freestanding module or a reactor has no `_start`, so name one of its
 exports, followed by the arguments:

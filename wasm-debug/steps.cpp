@@ -63,7 +63,8 @@ struct DbgPoint {
     i64 at;    // or an instruction's offset, else 0
     b32 off;
     i32 id;    // the user's
-};
+    i32 call;  // which of the calls inlined there that is the beginning of, in
+};             //   DwInfo.calls and one, or 0 for the innermost
 
 struct DbgSpot {  // where something is, for as long as the module is there
     i64 at;       // its offset, or 0 for nowhere
@@ -456,6 +457,18 @@ static b32 dbghit(Dbg *d, i64 at, DbgPlace *l)
     return r;
 }
 
+// Which of the calls at an instruction its breakpoint stopped the guest in.
+static i32 dbghitcall(Dbg *d, i64 at)
+{
+    for (iz i = 0; i < d->points.len; i++) {
+        DbgPoint *b = &d->points[i];
+        if (b->at==at && b->id==d->haltpoint && b->call) {
+            return b->call - 1;
+        }
+    }
+    return DBG_INNER;
+}
+
 // What the guest does at a site it came to.
 struct DbgCome {
     i32 kind;  // HALT_* if it stops, and which of the calls there it is in
@@ -504,6 +517,7 @@ static DbgCome dbgarrive(Dbg *d, swashm_Frame *f, i32 marks, b32 ends)
     r.call = DBG_INNER;
     if (marks&MARK_ADDR && dbghit(d, f->offset, 0)) {
         r.kind = HALT_BREAK;
+        r.call = dbghitcall(d, f->offset);
         return r;
     }
     b32 ask = ends && d->step.how;

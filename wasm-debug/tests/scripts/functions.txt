@@ -1,0 +1,39 @@
+# Breakpoints on functions, by the name
+# command: funcs-O2.wasm
+wait ready
+key Ctrl+B
+type tw
+# The user's own that begin so come first
+expect functions twice
+key Enter
+expect breaks twice()
+key Ctrl+B
+# The name itself before others that it's in, and the last try is gone
+expect wanted
+type area
+expect functions geo::area
+key Enter
+key Ctrl+B
+type most
+key Enter
+expect breaks twice()|geo::area()|most<double>()
+# None has that name, so it stays for another try
+key Ctrl+B
+type zzz
+key Enter
+expect wanted zzz
+frames 2
+key Ctrl+A
+type printf
+expect functions printf|printf_core|vfprintf
+key Escape
+expect breaks twice()|geo::area()|most<double>()
+key F5
+wait paused
+expect state Paused at a breakpoint
+expect place funcs.cpp:63 twice
+key Ctrl+Shift+F9
+expect breaks
+key F5
+wait ready
+expect state Exited with 0

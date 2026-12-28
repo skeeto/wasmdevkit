@@ -10,6 +10,7 @@
 #include "engine.cpp"
 #include "platform.cpp"
 #include "highlight.cpp"
+#include "functions.cpp"
 #include "module.cpp"
 #include "console.cpp"
 #include "command.cpp"

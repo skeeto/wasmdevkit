@@ -63,6 +63,7 @@ struct Near {        // the lines around one, as hashes, 0 for one that says lit
 struct Break {
     i32 id;
     b32 off;
+    Str func;  // the function whose calls it stops, or null: then it's on a line
     Str path;  // its source's, as the debug info has it, or null: then it's
     i64 at;    //   on the instruction at this offset
     i32 line;  // where the user has it. It follows edits
@@ -71,6 +72,7 @@ struct Break {
     // In this build
     i32 file;  // in LineInfo.files, or -1
     i32 stop;  // the line that it stops at, or 0
+    Slice<DbgPoint> points;  // of a function, whose file and line are above
 };
 
 struct Answer {      // of an import that nothing defines, at each call, unasked
@@ -341,7 +343,9 @@ static void sessionsave(Session *s)
     printpair(&b, "command", s->lasttext);
     for (iz i = 0; i < s->breaks.len; i++) {
         Break *k = &s->breaks[i];
-        if (k->path.data) {
+        if (k->func.data) {
+            printpair(&b, "function", k->func);
+        } else if (k->path.data) {
             printpair(&b, "break", k->path);
             printpair(&b, "line",  (i64)k->line);
             printpair(&b, "text",  k->text);
@@ -410,6 +414,11 @@ static Saved sessionsaved(Session *s, Arena *a, Str module, u64 build)
             b.path   = clone(&s->perm, v);
             r.breaks = push(a, r.breaks, b);
             skip     = 0;
+        } else if (p.key=="function" && v.len) {
+            Break b = {};
+            b.func   = clone(&s->perm, v);
+            r.breaks = push(a, r.breaks, b);
+            skip     = 0;
         } else if (p.key == "at") {
             Break b = {};
             b.at     = parseint(v).val;
@@ -467,7 +476,7 @@ static Slice<DbgPoint> linepoints(Session *s, Arena *a, Slice<DbgPoint> r, DbgPo
     }
     Slice<u32> at = linestarts(s->mod, a, p.file, p.line);
     for (iz i = 0; i < at.len; i++) {
-        r = push(a, r, DbgPoint{-1, 0, at[i], p.off, p.id});
+        r = push(a, r, DbgPoint{-1, 0, at[i], p.off, p.id, 0});
     }
     return r;
 }
@@ -483,8 +492,14 @@ static void breaksend(Session *s)  // tell the guest
     }
     for (iz i = 0; i < s->breaks.len; i++) {
         Break *b = &s->breaks[i];
+        for (iz k = 0; k<b->points.len && r.len<=RUN_POINTS; k++) {
+            DbgPoint p = b->points[k];
+            p.off = b->off;
+            p.id  = b->id;
+            r = push(&a, r, p);
+        }
         if (b->stop || b->at) {
-            r = linepoints(s, &a, r, DbgPoint{b->file, b->stop, b->at, b->off, b->id});
+            r = linepoints(s, &a, r, DbgPoint{b->file, b->stop, b->at, b->off, b->id, 0});
         }
     }
     if (r.len > RUN_POINTS) {
@@ -641,11 +656,28 @@ static i32 libraryline(Source *src, i32 line)
     return 0;
 }
 
+// Find where the calls of a breakpoint's function begin in this build.
+static void breakfind(Session *s, Break *b)
+{
+    Module *m = s->mod;
+    FnName *f = fnfind(&m->funcs, b->func);
+    b->file   = f ? f->file : -1;
+    b->line   = f ? f->line : 0;
+    b->points = {};
+    if (f) {
+        b->points = fnpoints(&m->dbg, &m->funcs, f, &s->perm, newarena(s->work));
+    }
+}
+
 // Find where a breakpoint goes in this build: with edited, that isn't the
 // one that it was set in, whose source was may be, if it's still there.
 static void breakplace(Session *s, Break *b, b32 edited, Source *was = 0)
 {
     Module *m = s->mod;
+    if (b->func.data) {
+        breakfind(s, b);
+        return;
+    }
     b->file = b->path.data ? linesource(&m->dbg.src, b->path) : -1;
     b->stop = 0;
     if (b->file < 0) {
@@ -672,6 +704,11 @@ static void breakplace(Session *s, Break *b, b32 edited, Source *was = 0)
 static i32 breakline(Break *b)  // where it shows
 {
     return b->stop ? b->stop : b->line;
+}
+
+static b32 breakstops(Break *b)  // whether there is code for it to stop at
+{
+    return b->at || b->stop || b->points.len;
 }
 
 static Break *breakat(Session *s, Spot to)
@@ -753,6 +790,23 @@ static void breakset(Session *s, Break *b, b32 on)
 {
     b->off = !on;
     breakschanged(s);
+}
+
+// Stop at each call of the function of a name, as the module's table has it.
+// The breakpoint's id: there is one at most for each function.
+static i32 breakfunction(Session *s, Str name)
+{
+    for (iz i = 0; i < s->breaks.len; i++) {
+        if (s->breaks[i].func.data && s->breaks[i].func==name) {
+            breakset(s, &s->breaks[i], 1);
+            return s->breaks[i].id;
+        }
+    }
+    Break b = {};
+    b.func = clone(&s->perm, name);
+    breakplace(s, &b, 0);
+    breakadd(s, b);
+    return s->breakids;
 }
 
 static void breaksclear(Session *s)
@@ -875,7 +929,7 @@ static iz sessionfirst(Session *s)
     b32  exact = d->halt==HALT_STEP && s->how>=GO_OVER1 && s->how<=GO_OUT1;
     for (iz i = 0; i<s->breaks.len && d->halt==HALT_BREAK; i++) {
         Break *b = &s->breaks[i];
-        exact |= b->id==d->haltpoint && byinstructions(s, b->file, b->at);
+        exact |= b->id==d->haltpoint && (b->func.data || byinstructions(s, b->file, b->at));
     }
     exact |= s->stop.once && byinstructions(s, s->once.file, s->once.at);
     exact |= dbgmerged(d);  // its caller has a line, but isn't where it trapped
@@ -1085,6 +1139,16 @@ static void printplace(Buf *b, Str path, i32 line, i64 at)
     } else if (at > 0) {
         print(b, "0x");
         printhex(b, (u64)at, 6);
+    }
+}
+
+static void printbreak(Buf *b, Break *k)  // what it's on
+{
+    if (k->func.data) {
+        print(b, k->func);
+        print(b, find(k->func, "(")<0 ? Str("()") : Str{});  // the linker's names have it
+    } else {
+        printplace(b, k->path, breakline(k), k->at);
     }
 }
 
@@ -1677,7 +1741,7 @@ static b32 sessiontogoal(Session *s)
     s->goal = {};
     s->once = {};
     if (is) {
-        s->once = {b.file, b.stop, b.at, 0, BREAK_ONCE};
+        s->once = {b.file, b.stop, b.at, 0, BREAK_ONCE, 0};
     } else if (some) {
         sessiontell(s, b.at ? Str("That instruction was in another build of the module.")
                             : Str("There is no code on that line, nor soon after it."));

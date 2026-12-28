@@ -36,6 +36,7 @@ enum : i32 {    // a popup to open, at the next frame
     POP_FILES,
     POP_GOTO,
     POP_CALL,
+    POP_FUNC,
     POP_KEYS,
     POP_ABOUT,
 };
