@@ -1,3 +1,4 @@
+# wasm-debug/CMakeLists.txt has VERSION, too, for builds of its own.
 ARG VERSION=0.1.0 \
     PREFIX=/wasmdevkit \
     LLVM_VERSION=23.1.8
@@ -75,6 +76,18 @@ ADD --checksum=sha256:$SWASHM_SHA256 \
     https://github.com/skeeto/swashm/releases/download/v$SWASHM_VERSION/swashm-$SWASHM_VERSION.tar.gz ./
 RUN mkdir swashm \
  && tar xzf swashm-$SWASHM_VERSION.tar.gz -C swashm --strip-components=1
+
+# Dear ImGui's docking branch at v1.93.0-docking, for wasm-debug. For builds
+# of its own, wasm-debug/CMakeLists.txt pins this and Swashm, too. It checks
+# the archives, so its versions and hashes must be the ones here.
+FROM base AS dl-imgui
+ARG IMGUI_COMMIT=b916186e66aa3c02b72c6ca17455516512ed8049 \
+    IMGUI_SHA256=a8e9ed7adb544e2d528722e96a229272716fb9e220a4b9e2ceee5469d548f562
+WORKDIR /dl
+ADD --checksum=sha256:$IMGUI_SHA256 \
+    https://github.com/ocornut/imgui/archive/$IMGUI_COMMIT.tar.gz ./
+RUN mkdir imgui \
+ && tar xzf $IMGUI_COMMIT.tar.gz -C imgui --strip-components=1
 
 FROM base AS dl-7z
 ARG Z7_VERSION=2301 \
@@ -264,6 +277,17 @@ RUN --network=none cmake -G Ninja -S /dl/binaryen -B . \
         -DINSTALL_LIBS=OFF \
  && ninja wasm-binaryen
 
+# Native wat2wasm, for wasm-debug's tests
+FROM base AS native-wabt
+COPY --from=dl-wabt /dl/wabt /dl/wabt
+WORKDIR /x-wabt
+RUN --network=none cmake -G Ninja -S /dl/wabt -B . \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_LIBWASM=OFF \
+        -DBUILD_TESTS=OFF \
+        -DUSE_INTERNAL_SHA256=ON \
+ && ninja wat2wasm
+
 # Linux mirror of the Windows kit: the same configuration files beside the
 # native clang, plus the command names the Windows launchers provide. On
 # Linux clang reads its target from argv[0], so wasm-cc, whose name has no
@@ -271,6 +295,7 @@ RUN --network=none cmake -G Ninja -S /dl/binaryen -B . \
 FROM sysroot AS test
 COPY --from=dl-wasmtime /dl/wasmtime/wasmtime /usr/local/bin/
 COPY --from=native-binaryen /x-binaryen/bin/wasm-binaryen /native/bin/
+COPY --from=native-wabt /x-wabt/wat2wasm /native/bin/
 COPY --from=dl-swashm /dl/swashm /dl/swashm
 RUN --network=none cmake -G Ninja -S /dl/swashm -B /x-swashm \
         -DCMAKE_BUILD_TYPE=Release \
@@ -296,6 +321,18 @@ RUN sh $PREFIX/src/cfg/generate.sh . $(clang -dumpversion | cut -d. -f1) \
 COPY share/cmake/ /native/share/cmake/
 COPY tests/ /tests/
 RUN --network=none sh /tests/run.sh
+
+# wasm-debug's tests, on programs that this clang compiles, so that a change
+# of the toolchain that breaks debug info, or the debugger, shows. All of it
+# is portable but the window.
+COPY wasm-debug/ $PREFIX/src/wasm-debug/
+RUN --network=none cmake -G Ninja -S $PREFIX/src/wasm-debug -B /x-wasm-debug \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_CXX_COMPILER=g++ \
+        -DDEPS=LOCAL \
+        -DDEPS_DIR=/dl \
+ && ninja -C /x-wasm-debug all guests
+RUN --network=none ctest --test-dir /x-wasm-debug --output-on-failure -j8
 
 # Windows cross compiler: Debian's mingw-w64 GCC with POSIX threads, so
 # std::thread and std::mutex work. src/cmake/mingw.cmake links everything
@@ -387,8 +424,6 @@ RUN --network=none cmake -G Ninja -S /dl/wabt -B . \
  && cp /dl/wabt/wasm2c/wasm-rt*.h /dl/wabt/wasm2c/wasm-rt*.c \
         /dl/wabt/wasm2c/wasm-rt*.inc /out/share/wabt/wasm2c/
 
-# Command launchers from src/launchers.txt. Each runs wasm-llvm.exe with
-# its command name as the first argument.
 FROM cross AS build-swashm
 COPY --from=dl-swashm /dl/swashm /dl/swashm
 WORKDIR /x-swashm
@@ -402,6 +437,25 @@ RUN --network=none cmake -G Ninja -S /dl/swashm -B . \
  && mkdir -p /out/bin \
  && cp wasi/swashm-wasi.exe /out/bin/wasm32-wasip1-run.exe
 
+# The debugger, with Swashm and Dear ImGui linked in
+FROM cross AS build-wasm-debug
+ARG VERSION
+COPY --from=dl-swashm /dl/*.tar.gz /dl/
+COPY --from=dl-imgui /dl/*.tar.gz /dl/
+COPY wasm-debug/ $PREFIX/src/wasm-debug/
+WORKDIR /x-wasm-debug
+RUN --network=none cmake -G Ninja -S $PREFIX/src/wasm-debug -B . \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_TOOLCHAIN_FILE=$PREFIX/src/cmake/mingw.cmake \
+        -DDEPS=LOCAL \
+        -DDEPS_DIR=/dl \
+        -DWASM_DEBUG_VERSION=$VERSION \
+ && ninja wasm-debug \
+ && mkdir -p /out/bin \
+ && cp wasm-debug.exe /out/bin/
+
+# Command launchers from src/launchers.txt. Each runs wasm-llvm.exe with
+# its command name as the first argument.
 FROM cross AS build-launchers
 COPY src/alias.c src/launchers.txt $PREFIX/src/
 WORKDIR /out/bin
@@ -432,6 +486,7 @@ COPY --from=build-llvm /out/ $PREFIX/
 COPY --from=build-binaryen /out/ $PREFIX/
 COPY --from=build-wabt /out/ $PREFIX/
 COPY --from=build-swashm /out/ $PREFIX/
+COPY --from=build-wasm-debug /out/ $PREFIX/
 COPY --from=build-launchers /out/ $PREFIX/
 COPY --from=sysroot /native/lib/clang/ $PREFIX/lib/clang/
 COPY --from=sysroot /native/share/wasi-sysroot/ $PREFIX/share/wasi-sysroot/
@@ -441,7 +496,9 @@ COPY --from=dl-wasi-libc /dl/wasi-libc/ /licenses/wasi-libc/
 COPY --from=dl-binaryen /dl/binaryen/LICENSE /licenses/binaryen.txt
 COPY --from=dl-wabt /dl/wabt/LICENSE /licenses/wabt.txt
 COPY --from=dl-swashm /dl/swashm/UNLICENSE /licenses/swashm.txt
+COPY --from=dl-imgui /dl/imgui/LICENSE.txt /licenses/imgui.txt
 COPY src $PREFIX/src
+COPY wasm-debug/ $PREFIX/src/wasm-debug/
 COPY README.md Dockerfile UNLICENSE $PREFIX/
 COPY share/ $PREFIX/share/
 WORKDIR $PREFIX
@@ -450,6 +507,8 @@ RUN sh src/cfg/generate.sh bin ${LLVM_VERSION%%.*} \
  && cp /licenses/binaryen.txt COPYING.Binaryen.txt \
  && cp /licenses/wabt.txt COPYING.wabt.txt \
  && cp /licenses/swashm.txt COPYING.Swashm.txt \
+ && cp /licenses/imgui.txt COPYING.ImGui.txt \
+ && cp src/wasm-debug/assets/FONTS COPYING.fonts.txt \
  && w=/licenses/wasi-libc \
  && for f in LICENSE LICENSE-MIT libc-bottom-half/cloudlibc/LICENSE \
              libc-top-half/musl/COPYRIGHT fts/musl-fts/COPYING; do \

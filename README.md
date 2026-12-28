@@ -3,10 +3,11 @@
 A portable C and C++ toolchain for WebAssembly for x64 Windows. It builds
 freestanding `wasm32` and `wasm64` modules and WASI preview 1 (`wasip1`)
 programs from one LLVM toolchain, and targets Wasm 3.0 by default. The
-included `wasm-run.exe` is a full Wasm 3.0 interpreter can run your WASI
-programs. Unpack anywhere and put its `bin/` on `PATH`. It also works as
-an overlay: unpack it over [w64devkit][] and both toolchains work side by
-side, because every command in `bin/` has a Wasm-specific name.
+included `wasm-run.exe` is a full Wasm 3.0 interpreter that can run your
+WASI programs, and `wasm-debug.exe` is a source-level debugger for them.
+Unpack anywhere and put its `bin/` on `PATH`. It also works as an overlay:
+unpack it over [w64devkit][] and both toolchains work side by side, because
+every command in `bin/` has a Wasm-specific name.
 
 ## Targets
 
@@ -108,17 +109,62 @@ Freestanding modules have no `_start`, so `wasm-run` can't run them.
 exceptions=y` for C++ exceptions or `setjmp`, and `-W memory64=y` for
 wasm64.
 
+## Debugging
+
+`wasm-debug` is a source-level debugger for WASI programs and freestanding
+modules. Its window has the source beside the disassembly, local variables,
+the call stack, breakpoints, and a console. Compile and link with `-g`, and
+give it the program's command as `wasm-run` takes it, except `-f`:
+
+    wasm-cc -g -o hello.wasm hello.c
+    wasm-debug hello.wasm
+
+The keys are Visual Studio's, and F1 lists them. F9 sets a breakpoint at
+the cursor, F5 runs to it, and F10 steps, from the start of `main` if the
+program isn't running. The command can be edited in the window, too, where
+`<FILE` makes a file the program's standard input. Otherwise, type its
+input in the console. Restarting loads the module again if it was rebuilt,
+and breakpoints follow their lines through edits. Each module's command and
+breakpoints are saved in `wasm-debug/` under `$XDG_CONFIG_HOME`,
+`$HOME/.config` or `%APPDATA%`, the first of these that is set. Naming only
+the module, as above, brings back its last command, arguments and all.
+
+A freestanding module or a reactor has no `_start`, so name one of its
+exports, followed by the arguments:
+
+    wasm32-cc -g -o lib.wasm lib.c
+    wasm-debug lib.wasm parse @input.txt 512 [4096]
+
+For a pointer, a number is the address itself, `@FILE` passes that of a
+file's contents, `[N]` that of N zero bytes, and any other text that of
+itself, all zero-terminated. In the window, quotes make a number text. When
+the module calls an import that nothing defines, the debugger stops, shows
+the arguments, and asks what to return.
+
+Optimized code works as well, though some of its variables will be gone.
+Above `-O0`, clang merges all the traps in a function, so with
+`-fsanitize-trap`, also pass `-fno-sanitize-merge` for a failed check to
+stop on its own line.
+
 ## Build
 
-Build with Docker, which writes a self-extracting archive:
+In the repository, build with Docker, which writes a self-extracting
+archive:
 
     docker build -t wasmdevkit .
     docker run --rm wasmdevkit >wasmdevkit.exe
 
 The `test` target builds the same toolchain for Linux and runs the test
-suite in `tests/`, WASI programs under both `wasm-run` and Wasmtime:
+suite in `tests/`, WASI programs under both `wasm-run` and Wasmtime, then
+the debugger's own tests:
 
     docker build --target test .
+
+The debugger also builds by itself, with CMake and w64devkit, in
+`wasm-debug/`, or `src/wasm-debug/` in the kit. CMake downloads Swashm and
+Dear ImGui:
+
+    cmake -G Ninja -B build && cmake --build build
 
 Patches are quilt queues in `src/`. The LLVM queue includes wasi-sdk's
 patches for LLVM 23 and four of our own: `-fno-exceptions` selects the

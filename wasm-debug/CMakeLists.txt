@@ -1,6 +1,6 @@
 # wasm-debug: a source-level debugger for WebAssembly modules, x64 Windows
 #
-#   $ cmake -B build && cmake --build build
+#   $ cmake -G Ninja -B build && cmake --build build
 #
 # Needs GCC 13 or Clang 17, or later: Swashm and the engine use GNU C++, so
 # not MSVC. The two dependencies come from DEPS_DIR (deps/) if they are

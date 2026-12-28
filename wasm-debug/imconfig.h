@@ -5,6 +5,7 @@
 #define IMGUI_USE_WCHAR32
 #define IMGUI_DISABLE_OBSOLETE_FUNCTIONS
 #define IMGUI_DISABLE_DEMO_WINDOWS
+#define IMGUI_DISABLE_DEFAULT_FONT
 #define ImDrawIdx unsigned int
 #define IMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS
 extern "C" void wasmdebugassert(char const *expr, char const *file, int line);
