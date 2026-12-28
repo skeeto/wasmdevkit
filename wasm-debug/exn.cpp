@@ -838,7 +838,9 @@ static void evlater(Eval *ev, EvPath p)
 
 // Whether a path is in the personality function's code. wasm-opt has that
 // inline where a program has no other try. What it says is known, so it isn't
-// followed for that, and what it does itself is no end of the pad's.
+// followed for that, and what it does itself is no end of the pad's. All that
+// it reads counts as unknown, for every way through it to be tried: with a
+// loop gone round only once, what is known could lead the wrong way.
 static b32 evwithin(Eval *ev, EvPath *p)
 {
     return ev->within && !p->told;
@@ -1074,8 +1076,10 @@ static b32 evcalls(Eval *ev, EvPath *p, i32 func)
         // of a cleanup: a destructor
     } else if (cpp && sig.nparams==1 && last.k==EV_NUM && last.v==e->payload) {
         // The personality function, if the pad has a question for it, else
-        // __cxa_begin_catch or __cxa_get_exception_ptr
-        if (ev->asked || !evask(ev, p)) {
+        // __cxa_begin_catch or __cxa_get_exception_ptr. After that function
+        // inline there is no question, though what it wrote last, an action
+        // and a table in the exception's header, looks like one.
+        if (ev->asked || ev->within || !evask(ev, p)) {
             if (ev->asked || g->code->rt[func]!=RT_PERSONALITY) {
                 evend(ev, p, PAD_CATCHES);
                 return 0;
@@ -1213,9 +1217,9 @@ static void evload(Eval *ev, EvPath *p, Inst *i)
             v.v = s.sign ? (u64)evextend(v.v, 8*s.size) : v.v;
             v.v = s.wide ? v.v : (u32)v.v;
         }
-        if (evwithin(ev, p) && of.k==EV_NUM && of.v+i->b==ev->says) {
-            v       = evselector(ev);
-            p->told = 1;
+        if (evwithin(ev, p)) {
+            p->told = of.k==EV_NUM && of.v+i->b==ev->says;
+            v       = p->told ? evselector(ev) : EvVal{};
         }
     }
     evpush(ev, p, v);

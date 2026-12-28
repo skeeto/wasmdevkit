@@ -1,6 +1,8 @@
 == 
 one(i32 65532) | thrower 0x* | swallow 0x*, catch
 nine(i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, ...) | thrower 0x* | swallow 0x*, catch
+int | thrower 0x* | inline 0x*, catch (int)
 one(i32 65532) | thrower 0x* | maybe 0x*, or further out
 one(i32 65532) | thrower 0x* | maybe 0x*, or further out
 one(i32 4) | thrower 0x* | maybe 0x*, or further out
+one(i32 4) | maybe 0x* | nothing
