@@ -615,9 +615,16 @@ static void testpause(Con *c)
     configure(reset(c), g);
     c->mark = "__clock_gettime";
     check(run(c, g));
-    settle(c, g, 0, 30);
-    guestpause(g);
-    GuestStatus s = settle(c, g, 0, 3000);
+    GuestStatus s = {};
+    for (i32 i = 0; i < 100; i++) {     // until it had the time for some
+        settle(c, g, 0, 30);
+        guestpause(g);
+        s = settle(c, g, 0, 3000);
+        if (s.state!=GUEST_STOPPED || c->events[SWASHM_EV_BREAK]>10) {
+            break;
+        }
+        go(c, g, SWASHM_STEP_NONE);
+    }
     printf("    %d breakpoints declined\n", c->events[SWASHM_EV_BREAK]);
     check(c->events[SWASHM_EV_BREAK]>10 && s.state==GUEST_STOPPED);
     guestclose(g);
@@ -712,7 +719,8 @@ static void teststep(Con *c)
 
     // A pause as it's in fd_read, or about to be, then a step from there. A
     // pause that comes before it waits is left pending (gueststale), and
-    // mustn't change where the step ends. Every third site is a statement's
+    // mustn't change where the step ends. Every third site is a statement's.
+    // How often each happens is chance, so it goes on until it has seen enough.
     i32 steps[] = {SWASHM_STEP_INTO, SWASHM_STEP_OVER, SWASHM_STEP_OUT};
     iz  wheres[12] = {};
     for (i32 k = 0; k < 12; k++) {
@@ -727,12 +735,13 @@ static void teststep(Con *c)
         c->stopon[SWASHM_EV_STEP] = 1;
         check(run(c, g));
         settle(c, g, WAIT_INPUT, 3000);
-        for (i32 i = 0; i < 300; i++) {
+        b32 enough = 0;
+        for (i32 i = 0; i<300 || (i<6000 && !enough); i++) {
             if (gueststatus(g).waits) {
                 guestwrite(g, str("x\n"), 0);
             }
             go(c, g, SWASHM_STEP_NONE);
-            for (double t = msnow()+i*.001; msnow() < t;) {}
+            for (double t = msnow()+i%300*.001; msnow() < t;) {}
             guestpause(g);
             s = settle(c, g, 0, 3000);
             inwasm += s.why == STOP_EVENT;
@@ -754,12 +763,12 @@ static void teststep(Con *c)
                            (u64)f.frame.offset);
                 }
             }
+            enough = waited>3 && inwasm>3 && (k<9 || gueststale-stale>100/SLOW);
         }
         printf("    step %d, want %d: %d in fd_read (%d stale), %d in Wasm, "
                "%d wrong\n", how, want, waited, gueststale-stale, inwasm, bad);
         wheres[k] = where;
-        check(waited>3 && inwasm>3 && !bad);
-        check(k<9 || gueststale-stale>100/SLOW);
+        check(enough && !bad);
         guestclose(g);
     }
     guestrace = 0;

@@ -1251,13 +1251,16 @@ static void testkill(Con *c)
 // The Dbg's memory may go once runclose has returned, though the guest was
 // given up as one of the debugger's functions was at work, and a guest that
 // can't be ended yet isn't the window's.
-static i32 slowstate;               // 1 as onslow is at work, 2 past it
+static i32 slowstate;               // 1 as onslow is at work, 2 as it may end, 3 past it
 
 static b32 onslow(Con *, DbgPoint *)
 {
     __atomic_store_n(&slowstate, 1, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&slowstate, __ATOMIC_SEQ_CST) == 1) {
+        nap(0);
+    }
     for (f64 end = msnow()+30; msnow() < end;) {}
-    __atomic_store_n(&slowstate, 2, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&slowstate, 3, __ATOMIC_SEQ_CST);
     return 1;
 }
 
@@ -1281,12 +1284,13 @@ static void testclose(Con *c)
             check(s.state==GUEST_RUNNING);      // so the Dbg isn't ours
             check(!rungo(&c->run, GO_ON));
         }
+        __atomic_store_n(&slowstate, 2, __ATOMIC_SEQ_CST);
         if (k == 2) {
             check(runkill(&c->run, 20000));     // in time, now
         }
         runclose(&c->run, 0);
         printf("    closed in %.1f ms\n", msnow()-beg);
-        check(__atomic_load_n(&slowstate, __ATOMIC_SEQ_CST) == 2);
+        check(__atomic_load_n(&slowstate, __ATOMIC_SEQ_CST) == 3);
         c->when = 0;
     }
 }
