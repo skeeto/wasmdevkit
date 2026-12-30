@@ -106,6 +106,9 @@ static void frame(Gui *g)
     os_guinewframe(g->os);
     ImGuiIO &io = ImGui::GetIO();
     os_guikeyrepeat(g->os, &io.KeyRepeatDelay, &io.KeyRepeatRate);
+    #if WASM_DEBUG_SCRIPT
+    io.KeyRepeatDelay = 1e9f;  // a script's key is pressed once, though a frame may take long
+    #endif
     io.MouseDoubleClickTime    = os_guidoubleclick(g->os);
     io.MouseSingleClickDelay   = io.MouseDoubleClickTime + 0.1f;  // as ImGui asks for
     io.MouseDoubleClickMaxDist = 6*g->scale;
