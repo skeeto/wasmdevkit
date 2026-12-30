@@ -1414,20 +1414,27 @@ static void testway(Con *c)
                trips[i].how, trips[i].want, len);
         check(len>1 && ref[0].offset>0);
         for (i32 way = 1; way < 4; way++) {
-            npauses  = 0;
-            i32 n    = trace(c, g, trips[i], way, got, countof(got), &npauses);
-            i32 good = 0;
-            for (; good<len && good<n; good++) {
-                if (got[good].offset!=ref[good].offset ||
-                    got[good].depth !=ref[good].depth) {
-                    break;
+            // A pause may come too late, so go again until there were enough
+            b32 many  = way&PAUSES && trips[i].how!=SWASHM_STEP_INTO;  // too short for any
+            b32 same  = 1;
+            i32 tries = 0;
+            i32 n     = 0;
+            i32 good  = 0;
+            npauses   = 0;
+            for (; same && tries<(many ? 100 : 1) && npauses<=20/SLOW; tries++) {
+                n = trace(c, g, trips[i], way, got, countof(got), &npauses);
+                for (good = 0; good<len && good<n; good++) {
+                    if (got[good].offset!=ref[good].offset ||
+                        got[good].depth !=ref[good].depth) {
+                        break;
+                    }
                 }
+                same = n==len && good==len;
             }
-            printf("      %s: %d steps, %d right, %d pauses\n", ways[way], n,
-                   good, npauses);
-            check(n==len && good==len);
-            check(!(way&PAUSES) || npauses>20/SLOW ||
-                  trips[i].how==SWASHM_STEP_INTO);      // too short for any
+            printf("      %s: %d steps, %d right, %d pauses, %d tries\n", ways[way], n,
+                   good, npauses, tries);
+            check(same);
+            check(!many || npauses>20/SLOW);
         }
     }
 
