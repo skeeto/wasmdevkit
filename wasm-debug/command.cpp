@@ -176,6 +176,28 @@ static void printword(Buf *b, Str s)
     putbyte(b, '"');
 }
 
+// The same for one that a shell gave, which has done its part already: a <
+// that is left there is an argument, and is quoted as such.
+static void printargument(Buf *b, Str s)
+{
+    print(b, b->len ? Str(" ") : Str{});
+    b32 file = s.len>1 && s[0]=='@';
+    print(b, file ? Str("@") : Str{});  // outside the quotes, or it's text
+    printword(b, cuthead(s, file));
+}
+
+static Str withinput(Arena *a, Str command, Str input)  // if it has none, null, the command alone
+{
+    Buf b(a, command.len+input.len+8);
+    print(&b, command);
+    if (command.len && input.len) {
+        print(&b, " <\"");
+        print(&b, input);
+        print(&b, "\"");
+    }
+    return finish(&b);
+}
+
 // What a command, which has no mistake, says after the module's name.
 static Str commandcall(Arena *a, Command *c)
 {

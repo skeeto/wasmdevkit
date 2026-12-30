@@ -170,11 +170,11 @@ static Str slashes(Str path)  // in place
 
 // Memory
 
-extern "C" void w32gui_message(void *, c16 const *);
+extern "C" void edge_message(void *, c16 const *);
 
 [[noreturn]] static void os_oom()
 {
-    w32gui_message(0, u"wasm-debug is out of memory and has to end.");
+    edge_message(0, u"wasm-debug is out of memory and has to end.");
     ExitProcess(3);
 }
 
@@ -386,14 +386,67 @@ static i64 os_ticks(Os *os)
     return t/os->freq*1000000 + t%os->freq*1000000/os->freq;
 }
 
-extern "C" void w32gui_wake(void *);
+extern "C" void edge_wake(void *);
 
 static void os_wake(Os *os)
 {
-    w32gui_wake(os->gui);
+    edge_wake(os->gui);
 }
 
-#include "gui_win32.cpp"
+static c16 *toedge(Arena *a, Str s)
+{
+    return towide(a, s);
+}
+
+static Str fromedge(Arena *a, c16 *s)
+{
+    return slashes(fromwide(a, s));
+}
+
+#include "gui_edge.cpp"
+
+// It's mapped, and only the parts that are drawn from are ever read.
+static Str mapfont(Arena scratch, Str name)
+{
+    c16 *w = alloc<c16>(&scratch, PATH_CAP);
+    if (!GetSystemWindowsDirectoryW(w, PATH_CAP)) {
+        return {};
+    }
+    Str path = concat(&scratch, concat(&scratch, fromwide(&scratch, w), "\\Fonts\\"), name);
+    uz  h    = CreateFileW(widepath(&scratch, path), GENERIC_READ, FILE_SHARE_ALL, 0,
+                           OPEN_EXISTING, 0, 0);
+    if (h == INVALID_HANDLE_VALUE) {
+        return {};
+    }
+    i64 len = 0;
+    uz  map = GetFileSizeEx(h, &len) && len<=0x7fffffff
+            ? CreateFileMappingW(h, 0, PAGE_READONLY, 0, 0, 0) : 0;
+    Str r   = {map ? MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) : 0, len};
+    if (map) {
+        CloseHandle(map);
+    }
+    CloseHandle(h);
+    return r;
+}
+
+static Slice<Str> os_morefonts(Os *, Arena *a)
+{
+    static Str const names[] = {"YuGothM.ttc", "msyh.ttc", "malgun.ttf", "seguisym.ttf",
+                                "seguiemj.ttf"};
+    Slice<Str> r = {};
+    for (iz i = 0; i < countof(names); i++) {
+        Str font = mapfont(*a, names[i]);
+        r = font.data ? push(a, r, font) : r;
+    }
+    return r;
+}
+
+#if WASM_DEBUG_SCRIPT
+static void os_print(Os *, Str s)
+{
+    writehandle(GetStdHandle(STD_OUTPUT_HANDLE), s);
+}
+#endif
 
 #if WASM_DEBUG_SCRIPT
 static i32 asserts;  // that failed in ImGui, for the script to fail too
@@ -404,8 +457,7 @@ static i32 asserts;  // that failed in ImGui, for the script to fail too
 // The program
 
 // What follows the program's own name on its command line. That is in
-// quotes, or ends at a space. A shell has done its part already: a < that is
-// left there is an argument, and is quoted as such.
+// quotes, or ends at a space.
 static Str commandline(Arena *perm)
 {
     c16 *w      = GetCommandLineW();
@@ -422,13 +474,7 @@ static Str commandline(Arena *perm)
             break;
         }
         Arena t = scratch;
-        print(&b, b.len ? Str(" ") : Str{});
-        Str w = commandword(&t, s, &i).text;
-        if (w.len>1 && w[0]=='@') {
-            putbyte(&b, '@');  // outside the quotes, or it's text
-            w = cuthead(w, 1);
-        }
-        printword(&b, w);
+        printargument(&b, commandword(&t, s, &i).text);
     }
     return finish(&b);
 }
@@ -478,13 +524,6 @@ extern "C" void wasmdebugmain()
     os.folder     = leavefolder(&perm);
     Str   command = commandline(&perm);
     Str   input   = standardinput(&perm);
-    if (command.len && input.len) {
-        Buf b(&perm, 1<<10);
-        print(&b, command);
-        print(&b, " <\"");
-        print(&b, input);
-        print(&b, "\"");
-        command = finish(&b);
-    }
+    command = withinput(&perm, command, input);
     ExitProcess(wasmdebug(&os, command));  // with the guest's thread, if it's in a system call
 }

@@ -421,17 +421,17 @@ static i32 wasmdebug(Os *os, Str command)
     #if !WASM_DEBUG_SCRIPT
     io.ConfigErrorRecoveryEnableTooltip = 0;
     #endif
-    ImGuiPlatformIO &pio = ImGui::GetPlatformIO();
-    g->clipboard = pio.Platform_GetClipboardTextFn;
-    pio.Platform_GetClipboardTextFn = clipboardtext;
 
     placepanes(g, g->frame);
     loadfonts(g);
     applytheme(g);
     if (!os_guiopen(os, g, g->frame, g->geom)) {
-        os_guitell(os, g->frame, "Can't open a window, or draw in it with Direct3D 11.");
+        os_guitell(os, g->frame, "Can't open a window, or draw in it with " DRAWN_WITH ".");
         return 1;
     }
+    ImGuiPlatformIO &pio = ImGui::GetPlatformIO();  // which may be the window's by now
+    g->clipboard = pio.Platform_GetClipboardTextFn;
+    pio.Platform_GetClipboardTextFn = clipboardtext;
     g->opened = 1;
     applytheme(g);  // the first time was before there was a window
     g->sched.pace = os_guirefresh(os);

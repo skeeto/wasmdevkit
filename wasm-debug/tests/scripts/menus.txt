@@ -1,0 +1,25 @@
+# Each kind of what the menus have
+# command: app-O0.wasm
+wait ready
+menu View/Theme/Light
+expect look light, 100%
+menu View/Theme/System
+expect look as the system, 100%
+menu View/Zoom In
+expect look as the system, 110%
+menu View/Reset Zoom
+menu Debug/Step Into
+wait paused
+expect place app.cpp:66 main
+menu Debug/Step Over
+wait paused
+menu Debug/Stop at Exceptions/All
+expect throws all
+menu Debug/Step by Instruction
+expect steps instruction
+menu Edit/Edit Command
+key Ctrl+A
+type hello.wasm
+menu Debug/Restart
+wait ready
+expect title hello.wasm - wasm-debug

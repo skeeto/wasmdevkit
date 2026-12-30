@@ -1,58 +1,11 @@
 // gui_win32.cpp: the window, Direct3D 11, and Dear ImGui's backends
 //
-// Two halves share this file. With WASM_DEBUG_EDGE it is a translation unit
-// of its own, the only one to see windows.h, d3d11.h and the backends,
-// behind the plain C functions declared here. Without, main_win32.cpp
-// includes it for the core's side: the os_gui* functions, which fit
-// those to the core's types. Trimmed from prospero's src/gui_win32.cpp.
+// A translation unit of its own, the only one to see windows.h, d3d11.h and
+// the backends, behind the plain C functions of gui_edge.cpp. Trimmed from
+// prospero's src/gui_win32.cpp.
 //
 // This is free and unencumbered software released into the public domain.
-
-using c16 = decltype(u'0');
-
-enum { W32IN_MOVE, W32IN_BUTTON, W32IN_WHEEL, W32IN_KEY, W32IN_TEXT, W32IN_FOCUS, W32IN_OTHER };
-enum { W32SHOW_NONE, W32SHOW_DRAW, W32SHOW_ALL };
-enum { GEOM_X, GEOM_Y, GEOM_W, GEOM_H, GEOM_MAX, GEOM_OK, GEOM_COUNT };
-
-struct W32Hooks {
-    void *gui;
-    void (*input)(void *, int kind);           // after ImGui had the event
-    void (*wake)(void *);                      // the wake flag was cleared
-    void (*force)(void *);                     // the next frame must present
-    void (*scale)(void *, float);
-    void (*minimized)(void *, int);
-    void (*tick)(void *);                      // inside one: draw if due
-    void (*frame)(void *);                     // draw now
-    void (*placed)(void *, int const *geom);
-    void (*systheme)(void *, int dark);
-    void (*close)(void *);                     // a request
-    void (*drop)(void *, c16 const *path);     // a file, on the window
-};
-
-extern "C" void     *w32gui_open(W32Hooks *, int const *geom);
-extern "C" void      w32gui_show(void *);
-extern "C" int       w32gui_wait(void *, long long us);
-extern "C" void      w32gui_wake(void *);
-extern "C" void      w32gui_newframe(void *);
-extern "C" void      w32gui_present(void *, int how, unsigned clear);
-extern "C" long long w32gui_refresh(void *);
-extern "C" void      w32gui_keyrepeat(void *, float *delay, float *interval);
-extern "C" float     w32gui_doubleclick(void);
-extern "C" void      w32gui_theme(void *, int dark);
-extern "C" int       w32gui_systheme(void *);
-extern "C" float     w32gui_scale0(void);
-extern "C" void      w32gui_title(void *, c16 const *);
-extern "C" void      w32gui_close(void *);
-extern "C" int       w32gui_opendialog(void *, c16 *path, int cap, c16 const *folder);
-extern "C" void      w32gui_message(void *, c16 const *);              // a box, to be read
-extern "C" void     *w32gui_font(int id, int *len);                    // a resource, or null
-extern "C" char const *w32gui_adapter(void *);
-#if WASM_DEBUG_SCRIPT
-extern "C" int       w32gui_shot(void *, c16 const *path);             // the frame, a BMP
-extern "C" void      w32gui_size(void *, int w, int h);                // of what is in the window
-#endif
-
-#if WASM_DEBUG_EDGE
+#include "gui_edge.cpp"
 
 #define _WIN32_WINNT 0x0a00  // Windows 10
 #include <windows.h>
@@ -76,7 +29,7 @@ enum {
 };
 
 struct W32Gui {
-    W32Hooks                hooks;
+    EdgeHooks               hooks;
     HWND                    hwnd;
     HANDLE                  timer;       // high-resolution waitable timer
     ID3D11Device           *device;
@@ -108,7 +61,7 @@ static void keyrepeat(W32Gui *w)
     w->repgap   = 1 / (2.5f + 27.5f*(float)speed/31);
 }
 
-extern "C" void w32gui_keyrepeat(void *p, float *delay, float *interval)
+extern "C" void edge_keyrepeat(void *p, float *delay, float *interval)
 {
     W32Gui *w = (W32Gui *)p;
     *delay    = w->repdelay;
@@ -165,24 +118,24 @@ static int inputkind(UINT msg)
     switch (msg) {
     case WM_MOUSEMOVE:
     case WM_NCMOUSEMOVE:
-        return W32IN_MOVE;
+        return EDGE_MOVE;
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_LBUTTONUP:
     case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: case WM_RBUTTONUP:
     case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: case WM_MBUTTONUP:
     case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK: case WM_XBUTTONUP:
-        return W32IN_BUTTON;
+        return EDGE_BUTTON;
     case WM_MOUSEWHEEL:
     case WM_MOUSEHWHEEL:
-        return W32IN_WHEEL;
+        return EDGE_WHEEL;
     case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP:
-        return W32IN_KEY;
+        return EDGE_KEY;
     case WM_CHAR:
-        return W32IN_TEXT;
+        return EDGE_TEXT;
     case WM_SETFOCUS:
-        return W32IN_FOCUS;
+        return EDGE_FOCUS;
     case WM_KILLFOCUS: case WM_MOUSELEAVE: case WM_NCMOUSELEAVE:
     case WM_INPUTLANGCHANGE: case WM_DEVICECHANGE: case WM_SETTINGCHANGE:
-        return W32IN_OTHER;
+        return EDGE_OTHER;
     }
     return -1;
 }
@@ -221,7 +174,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     if (!w) {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
-    W32Hooks *h = &w->hooks;
+    EdgeHooks *h = &w->hooks;
     if ((msg==WM_KEYDOWN || msg==WM_KEYUP || msg==WM_SYSKEYDOWN || msg==WM_SYSKEYUP) &&
             wp==VK_CANCEL) {
         wp = VK_PAUSE;  // the same key with Ctrl
@@ -328,7 +281,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         HDROP    d = (HDROP)wp;
         wchar_t *p = (wchar_t *)HeapAlloc(GetProcessHeap(), 0, PATH_MOST*sizeof(wchar_t));
         if (p && DragQueryFileW(d, 0, p, PATH_MOST)) {
-            h->drop(h->gui, (c16 const *)p);
+            h->drop(h->gui, (EdgeChar const *)p);
         }
         if (p) HeapFree(GetProcessHeap(), 0, p);
         DragFinish(d);
@@ -430,7 +383,7 @@ static void resetdevice(W32Gui *w)
     ImGui::GetPlatformIO().Platform_GetClipboardTextFn = clipboard;  // the core's own
     dropdevice(w);
     if (!makedevices(w)) {
-        w32gui_message(w, u"Could not create a Direct3D 11 device.");
+        edge_message(w, u"Could not create a Direct3D 11 device.");
         ExitProcess(2);
     }
     ImGui_ImplWin32_Init(w->hwnd);
@@ -438,7 +391,7 @@ static void resetdevice(W32Gui *w)
     w->hooks.force(w->hooks.gui);
 }
 
-extern "C" void *w32gui_open(W32Hooks *hooks, int const *geom)
+extern "C" void *edge_open(EdgeHooks *hooks, int const *geom)
 {
     W32Gui *w = (W32Gui *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(W32Gui));
     if (!w) {
@@ -508,13 +461,13 @@ extern "C" void *w32gui_open(W32Hooks *hooks, int const *geom)
     return w;
 }
 
-extern "C" void w32gui_show(void *p)
+extern "C" void edge_show(void *p)
 {
     W32Gui *w = (W32Gui *)p;
     ShowWindow(w->hwnd, w->showmax ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
 }
 
-extern "C" int w32gui_wait(void *p, long long us)
+extern "C" int edge_wait(void *p, long long us)
 {
     W32Gui *w = (W32Gui *)p;
     if (us < 0) {
@@ -538,7 +491,7 @@ extern "C" int w32gui_wait(void *p, long long us)
     return 1;
 }
 
-extern "C" void w32gui_wake(void *p)
+extern "C" void edge_wake(void *p)
 {
     W32Gui *w = (W32Gui *)p;
     if (!InterlockedExchange(&w->wakeflag, 1)) {
@@ -546,17 +499,17 @@ extern "C" void w32gui_wake(void *p)
     }
 }
 
-extern "C" void w32gui_newframe(void *)
+extern "C" void edge_newframe(void *)
 {
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
 }
 
-extern "C" void w32gui_present(void *p, int how, unsigned clear)
+extern "C" void edge_present(void *p, int how, unsigned clear)
 {
     W32Gui     *w  = (W32Gui *)p;
     ImDrawData *dd = ImGui::GetDrawData();
-    if (how == W32SHOW_NONE) {
+    if (how == EDGE_NONE) {
         for (int i = 0; dd->Textures && i < dd->Textures->Size; i++) {
             ImTextureData *tex = (*dd->Textures)[i];
             if (tex->Status != ImTextureStatus_OK) {
@@ -572,7 +525,7 @@ extern "C" void w32gui_present(void *p, int how, unsigned clear)
     w->context->OMSetRenderTargets(1, &w->rtv, 0);
     w->context->ClearRenderTargetView(w->rtv, rgba);
     ImGui_ImplDX11_RenderDrawData(dd);
-    if (how == W32SHOW_DRAW) {
+    if (how == EDGE_DRAW) {
         return;
     }
     HRESULT r = w->swapchain->Present(1, 0);
@@ -586,13 +539,13 @@ extern "C" void w32gui_present(void *p, int how, unsigned clear)
     }
 }
 
-extern "C" char const *w32gui_adapter(void *p)
+extern "C" char const *edge_adapter(void *p)
 {
     return ((W32Gui *)p)->adapter;
 }
 
 #if WASM_DEBUG_SCRIPT
-extern "C" void w32gui_size(void *p, int width, int height)
+extern "C" void edge_size(void *p, int width, int height)
 {
     W32Gui *w = (W32Gui *)p;
     RECT    r = {0, 0, width, height};
@@ -602,12 +555,12 @@ extern "C" void w32gui_size(void *p, int width, int height)
 }
 
 // Draw the frame again and save it, from the GPU: needs no desktop.
-extern "C" int w32gui_shot(void *p, c16 const *path)
+extern "C" int edge_shot(void *p, EdgeChar const *path)
 {
     W32Gui          *w    = (W32Gui *)p;
     ID3D11Texture2D *back = 0;
     ID3D11Texture2D *copy = 0;
-    w32gui_present(p, W32SHOW_DRAW, 0);
+    edge_present(p, EDGE_DRAW, 0);
     if (FAILED(w->swapchain->GetBuffer(0, IID_PPV_ARGS(&back)))) {
         return 0;
     }
@@ -658,7 +611,7 @@ extern "C" int w32gui_shot(void *p, c16 const *path)
 }
 #endif
 
-extern "C" long long w32gui_refresh(void *p)
+extern "C" long long edge_refresh(void *p)
 {
     W32Gui *w = (W32Gui *)p;
     HDC dc = GetDC(w->hwnd);
@@ -667,12 +620,12 @@ extern "C" long long w32gui_refresh(void *p)
     return 1000000 / (hz>1 ? hz : 60);
 }
 
-extern "C" float w32gui_doubleclick(void)  // seconds
+extern "C" float edge_doubleclick(void)  // seconds
 {
     return (float)GetDoubleClickTime()/1000;
 }
 
-extern "C" void w32gui_theme(void *p, int dark)
+extern "C" void edge_theme(void *p, int dark)
 {
     W32Gui *w = (W32Gui *)p;
     if (!w->hwnd || w->framedark==dark) {
@@ -691,28 +644,31 @@ extern "C" void w32gui_theme(void *p, int dark)
     w->framedark = dark;
 }
 
-extern "C" int w32gui_systheme(void *)
+extern "C" int edge_systheme(void *)
 {
     return systemdark();
 }
 
-extern "C" float w32gui_scale0(void)
+extern "C" float edge_scale0(void)
 {
     return ImGui_ImplWin32_GetDpiScaleForMonitor(
         MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)
     );
 }
 
-extern "C" void w32gui_title(void *p, c16 const *s)
+extern "C" void edge_title(void *p, EdgeChar const *s)
 {
     SetWindowTextW(((W32Gui *)p)->hwnd, (LPCWSTR)s);
 }
 
-extern "C" int w32gui_opendialog(void *p, c16 *path, int cap, c16 const *folder)
+extern "C" int edge_opendialog(void *p, EdgeChar *path, int cap, EdgeChar *folder)
 {
     W32Gui       *w  = (W32Gui *)p;
     OPENFILENAMEW of = {};
     path[0] = 0;
+    for (int i = 0; folder[i]; i++) {
+        folder[i] = folder[i]=='/' ? u'\\' : folder[i];
+    }
     of.lStructSize = sizeof(of);
     of.hwndOwner   = w->hwnd;
     of.lpstrFilter = L"WebAssembly modules (*.wasm)\0*.wasm\0All files\0*.*\0";
@@ -723,7 +679,7 @@ extern "C" int w32gui_opendialog(void *p, c16 *path, int cap, c16 const *folder)
     return GetOpenFileNameW(&of);
 }
 
-extern "C" void w32gui_close(void *p)
+extern "C" void edge_close(void *p)
 {
     W32Gui *w = (W32Gui *)p;
     SetWindowLongPtrW(w->hwnd, GWLP_USERDATA, 0);
@@ -734,7 +690,7 @@ extern "C" void w32gui_close(void *p)
     w->hwnd = 0;
 }
 
-extern "C" void w32gui_message(void *p, c16 const *text)
+extern "C" void edge_message(void *p, EdgeChar const *text)
 {
     #if WASM_DEBUG_SCRIPT  // nobody is there to close it
     char  s[1<<10];
@@ -747,7 +703,7 @@ extern "C" void w32gui_message(void *p, c16 const *text)
     #endif
 }
 
-extern "C" void *w32gui_font(int id, int *len)
+extern "C" void *edge_font(int id, int *len)
 {
     HRSRC r = FindResourceW(0, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));  // RT_RCDATA
     *len = r ? (int)SizeofResource(0, r) : 0;
@@ -761,134 +717,3 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     wasmdebugmain();
     return 0;
 }
-
-
-#else  // the core's side, included by main_win32.cpp
-
-static_assert((i32)W32IN_KEY==INPUT_KEY && (i32)W32IN_OTHER==INPUT_OTHER);
-static_assert((i32)W32SHOW_DRAW==PRESENT_DRAW && (i32)W32SHOW_ALL==PRESENT_SHOW);
-
-static void hookinput(void *g, int kind)        { gui_input((Gui *)g, kind); }
-static void hookwake(void *g)                   { gui_wake((Gui *)g); }
-static void hookforce(void *g)                  { gui_force((Gui *)g); }
-static void hookscale(void *g, float s)         { gui_scale((Gui *)g, s); }
-static void hookminimized(void *g, int on)      { gui_minimized((Gui *)g, on); }
-static void hooktick(void *g)                   { gui_tick((Gui *)g); }
-static void hookframe(void *g)                  { gui_frame((Gui *)g); }
-static void hooksystheme(void *g, int dark)     { gui_systheme((Gui *)g, dark); }
-static void hookclose(void *g)                  { gui_close((Gui *)g); }
-
-static void hookplaced(void *g, int const *m)
-{
-    gui_placed((Gui *)g, {m[GEOM_X], m[GEOM_Y], m[GEOM_W], m[GEOM_H], m[GEOM_MAX], m[GEOM_OK]});
-}
-
-static void hookdrop(void *g, c16 const *path)
-{
-    Arena a = newarena(((Gui *)g)->dropmem);
-    gui_open((Gui *)g, slashes(fromwide(&a, (c16 *)path)));
-}
-
-static b32 os_guiopen(Os *os, Gui *g, Arena, WinGeom at)
-{
-    W32Hooks h = {};
-    h.gui       = g;
-    h.input     = hookinput;
-    h.wake      = hookwake;
-    h.force     = hookforce;
-    h.scale     = hookscale;
-    h.minimized = hookminimized;
-    h.tick      = hooktick;
-    h.frame     = hookframe;
-    h.placed    = hookplaced;
-    h.systheme  = hooksystheme;
-    h.close     = hookclose;
-    h.drop      = hookdrop;
-    if (!at.ok) {
-        f32 s = w32gui_scale0();
-        at.w  = (i32)(1360*s);
-        at.h  = (i32)(860*s);
-    }
-    int geom[GEOM_COUNT] = {at.x, at.y, at.w, at.h, at.max, at.ok};
-    os->gui = w32gui_open(&h, geom);
-    if (!os->gui) {
-        return 0;
-    }
-    gui_systheme(g, w32gui_systheme(os->gui));
-    return 1;
-}
-
-static void os_guishow(Os *os)                 { w32gui_show(os->gui); }
-static b32  os_guiwait(Os *os, i64 us)         { return w32gui_wait(os->gui, us); }
-static void os_guinewframe(Os *os)             { w32gui_newframe(os->gui); }
-static i64  os_guirefresh(Os *os)              { return w32gui_refresh(os->gui); }
-static f32  os_guidoubleclick(Os *)            { return w32gui_doubleclick(); }
-static void os_guitheme(Os *os, b32 dark)      { if (os->gui) w32gui_theme(os->gui, dark); }
-static void os_guiclose(Os *os)                { w32gui_close(os->gui); }
-static char const *os_guiadapter(Os *os)       { return w32gui_adapter(os->gui); }
-static void os_guikeyrepeat(Os *os, f32 *a, f32 *b) { w32gui_keyrepeat(os->gui, a, b); }
-static void os_guipresent(Os *os, i32 how, u32 clear)
-{
-    w32gui_present(os->gui, how, clear);
-}
-
-static void os_guititle(Os *os, Arena scratch, Str title)
-{
-    w32gui_title(os->gui, towide(&scratch, title));
-}
-
-static Str os_guiopenfile(Os *os, Arena *a, Str folder)
-{
-    Arena t    = carve(a, 2*PATH_ROOM);
-    c16  *path = alloc<c16>(&t, PATH_CAP);
-    c16  *from = towide(&t, folder);
-    for (iz i = 0; from[i]; i++) {
-        from[i] = from[i]=='/' ? u'\\' : from[i];
-    }
-    return w32gui_opendialog(os->gui, path, PATH_CAP, from) ? slashes(fromwide(a, path)) : Str{};
-}
-
-static void os_guitell(Os *os, Arena scratch, Str s)
-{
-    w32gui_message(os->gui, towide(&scratch, s));
-}
-
-static Str os_font(Os *, i32 id)
-{
-    i32 len = 0;
-    u8 *r   = (u8 *)w32gui_font(id, &len);
-    return {r, len};
-}
-
-// It's mapped, and only the parts that are drawn from are ever read.
-static Str os_systemfont(Os *, Arena scratch, Str name)
-{
-    c16 *w = alloc<c16>(&scratch, PATH_CAP);
-    if (!GetSystemWindowsDirectoryW(w, PATH_CAP)) {
-        return {};
-    }
-    Str path = concat(&scratch, concat(&scratch, fromwide(&scratch, w), "\\Fonts\\"), name);
-    uz  h    = CreateFileW(widepath(&scratch, path), GENERIC_READ, FILE_SHARE_ALL, 0,
-                           OPEN_EXISTING, 0, 0);
-    if (h == INVALID_HANDLE_VALUE) {
-        return {};
-    }
-    i64 len = 0;
-    uz  map = GetFileSizeEx(h, &len) && len<=0x7fffffff
-            ? CreateFileMappingW(h, 0, PAGE_READONLY, 0, 0, 0) : 0;
-    Str r   = {map ? MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) : 0, len};
-    if (map) {
-        CloseHandle(map);
-    }
-    CloseHandle(h);
-    return r;
-}
-
-#if WASM_DEBUG_SCRIPT
-static b32 os_guishot(Os *os, Arena scratch, Str path)
-{
-    return w32gui_shot(os->gui, towide(&scratch, path));
-}
-#endif
-
-#endif

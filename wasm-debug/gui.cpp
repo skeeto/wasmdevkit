@@ -90,6 +90,7 @@ struct Gui {
     f32            pinch;      // of the wheel with Ctrl, what hasn't zoomed yet
     Retry          save;       // of all that
     b32            relayout;   // the panes are to be where they were at first
+    i32            chosen;     // in a menu that isn't drawn here (gui_choose), or 0
 
     // Views
     Str            modpath;    // the module's that they are of
@@ -291,14 +292,14 @@ static void applytheme(Gui *g)
     schedforce(&g->sched);
 }
 
-// The program's own fonts, and after them Windows's for what those lack:
+// The program's own fonts, and after them the system's for what those lack:
 // Japanese, Chinese, Korean, symbols and emoji. A glyph is made as it's first
 // drawn.
 static void loadfonts(Gui *g)
 {
     static ImWchar const icons[] = {0xea60, 0xf102, 0};
-    static Str const     more[]  = {"YuGothM.ttc", "msyh.ttc", "malgun.ttf",
-                                    "seguisym.ttf", "seguiemj.ttf"};
+    Arena        a     = g->frame;
+    Slice<Str>   more  = os_morefonts(g->os, &a);
     ImFontAtlas *atlas = ImGui::GetIO().Fonts;
     Str          ui    = os_font(g->os, FONT_UI);
     Str          mono  = os_font(g->os, FONT_MONO);
@@ -314,22 +315,14 @@ static void loadfonts(Gui *g)
     ImFontConfig sc = own;
     sc.MergeMode   = 1;
     sc.Flags      |= ImFontFlags_NoLoadError;
-    Str files[countof(more)];
-    for (iz i = 0; i < countof(more); i++) {
-        files[i] = os_systemfont(g->os, g->frame, more[i]);
-    }
     atlas->AddFontFromMemoryTTF(ui.data, (i32)ui.len, UI_SIZE, &own);
     atlas->AddFontFromMemoryTTF(icon.data, (i32)icon.len, 14, &ic);
-    for (iz i = 0; i < countof(more); i++) {
-        if (files[i].data) {
-            atlas->AddFontFromMemoryTTF(files[i].data, (i32)files[i].len, UI_SIZE, &sc);
-        }
+    for (iz i = 0; i < more.len; i++) {
+        atlas->AddFontFromMemoryTTF(more[i].data, (i32)more[i].len, UI_SIZE, &sc);
     }
     g->mono = atlas->AddFontFromMemoryTTF(mono.data, (i32)mono.len, MONO_SIZE, &mc);
-    for (iz i = 0; i < countof(more); i++) {
-        if (files[i].data) {
-            atlas->AddFontFromMemoryTTF(files[i].data, (i32)files[i].len, MONO_SIZE, &sc);
-        }
+    for (iz i = 0; i < more.len; i++) {
+        atlas->AddFontFromMemoryTTF(more[i].data, (i32)more[i].len, MONO_SIZE, &sc);
     }
 }
 

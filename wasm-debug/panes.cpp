@@ -80,6 +80,133 @@ static void menuitem(Gui *g, Arena a, i32 id)
 
 
 // Menus
+//
+// All of them are one table, in which a menu goes from its name to its
+// MENU_END, with what is in it between.
+
+enum : i32 {  // what isn't an action, ACT_*
+    MENU_BEGIN = -4,
+    MENU_END,
+    MENU_LINE,
+    MENU_RECENT,    // the modules that were open last, each in a row
+};
+
+static struct { i32 id = {}; char const *name = {}; } const menus[] = {
+    {MENU_BEGIN, "File"},
+        {ACT_OPEN},
+        {ACT_SOURCE},
+        {MENU_BEGIN, "Recent"},
+            {MENU_RECENT},
+        {MENU_END},
+        {MENU_LINE},
+        {ACT_EXIT},
+    {MENU_END},
+    {MENU_BEGIN, "Edit"},
+        {ACT_COPY},
+        {MENU_LINE},
+        {ACT_FIND},
+        {ACT_FINDNEXT},
+        {ACT_FINDPREV},
+        {ACT_GOTO},
+        {MENU_LINE},
+        {ACT_COMMAND},
+    {MENU_END},
+    {MENU_BEGIN, "View"},
+        {ACT_SWITCH},
+        {ACT_SHOWNEXT},
+        {ACT_INPUT},
+        {MENU_LINE},
+        {ACT_FOLLOW},
+        {MENU_BEGIN, "Theme"},
+            {ACT_SYSTEM},
+            {ACT_DARK},
+            {ACT_LIGHT},
+        {MENU_END},
+        {ACT_ZOOMIN},
+        {ACT_ZOOMOUT},
+        {ACT_ZOOMRESET},
+        {MENU_LINE},
+        {ACT_LAYOUT},
+    {MENU_END},
+    {MENU_BEGIN, "Debug"},
+        {ACT_GO},
+        {ACT_BREAK},
+        {ACT_STOP},
+        {ACT_RESTART},
+        {MENU_LINE},
+        {ACT_INTO},
+        {ACT_OVER},
+        {ACT_OUT},
+        {ACT_RUNTO},
+        {ACT_BYINSTR},
+        {MENU_LINE},
+        {ACT_CALL},
+        {MENU_LINE},
+        {ACT_TOGGLE},
+        {ACT_FUNCTION},
+        {ACT_ENABLE},
+        {ACT_CLEAR},
+        {MENU_BEGIN, "Stop at Exceptions"},
+            {ACT_UNCAUGHT},
+            {ACT_THROWS},
+            {ACT_NOTHROWS},
+        {MENU_END},
+        {MENU_LINE},
+        {ACT_WATCH},
+        {ACT_HEX},
+    {MENU_END},
+    {MENU_BEGIN, "Help"},
+        {ACT_KEYS},
+        {ACT_ABOUT},
+    {MENU_END},
+    {MENU_END},
+};
+
+static b32 menucan(Gui *g, iz i)  // whether there's anything to choose in the one at i
+{
+    b32 can   = 0;
+    i32 depth = 0;
+    do {
+        i32 id = menus[i++].id;
+        depth += id==MENU_BEGIN ? 1 : id==MENU_END ? -1 : 0;
+        can   |= id==MENU_RECENT ? g->s->recent.len>0 : id>=0 && action(g, id).can;
+    } while (depth);
+    return can;
+}
+
+static void drawrecent(Gui *g, Arena a)
+{
+    for (iz i = 0; i < g->s->recent.len; i++) {
+        Arena t = a;
+        if (ImGui::MenuItem(cstr(&t, g->s->recent[i]))) {
+            sessionchoose(g->s, g->s->recent[i]);
+            break;
+        }
+    }
+}
+
+// Draw the rows from i to the end of the menu that they are in, unless it's
+// closed. Returns the row after them.
+static iz drawmenu(Gui *g, Arena a, iz i, b32 open)
+{
+    while (menus[i].id != MENU_END) {
+        i32 id = menus[i++].id;
+        if (id == MENU_BEGIN) {
+            b32 in = open && ImGui::BeginMenu(menus[i-1].name, menucan(g, i-1));
+            i = drawmenu(g, a, i, in);
+            if (in) {
+                ImGui::EndMenu();
+            }
+        } else if (open && id==MENU_LINE) {
+            ImGui::Separator();
+        } else if (open && id==MENU_RECENT) {
+            drawrecent(g, a);
+        } else if (open) {
+            menuitem(g, a, id);
+        }
+    }
+    return i + 1;
+}
 
 static void drawmenus(Gui *g, Arena a)
 {
@@ -87,93 +214,30 @@ static void drawmenus(Gui *g, Arena a)
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
     b32 on = ImGui::BeginMainMenuBar();
     ImGui::PopStyleVar();
-    if (!on) {
-        ImGui::PopStyleVar();
-        return;
+    if (on) {
+        drawmenu(g, a, 0, 1);
+        ImGui::EndMainMenuBar();
     }
-    if (ImGui::BeginMenu("File")) {
-        menuitem(g, a, ACT_OPEN);
-        menuitem(g, a, ACT_SOURCE);
-        if (ImGui::BeginMenu("Recent", g->s->recent.len>0)) {
-            for (iz i = 0; i < g->s->recent.len; i++) {
-                Arena t = a;
-                if (ImGui::MenuItem(cstr(&t, g->s->recent[i]))) {
-                    sessionchoose(g->s, g->s->recent[i]);
-                    break;
-                }
-            }
-            ImGui::EndMenu();
-        }
-        ImGui::Separator();
-        menuitem(g, a, ACT_EXIT);
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("Edit")) {
-        menuitem(g, a, ACT_COPY);
-        ImGui::Separator();
-        menuitem(g, a, ACT_FIND);
-        menuitem(g, a, ACT_FINDNEXT);
-        menuitem(g, a, ACT_FINDPREV);
-        menuitem(g, a, ACT_GOTO);
-        ImGui::Separator();
-        menuitem(g, a, ACT_COMMAND);
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("View")) {
-        menuitem(g, a, ACT_SWITCH);
-        menuitem(g, a, ACT_SHOWNEXT);
-        menuitem(g, a, ACT_INPUT);
-        ImGui::Separator();
-        menuitem(g, a, ACT_FOLLOW);
-        if (ImGui::BeginMenu("Theme")) {
-            menuitem(g, a, ACT_SYSTEM);
-            menuitem(g, a, ACT_DARK);
-            menuitem(g, a, ACT_LIGHT);
-            ImGui::EndMenu();
-        }
-        menuitem(g, a, ACT_ZOOMIN);
-        menuitem(g, a, ACT_ZOOMOUT);
-        menuitem(g, a, ACT_ZOOMRESET);
-        ImGui::Separator();
-        menuitem(g, a, ACT_LAYOUT);
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("Debug")) {
-        menuitem(g, a, ACT_GO);
-        menuitem(g, a, ACT_BREAK);
-        menuitem(g, a, ACT_STOP);
-        menuitem(g, a, ACT_RESTART);
-        ImGui::Separator();
-        menuitem(g, a, ACT_INTO);
-        menuitem(g, a, ACT_OVER);
-        menuitem(g, a, ACT_OUT);
-        menuitem(g, a, ACT_RUNTO);
-        menuitem(g, a, ACT_BYINSTR);
-        ImGui::Separator();
-        menuitem(g, a, ACT_CALL);
-        ImGui::Separator();
-        menuitem(g, a, ACT_TOGGLE);
-        menuitem(g, a, ACT_FUNCTION);
-        menuitem(g, a, ACT_ENABLE);
-        menuitem(g, a, ACT_CLEAR);
-        if (ImGui::BeginMenu("Stop at Exceptions", module(g)!=0)) {
-            menuitem(g, a, ACT_UNCAUGHT);
-            menuitem(g, a, ACT_THROWS);
-            menuitem(g, a, ACT_NOTHROWS);
-            ImGui::EndMenu();
-        }
-        ImGui::Separator();
-        menuitem(g, a, ACT_WATCH);
-        menuitem(g, a, ACT_HEX);
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("Help")) {
-        menuitem(g, a, ACT_KEYS);
-        menuitem(g, a, ACT_ABOUT);
-        ImGui::EndMenu();
-    }
-    ImGui::EndMainMenuBar();
     ImGui::PopStyleVar();
+}
+
+// A choice in a menu that isn't drawn here is for the next frame: an action,
+// or from ACT_COUNT on, one of the modules that were open last.
+static void gui_choose(Gui *g, i32 what)
+{
+    g->chosen = what + 1;
+    scheddirty(&g->sched);
+}
+
+static void dochosen(Gui *g, Arena a)
+{
+    i32 what = g->chosen - 1;
+    g->chosen = 0;
+    if (what>=ACT_COUNT && what-ACT_COUNT<g->s->recent.len) {
+        sessionchoose(g->s, g->s->recent[what-ACT_COUNT]);
+    } else if (what>=0 && what<ACT_COUNT) {
+        act(g, a, what);
+    }
 }
 
 
@@ -2326,6 +2390,7 @@ static void drawui(Gui *g, Arena a)
     catchup(g, a);
     confollow(g);  // a key may be for what isn't there anymore
     dokeys(g, a);
+    dochosen(g, a);
     catchup(g, a);
     drawmenus(g, a);
     drawtoolbar(g, a);

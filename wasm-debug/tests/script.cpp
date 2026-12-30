@@ -23,6 +23,7 @@
 //   scale N            of the display, in percent
 //   theme light|dark
 //   reset              the panes to where they are at first
+//   menu PATH          choose one, as Debug/Step Into
 //   focus              the window has the keyboard again
 //   say TEXT           print it
 //   show WHAT          print: state, place, output, notice, title, command,
@@ -33,8 +34,6 @@
 //                      many weren't as they should be
 //
 // This is free and unencumbered software released into the public domain.
-
-W32(void, Sleep(i32));
 
 struct Script {
     Gui    *g;
@@ -63,11 +62,6 @@ static Str scriptpath(Script *x, Arena *a, Str path)
                 : normpath(a, x->folder, path, WINPATHS);
 }
 
-static void scriptprint(Str s)
-{
-    writehandle(GetStdHandle(STD_OUTPUT_HANDLE), s);
-}
-
 static void scriptfail(Script *x, Arena scratch, Str why, Str what)
 {
     Buf b(&scratch, 1<<10);
@@ -75,7 +69,7 @@ static void scriptfail(Script *x, Arena scratch, Str why, Str what)
     print(&b, why);
     print(&b, what);
     print(&b, "\n");
-    scriptprint(finish(&b));
+    os_print(x->g->os, finish(&b));
     x->failed++;
 }
 
@@ -86,6 +80,47 @@ static void scriptframe(Gui *g)
     g->sched.now = os_ticks(g->os);
     frame(g);
     os_guipresent(g->os, PRESENT_DRAW, g->pal->clear);
+}
+
+static void scriptsleep(Gui *g, i64 us)
+{
+    i64 end = os_ticks(g->os) + us;
+    for (i64 now = end-us; now < end; now = os_ticks(g->os)) {
+        os_guiwait(g->os, end-now);
+    }
+}
+
+// What a menu's row is, by its path: as gui_choose takes it, or -1 if there's
+// no such row, or it can't be chosen now.
+static i32 scriptmenu(Gui *g, Str path)
+{
+    i32 depth = 0;  // of the menu that the row is in,
+    i32 in    = 0;  //   and how much of the path that is
+    Cut c     = cut(path, '/');
+    for (iz i = 0;; i++) {
+        i32 id = menus[i].id;
+        if (id == MENU_BEGIN) {
+            b32 it = in==depth++ && c.ok && c.head==strof(menus[i].name);
+            in  += it;
+            path = it ? c.tail : path;
+            c    = cut(path, '/');
+        } else if (id == MENU_END) {
+            if (in == depth--) {
+                return -1;
+            }
+        } else if (id==MENU_RECENT && in==depth) {
+            for (iz k = 0; k < g->s->recent.len; k++) {
+                if (g->s->recent[k] == path) {
+                    return ACT_COUNT + (i32)k;
+                }
+            }
+        } else if (id>=0 && in==depth) {
+            Action k = action(g, id);
+            if (path == strof(k.name)) {
+                return k.can ? id : -1;
+            }
+        }
+    }
 }
 
 static ImGuiKeyChord scriptkey(Str s)  // or 0
@@ -244,7 +279,7 @@ static Str scriptwhat(Gui *g, Arena *a, Str what)  // null if it's nothing known
         }
     } else if (what == "look") {
         print(&b, g->theme==THEME_DARK ? Str("dark, ") : g->theme==THEME_LIGHT ? Str("light, ")
-                                                                               : Str("as Windows, "));
+                                                                               : Str("as the system, "));
         print(&b, (i64)g->zoom);
         print(&b, "%");
     } else if (what == "wanted") {
@@ -415,7 +450,7 @@ static void scriptline(Script *x, Str line)
         i32 want = scriptstate(arg);
         do {
             scriptframe(g);
-            Sleep(1);
+            scriptsleep(g, 1000);
         } while (!scriptis(g, want) && os_ticks(g->os)<end);
         if (want<0 || !scriptis(g, want)) {
             scriptfail(x, a, "it isn't ", arg);
@@ -425,12 +460,12 @@ static void scriptline(Script *x, Str line)
         }
     } else if (cmd == "frames") {
         for (i64 n = parseint(arg).val; n > 0; n--) {
-            Sleep(15);
+            scriptsleep(g, 15000);
             scriptframe(g);
         }
     } else if (cmd == "size") {
         Cut w = cut(arg, ' ');
-        w32gui_size(g->os->gui, (i32)parseint(w.head).val, (i32)parseint(w.tail).val);
+        os_guisize(g->os, (i32)parseint(w.head).val, (i32)parseint(w.tail).val);
         scriptframe(g);
         scriptframe(g);
     } else if (cmd == "reset") {
@@ -438,6 +473,15 @@ static void scriptline(Script *x, Str line)
         for (i32 i = 0; i < 4; i++) {
             scriptframe(g);
         }
+    } else if (cmd == "menu") {
+        i32 what = scriptmenu(g, arg);
+        if (what < 0) {
+            scriptfail(x, a, "it can't be chosen: ", arg);
+            return;
+        }
+        gui_choose(g, what);
+        scriptframe(g);
+        scriptframe(g);
     } else if (cmd == "focus") {
         gui_input(g, INPUT_FOCUS);
         scriptframe(g);
@@ -455,10 +499,10 @@ static void scriptline(Script *x, Str line)
             scriptfail(x, a, "can't write ", path);
         }
     } else if (cmd == "say") {
-        scriptprint(concat(&a, arg, "\n"));
+        os_print(g->os, concat(&a, arg, "\n"));
     } else if (cmd == "show") {
         Str is = scriptwhat(g, &a, arg);
-        scriptprint(concat(&a, concat(&a, concat(&a, concat(&a, Str{}, arg), ": "), is), "\n"));
+        os_print(g->os, concat(&a, concat(&a, concat(&a, concat(&a, Str{}, arg), ": "), is), "\n"));
     } else if (cmd == "expect") {
         Cut w  = cut(arg, ' ');
         Str is = scriptwhat(g, &a, w.head);
@@ -473,7 +517,7 @@ static void scriptline(Script *x, Str line)
             print(&b, "]\n  want: [");
             print(&b, w.tail);
             print(&b, "]\n");
-            scriptprint(finish(&b));
+            os_print(g->os, finish(&b));
             x->failed++;
         }
     } else {

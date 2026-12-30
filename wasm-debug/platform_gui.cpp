@@ -5,6 +5,8 @@
 // This is free and unencumbered software released into the public domain.
 struct Gui;
 
+#define DRAWN_WITH "Direct3D 11"
+
 struct WinGeom {  // a window's place, in pixels
     i32 x, y, w, h;
     b32 max;
@@ -42,7 +44,9 @@ static char const *os_guiadapter(Os *);
 static void    os_guiclose(Os *);
 static void    os_guitell(Os *, Arena, Str);    // in a box of its own, to be read
 static Str     os_font(Os *, i32 id);       // FONT_*
-static Str     os_systemfont(Os *, Arena, Str name);    // a file's, null if there is none
+static Slice<Str> os_morefonts(Os *, Arena *);  // the system's, for what those lack
 #if WASM_DEBUG_SCRIPT
 static b32     os_guishot(Os *, Arena, Str path);   // the frame as it is, a BMP
+static void    os_guisize(Os *, i32 w, i32 h);      // of what is in the window
+static void    os_print(Os *, Str);                 // to standard output
 #endif
