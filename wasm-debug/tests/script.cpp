@@ -21,6 +21,8 @@
 //   wait STATE         until it's ready, paused, running, or waits for input
 //   frames N           draw so many
 //   shot FILE          the last frame, a BMP
+//   pixels X Y W H COLOR N   of that part of the last shot, at least so many
+//                      percent have this color of the theme
 //   size W H           of the window's inside
 //   scale N            of the display, in percent
 //   theme light|dark
@@ -42,6 +44,7 @@ struct Script {
     Str     folder;  // where it began, which paths are by
     Region *mem;     // each line's
     i32     failed;
+    Str     shot;    // the last one's path
 };
 
 // A clipboard of its own, not the user's.
@@ -73,6 +76,56 @@ static void scriptfail(Script *x, Arena scratch, Str why, Str what)
     print(&b, "\n");
     os_print(x->g->os, finish(&b));
     x->failed++;
+}
+
+static i32 le32(Str s, iz at)
+{
+    i32 r = 0;
+    __builtin_memcpy(&r, s.data+at, sizeof(r));
+    return r;
+}
+
+// How much of a part of a BMP has a color, about, in percent, or -1.
+static i32 share(Str bmp, i32 *at, u32 color)
+{
+    enum { DATA = 10, WIDTH = 18, HEIGHT = 22, HEADER = 54, WITHIN = 8 };
+    if (bmp.len < HEADER) {
+        return -1;
+    }
+    iz  beg = le32(bmp, DATA);
+    iz  w   = le32(bmp, WIDTH);
+    iz  h   = le32(bmp, HEIGHT);
+    b32 up  = h > 0;  // its first row is the lowest
+    h = up ? h : -h;
+    if (bmp.len<beg+w*h*4 || at[0]+at[2]>w || at[1]+at[3]>h) {
+        return -1;
+    }
+    iz n = 0;
+    for (iz y = at[1]; y < at[1]+at[3]; y++) {
+        u8 *row = bmp.data + beg + (up ? h-1-y : y)*w*4;
+        for (iz k = at[0]; k < at[0]+at[2]; k++) {
+            b32 same = 1;
+            for (i32 c = 0; c < 3; c++) {
+                i32 d = row[k*4+c] - (i32)(color>>(16-8*c)&255);
+                same &= d>-WITHIN && d<WITHIN;
+            }
+            n += same;
+        }
+    }
+    return (i32)(100*n / (at[2]*at[3]));
+}
+
+static u32 scriptcolor(Palette *p, Str s)  // or 0
+{
+    struct { Str name; u32 color; } names[] = {
+        {"menubar", p->menubar}, {"text", p->text}, {"btnon", p->btnon}, {"codebg", p->codebg},
+    };
+    for (iz i = 0; i < countof(names); i++) {
+        if (s == names[i].name) {
+            return names[i].color;
+        }
+    }
+    return 0;
 }
 
 static void scriptframe(Gui *g)
@@ -506,6 +559,22 @@ static void scriptline(Script *x, Str line)
         if (!os_guishot(g->os, a, path)) {
             scriptfail(x, a, "can't write ", path);
         }
+        x->shot = clone(&g->perm, path);
+    } else if (cmd == "pixels") {
+        i32 at[4] = {};
+        for (iz i = 0; i < countof(at); i++) {
+            Cut n = cut(arg, ' ');
+            at[i] = (i32)parseint(n.head).val;
+            arg   = n.tail;
+        }
+        Cut c  = cut(arg, ' ');
+        i32 is = share(os_readfile(g->os, &a, x->shot), at, scriptcolor(g->pal, c.head));
+        if (is < parseint(c.tail).val) {
+            Buf b(&a, 1<<10);
+            print(&b, (i64)is);
+            print(&b, "%: ");
+            scriptfail(x, a, finish(&b), line);
+        }
     } else if (cmd == "say") {
         os_print(g->os, concat(&a, arg, "\n"));
     } else if (cmd == "show") {
@@ -535,7 +604,7 @@ static void scriptline(Script *x, Str line)
 
 static i32 script(Gui *g)  // returns how many checks failed
 {
-    Script x    = {g, os_folder(g->os, &g->perm), os_reserve((iz)1<<30), 0};
+    Script x    = {g, os_folder(g->os, &g->perm), os_reserve((iz)1<<30), 0, {}};
     Str    path = scriptpath(&x, &g->perm, os_env(g->os, &g->perm, "WASM_DEBUG_SCRIPT"));
     Str    text = os_readfile(g->os, &g->perm, path);
     if (!text.data) {

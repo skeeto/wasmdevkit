@@ -1,0 +1,15 @@
+# command: app-O0.wasm
+# What is drawn: the right way up, in the theme's colors, and with text
+theme dark
+wait ready
+shot picture.bmp
+pixels 220 0 1100 24 menubar 95
+pixels 10 6 24 14 text 5
+pixels 241 29 37 22 btnon 40
+pixels 950 600 400 200 codebg 95
+theme light
+shot picture.bmp
+pixels 220 0 1100 24 menubar 95
+pixels 10 6 24 14 text 5
+pixels 241 29 37 22 btnon 40
+pixels 950 600 400 200 codebg 95
