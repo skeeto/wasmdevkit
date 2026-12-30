@@ -221,8 +221,16 @@ Ubuntu 26.04, Fedora and Arch have it, in this order:
     dnf install cmake gcc-c++ ninja-build SDL3-devel
     pacman -S cmake gcc ninja sdl3
 
-Without SDL, `-DWINDOW=OFF` builds only the tests of the debugger's engine.
-To show text in Chinese, Japanese or Korean, it needs the font of
+Where none is installed, CMake downloads SDL, too, and links it in. Ubuntu
+24.04 has no package of it, and needs these instead:
+
+    apt install cmake g++ libdbus-1-dev libdecor-0-dev libegl-dev libgl-dev \
+        libgles2 libibus-1.0-dev libwayland-dev libx11-dev libxcursor-dev \
+        libxext-dev libxfixes-dev libxi-dev libxkbcommon-dev libxrandr-dev \
+        libxss-dev libxtst-dev ninja-build pkg-config
+
+Without any SDL, `-DWINDOW=OFF` builds only the tests of the debugger's
+engine. For text in Chinese, Japanese or Korean, the debugger needs the font of
 `fonts-noto-cjk`, `google-noto-sans-cjk-fonts` or `noto-fonts-cjk`. The one
 that Fedora installs by itself is of a kind that it can't read.
 

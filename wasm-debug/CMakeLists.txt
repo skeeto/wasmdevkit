@@ -4,15 +4,16 @@
 #   $ cmake -G Ninja -B build && cmake --build build
 #
 # Needs GCC 13 or Clang 17, or later: Swashm and the engine use GNU C++, so
-# not MSVC. The two dependencies come from DEPS_DIR (deps/) if they are
-# there, each as its source directory or as the archive named below. If
-# not, DEPS says what to do:
+# not MSVC. The dependencies are Swashm and ImGui, and on Linux SDL, unless
+# the system has it (CMAKE_DISABLE_FIND_PACKAGE_SDL3=ON doesn't look). They
+# come from DEPS_DIR (deps/) if they are there, each as its source directory
+# or as the archive named below. If not, DEPS says what to do:
 #
 #   FETCH  download it
 #   LOCAL  stop: never the network, as the kit's Dockerfile builds it
 #
-# On Linux it also needs SDL, which is the system's. With WINDOW=OFF it builds
-# only the tests of the engine, which need neither SDL nor ImGui.
+# With WINDOW=OFF it builds only the tests of the engine, which need neither
+# SDL nor ImGui.
 #
 # This is free and unencumbered software released into the public domain.
 cmake_minimum_required(VERSION 3.25)
@@ -32,6 +33,8 @@ set(SWASHM_SHA256  1b1a73e4195a666c25e4d7382bcda5380fc9402cf0059003aa815ade38d99
 set(IMGUI_VERSION  1.93.0)                                    # docking branch
 set(IMGUI_COMMIT   b916186e66aa3c02b72c6ca17455516512ed8049)  # v1.93.0-docking
 set(IMGUI_SHA256   a8e9ed7adb544e2d528722e96a229272716fb9e220a4b9e2ceee5469d548f562)
+set(OWNSDL_VERSION 3.4.22)                                    # not in the kit
+set(OWNSDL_SHA256  60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427)
 
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
   message(FATAL_ERROR "wasm-debug: GCC or Clang required")
@@ -51,16 +54,6 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 # Dependencies
 
 option(WINDOW "Build wasm-debug, and not only the tests of its engine" ON)
-if(WINDOW AND NOT WIN32 AND NOT APPLE)
-  find_package(SDL3 3.2 CONFIG QUIET)
-  if(NOT SDL3_FOUND)
-    message(FATAL_ERROR "wasm-debug: SDL 3.2 or later isn't installed. Its package is "
-      "libsdl3-dev on Debian and Ubuntu, SDL3-devel on Fedora, and sdl3 on Arch. "
-      "Without it, -DWINDOW=OFF builds only the tests of the engine.")
-  endif()
-  message(STATUS "sdl3 ${SDL3_VERSION}: ${SDL3_DIR}")
-endif()
-
 set(DEPS FETCH CACHE STRING "Dependencies not in DEPS_DIR: FETCH or LOCAL")
 set_property(CACHE DEPS PROPERTY STRINGS FETCH LOCAL)
 set(DEPS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps" CACHE PATH
@@ -70,16 +63,16 @@ if(NOT deps MATCHES "^(FETCH|LOCAL)$")
   message(FATAL_ERROR "DEPS is FETCH or LOCAL, not ${DEPS}")
 endif()
 
-# Declare NAME for FetchContent: DEPS_DIR/NAME, whose HEADER must define
-# MACRO as VERSION; else the archive DEPS_DIR/FILE; else BASE/FILE.
+# Declare NAME for FetchContent: DEPS_DIR/NAME, if the line of its file IN that
+# matches REGEX has "VERSION"; else the archive DEPS_DIR/FILE; else BASE/FILE.
 include(FetchContent)
-macro(dep name version sha256 base file header macro)
+macro(dep name version sha256 base file in regex)
   string(TOUPPER ${name} upper)
   set(url "${base}/${file}")
-  if(EXISTS "${DEPS_DIR}/${name}/${header}")
+  if(EXISTS "${DEPS_DIR}/${name}/${in}")
     set(url "${DEPS_DIR}/${name}")
     get_filename_component(FETCHCONTENT_SOURCE_DIR_${upper} "${url}" ABSOLUTE)
-    file(STRINGS "${url}/${header}" line REGEX "^#define +${macro} ")
+    file(STRINGS "${url}/${in}" line REGEX "${regex}")
     if(NOT line MATCHES "\"${version}\"")
       set(level WARNING)      # perhaps on purpose, to try another
       if(deps STREQUAL "LOCAL")
@@ -103,11 +96,55 @@ endmacro()
 
 dep(swashm ${SWASHM_VERSION} ${SWASHM_SHA256}
     https://github.com/skeeto/swashm/releases/download/v${SWASHM_VERSION}
-    swashm-${SWASHM_VERSION}.tar.gz swashm.h SWASHM_VERSION)
+    swashm-${SWASHM_VERSION}.tar.gz swashm.h "^#define +SWASHM_VERSION ")
 if(WINDOW)
   dep(imgui ${IMGUI_VERSION} ${IMGUI_SHA256}
       https://github.com/ocornut/imgui/archive
-      ${IMGUI_COMMIT}.tar.gz imgui.h IMGUI_VERSION)
+      ${IMGUI_COMMIT}.tar.gz imgui.h "^#define +IMGUI_VERSION ")
+endif()
+
+# The system's SDL, else one of our own, linked statically and without the
+# parts that have no use here
+if(WINDOW AND NOT WIN32 AND NOT APPLE)
+  find_package(SDL3 3.2 CONFIG QUIET)
+  if(SDL3_FOUND)
+    message(STATUS "sdl3 ${SDL3_VERSION}: ${SDL3_DIR}")
+  else()
+    message(STATUS "sdl3: none is installed (libsdl3-dev, SDL3-devel or sdl3), "
+                   "so it's built from source")
+    set(SDL_SHARED OFF)
+    set(SDL_STATIC ON)
+    set(SDL_UNIX_CONSOLE_BUILD ON)  # or it stops, with an answer less apt than ours
+    foreach(part TEST_LIBRARY TESTS EXAMPLES INSTALL AUDIO CAMERA GPU HAPTIC HIDAPI
+                 JOYSTICK KMSDRM POWER RENDER SENSOR TRAY VULKAN)
+      set(SDL_${part} OFF)
+    endforeach()
+    dep(sdl3 ${OWNSDL_VERSION} ${OWNSDL_SHA256}
+        https://github.com/libsdl-org/SDL/releases/download/release-${OWNSDL_VERSION}
+        SDL3-${OWNSDL_VERSION}.tar.gz CMakeLists.txt "^project.SDL3 ")
+    # It stops if only some of X11's development files are there. Else it
+    # leaves out what it doesn't find, and says little about that.
+    set(without "")
+    foreach(part WAYLAND X11 OPENGL DBUS IBUS)
+      get_directory_property(has DIRECTORY "${sdl3_SOURCE_DIR}" DEFINITION HAVE_${part})
+      if(NOT has)
+        string(APPEND without " ${part}")
+      endif()
+    endforeach()
+    if(without)     # CMake keeps failed checks: look again next time
+      foreach(check OPENGL OPENGL_GLX OPENGL_EGL OPENGLES_V1 OPENGLES_V2)
+        unset(HAVE_${check} CACHE)
+      endforeach()
+    endif()
+    if(without MATCHES "WAYLAND X11")
+      message(FATAL_ERROR "wasm-debug: SDL 3.2 or later isn't installed. Its package is "
+        "libsdl3-dev on Debian and Ubuntu, SDL3-devel on Fedora, and sdl3 on Arch. "
+        "Where there's none, building it from source needs the packages that the README "
+        "names. Without SDL, -DWINDOW=OFF builds only the tests of the engine.")
+    elseif(without)
+      message(WARNING "The development files are missing for these parts of SDL:${without}")
+    endif()
+  endif()
 endif()
 
 
