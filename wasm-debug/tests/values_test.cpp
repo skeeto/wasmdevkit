@@ -40,7 +40,7 @@ static Str libcxx =
 struct Con {
     Run  run;
     Dbg  dbg;
-    Bell changed;
+    Event *changed;
     i32  stop;    // which it is at, 0 for none
 };
 
@@ -52,7 +52,7 @@ static Region     *mem[4];
 
 static void onchange(void *ctx)
 {
-    ring(&((Con *)ctx)->changed);
+    os_signal(((Con *)ctx)->changed);
 }
 
 // Load a guest that stops as stop() is called, and call its export run, or
@@ -67,7 +67,7 @@ static b32 load(Con *c, char const *name)
         return 0;
     }
     *c = {};
-    c->changed = newbell();
+    c->changed = newevent();
     runload(&c->run, o.guest, &c->dbg);
     c->run.onchange = onchange;
     c->run.ctx      = c;
@@ -105,7 +105,7 @@ static b32 next(Con *c)  // go on to its next stop, 0 if there is none
             c->stop = s.state==GUEST_STOPPED ? c->stop+1 : 0;
             return c->stop != 0;
         }
-        hear(&c->changed, 1000);
+        waitfor(c->changed, 1000);
     }
 }
 

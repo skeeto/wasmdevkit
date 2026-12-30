@@ -50,7 +50,7 @@ struct Plugin : Dbg {
     Str              problem;
     Slice<LineFunc>  funcs;
     Run              run;
-    Bell             changed;
+    Event           *changed;
     Region          *regions[16];
     i32              nregions;
     Arena            scratch;  // for the stack views
@@ -121,7 +121,7 @@ static int rigimport(void *ctx, swashm_Size import, swashm_Call *c)
 
 static void rigchanged(void *ctx)
 {
-    ring(&((Plugin *)ctx)->changed);
+    os_signal(((Plugin *)ctx)->changed);
 }
 
 // Begin its next job, past those that call what it doesn't have. What it
@@ -174,7 +174,7 @@ static void rigwait(Plugin *p)
         if (s.state == GUEST_STOPPED) {
             return;
         } else if (s.state == GUEST_RUNNING) {
-            hear(&p->changed, -1);
+            waitfor(p->changed, -1);
             continue;
         } else if (p->busy) {
             i32 e  = s.result.status;
@@ -236,7 +236,7 @@ static void plugfree(Plugin *p)
 {
     if (p->run.guest) {
         runclose(&p->run, 10000);
-        freebell(&p->changed);
+        freeevent(p->changed);
     }
     for (i32 i = 0; i < p->nregions; i++) {
         os_release(p->regions[i]);
@@ -283,7 +283,7 @@ static void dbload(DbRig *r, Str mode = {})
         p->problem = fromswashm(o.load.message);
         return;
     }
-    p->changed      = newbell();
+    p->changed      = newevent();
     p->run.onchange = rigchanged;
     p->run.ctx      = p;
     runjoin(&p->run, o.guest, p);

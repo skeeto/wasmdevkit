@@ -5,7 +5,7 @@
 //   $ clang++ $F -DWASM_DEBUG_GUEST -c -o guest.o guest.cpp
 //   $ F="$F -g -fno-exceptions -fno-rtti -fsanitize=fuzzer,address,undefined"
 //   $ F="$F -fsanitize-trap=undefined -DWASM_DEBUG_FUZZ -DPROSPERO_ARENACHECK"
-//   $ clang++ $F -o fuzz main_fuzz.cpp guest.o swashm.o -lpthread
+//   $ clang++ $F -o fuzz main_fuzz.cpp threads_linux.cpp guest.o swashm.o
 //   $ ./fuzz -dict=tests/fuzz.dict -max_len=65536 corpus tests/fuzz
 //
 // Without WASM_DEBUG_FUZZ it's a test instead, of the files that it's given:

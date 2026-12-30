@@ -2,11 +2,13 @@
 //
 //   $ c++ -std=c++20 -Ideps/swashm -DWASM_DEBUG_GUEST -c -o guest.o guest.cpp
 //   $ c++ -std=c++20 -fno-math-errno -c -o swashm.o deps/swashm/src/swashm.cpp
-//   $ c++ -std=c++20 -Ideps/swashm -o main_test main_test.cpp guest.o swashm.o
+//   $ c++ -std=c++20 -Ideps/swashm -o main_test main_test.cpp threads_linux.cpp
+//         guest.o swashm.o
 //
-// On Windows with -lntdll -lbcrypt, elsewhere with -lpthread. These modules
-// are Prospero's test plugins (tests/prospero/), or freestanding ones, and
-// their debug information is of several clangs.
+// On Windows with threads_win32.cpp and -lntdll -lbcrypt, on macOS with
+// threads_darwin.cpp. These modules are Prospero's test plugins
+// (tests/prospero/), or freestanding ones, and their debug information is of
+// several clangs.
 //
 // This is free and unencumbered software released into the public domain.
 #include "engine.cpp"
@@ -19,6 +21,7 @@
 #include "tests/steps_test.cpp"
 #include "tests/arenacheck_test.cpp"
 #include "tests/demangle_test.cpp"
+#include "tests/threads_test.cpp"
 
 static void test_debug(Test *t)
 {
@@ -69,6 +72,7 @@ int main(int argc, char **argv)
         {"demangle",   test_demangle},
         {"dwarfvars",  test_dwarfvars},
         {"steps",      test_steps},
+        {"threads",    test_threads},
     };
     Test t = {};
     t.perm = newarena(os_reserve((iz)1<<30));

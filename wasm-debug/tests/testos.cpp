@@ -5,6 +5,7 @@
 // This is free and unencumbered software released into the public domain.
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifndef __has_feature
@@ -93,7 +94,6 @@ static void os_decommit(Region *r, iz keep)
 }
 
 #else // POSIX
-#include <stdlib.h>
 #include <sys/mman.h>
 
 [[noreturn]] static void os_oom()
@@ -185,27 +185,9 @@ static Str testfile(char const *dir, char const *name)
 
 #if _WIN32
 extern "C" {
-__declspec(dllimport) void *__stdcall CreateEventW(void *, int, int, void *) noexcept;
-__declspec(dllimport) int   __stdcall SetEvent(void *) noexcept;
-__declspec(dllimport) int   __stdcall CloseHandle(void *) noexcept;
-__declspec(dllimport) unsigned long __stdcall WaitForSingleObject(void *, unsigned long) noexcept;
 __declspec(dllimport) int   __stdcall QueryPerformanceCounter(i64 *) noexcept;
 __declspec(dllimport) int   __stdcall QueryPerformanceFrequency(i64 *) noexcept;
 __declspec(dllimport) void  __stdcall Sleep(unsigned long) noexcept;
-}
-
-struct Bell {  // auto-reset
-    void *h;
-};
-
-static Bell newbell()          { return {CreateEventW(0, 0, 0, 0)}; }
-static void ring(Bell *b)      { SetEvent(b->h); }
-static void freebell(Bell *b)  { if (b->h) CloseHandle(b->h); b->h = 0; }
-
-// Wait for a ring, up to ms, or for good if -1. 0 if there was none.
-static b32 hear(Bell *b, i32 ms)
-{
-    return !WaitForSingleObject(b->h, (unsigned long)ms);
 }
 
 static f64 msnow()
@@ -220,45 +202,8 @@ static f64 msnow()
 static void nap(i32 ms) { Sleep((unsigned long)ms); }
 
 #else
-#include <errno.h>
-#include <pthread.h>
 #include <time.h>
 #include <unistd.h>
-
-struct Bell {
-    pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    pthread_cond_t  cond = PTHREAD_COND_INITIALIZER;
-    b32             rung = 0;
-};
-
-static Bell newbell() { return {}; }
-
-static void ring(Bell *b)
-{
-    pthread_mutex_lock(&b->lock);
-    b->rung = 1;
-    pthread_cond_signal(&b->cond);
-    pthread_mutex_unlock(&b->lock);
-}
-
-static void freebell(Bell *) {}
-
-static b32 hear(Bell *b, i32 ms)
-{
-    struct timespec t = {};
-    clock_gettime(CLOCK_REALTIME, &t);
-    i64 at = (i64)t.tv_nsec + (i64)ms*1000000;
-    t.tv_sec += (time_t)(at / 1000000000);
-    t.tv_nsec = (long)(at % 1000000000);
-    pthread_mutex_lock(&b->lock);
-    for (i32 e = 0; !b->rung && e!=ETIMEDOUT;) {
-        e = ms<0 ? pthread_cond_wait(&b->cond, &b->lock) : pthread_cond_timedwait(&b->cond, &b->lock, &t);
-    }
-    b32 r = b->rung;
-    b->rung = 0;
-    pthread_mutex_unlock(&b->lock);
-    return r;
-}
 
 static f64 msnow()
 {
@@ -269,6 +214,25 @@ static f64 msnow()
 
 static void nap(i32 ms) { usleep((unsigned)ms*1000); }
 #endif
+
+static Event *newevent()
+{
+    Event *e = (Event *)calloc(1, sizeof(Event));
+    os_eventinit(e);
+    return e;
+}
+
+static void freeevent(Event *e)
+{
+    os_eventfree(e);
+    free(e);
+}
+
+// Wait for it, up to ms, or for good if -1. 0 if there was no signal.
+static b32 waitfor(Event *e, i32 ms)
+{
+    return os_wait(e, (i64)ms*1000000);
+}
 
 // guest.cpp, built with GUESTTEST, calls this about its lock: now and then,
 // by chance, it takes up to so many microseconds, or lets another thread

@@ -2123,7 +2123,12 @@ static void sessionload(Session *s, b32 again)
     s->loader.folder = clone(&s->perm, s->job.folder);
     s->loader.text   = clone(&s->perm, s->job.text);
     s->loader.done   = 0;
-    os_thread(s->os, loaderrun, &s->loader);
+    Thread *t = os_threadstart(loaderrun, &s->loader);
+    if (t) {
+        os_threadclose(t);
+    } else {
+        loaderrun(&s->loader);
+    }
 }
 
 // Take what it wrote: all that there is, if it doesn't run, else for no more

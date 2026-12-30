@@ -129,6 +129,17 @@ function(guestobject name)
 endfunction()
 
 
+# The platform's threads, which guest.cpp needs too
+if(WIN32)
+  add_library(threads OBJECT threads_win32.cpp)
+elseif(APPLE)
+  add_library(threads OBJECT threads_darwin.cpp)
+else()
+  add_library(threads OBJECT threads_linux.cpp)
+endif()
+target_link_libraries(threads PRIVATE coreflags)
+
+
 # The program
 
 if(WIN32)
@@ -167,7 +178,8 @@ if(WIN32)
       -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter
       -Wno-missing-field-initializers "$<$<CONFIG:Release>:-O2>")
     add_executable(${name} WIN32 main_win32.cpp $<TARGET_OBJECTS:${name}-edge>
-                   $<TARGET_OBJECTS:guest> $<TARGET_OBJECTS:resources>)
+                   $<TARGET_OBJECTS:guest> $<TARGET_OBJECTS:threads>
+                   $<TARGET_OBJECTS:resources>)
     target_link_libraries(${name} PRIVATE coreflags imgui
       bcrypt comdlg32 kernel32 ntdll)
     target_compile_definitions(${name} PRIVATE
@@ -190,7 +202,8 @@ set(GUESTS "${CMAKE_CURRENT_BINARY_DIR}/guests")
 
 guestobject(guesttest GUESTTEST)
 function(testprogram name source)
-  add_executable(${name} ${source} $<TARGET_OBJECTS:guesttest>)
+  add_executable(${name} ${source} $<TARGET_OBJECTS:guesttest>
+                 $<TARGET_OBJECTS:threads>)
   target_link_libraries(${name} PRIVATE coreflags)
   target_compile_definitions(${name} PRIVATE GUESTTEST PROSPERO_ARENACHECK=1
     TESTS="${TESTS}" GUESTS="${GUESTS}")
@@ -415,8 +428,8 @@ else()
   guesttest(joint-long    joint_test "${GUESTS}" long)
   guesttest(joint-same    joint_test "${GUESTS}" same)
   guesttest(joint-jitter  joint_test "${GUESTS}" jitter)
+  guesttest(guest-block   guest_test "${GUESTS}" blocked orphan)
   if(WIN32)
-    guesttest(guest-block guest_test "${GUESTS}" blocked orphan)
     # Layouts that were saved, good ones and damaged
     add_test(NAME layouts COMMAND "${CMAKE_COMMAND}" -E copy_directory
              "${GUESTS}/layouts" "${GUESTS}/cfg")  # as each window saves its own over it

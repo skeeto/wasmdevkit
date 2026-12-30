@@ -23,7 +23,7 @@ enum { REAL = 1, DECLINED = 2 };    // DbgPoint.id
 enum { POINTS = 256 };              // breakpoints at once
 
 struct Con {
-    Bell     changed;
+    Event   *changed;
     Dbg      dbg;
     Run      run;
     i32      way;
@@ -56,7 +56,7 @@ static Con *conof(void *ctx)
 
 static void onchange(void *ctx)
 {
-    ring(&((Con *)ctx)->changed);
+    os_signal(((Con *)ctx)->changed);
 }
 
 static b32 onwhen(void *ctx, Dbg *, DbgPoint *p)
@@ -133,7 +133,7 @@ static GuestStatus settle(Con *c, i32 ms = 20000, i32 waits = 0)
             drain(c);               // what it wrote since
             return s;
         }
-        hear(&c->changed, 100);
+        waitfor(c->changed, 100);
     }
 }
 
@@ -147,7 +147,7 @@ static Guest *load(Con *c, char const *name)
         failed++;
         return 0;
     }
-    c->changed = c->run.guest ? c->changed : newbell();
+    c->changed = c->run.guest ? c->changed : newevent();
     runload(&c->run, o.guest, &c->dbg);
     c->dbg.when     = onwhen;
     c->dbg.whenctx  = c;
@@ -856,7 +856,7 @@ static void testhere(Con *c)
             if (s.state==GUEST_STOPPED || s.state==GUEST_IDLE) {
                 break;
             }
-            hear(&c->changed, 100);
+            waitfor(c->changed, 100);
         }
         check(gueststatus(c->run.guest).state==GUEST_STOPPED && c->dbg.halt==HALT_PAUSE);
         check(c->dbg.frames[0].frame.offset == herest);
@@ -905,7 +905,7 @@ static void testwaits(Con *c)
                 DbgPoint odd = pointat(&c->dbg, "session.cpp", 24, DECLINED);
                 runpoints(&c->run, {&odd, n%2, 1});
                 while (c->run.edited) {
-                    hear(&c->changed, 100);
+                    waitfor(c->changed, 100);
                     runlook(&c->run);
                 }
             }

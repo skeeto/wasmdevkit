@@ -1,7 +1,7 @@
 // main_win32.cpp: the platform layer for Windows, 10 and later
 //
-// Files, memory, time and threads, by a few declarations of its own.
-// gui_win32.cpp has what needs windows.h.
+// Files, memory and time, by a few declarations of its own. Threads are in
+// threads_win32.cpp, and gui_win32.cpp has what needs windows.h.
 //
 // This is free and unencumbered software released into the public domain.
 #include "wasm-debug.cpp"
@@ -54,7 +54,6 @@ W32(b32,    CloseHandle(uz));
 W32(b32,    CreateDirectoryW(c16 *, uz));
 W32(uz,     CreateFileMappingW(uz, uz, i32, i32, i32, c16 *));
 W32(uz,     CreateFileW(c16 *, i32, i32, uz, i32, i32, uz));
-W32(uz,     CreateThread(uz, iz, u32 (__stdcall *)(void *), void *, i32, i32 *));
 W32(b32,    DeleteFileW(c16 *));
 W32(void,   ExitProcess[[noreturn]](i32));
 W32(c16 *,  GetCommandLineW());
@@ -84,8 +83,6 @@ struct Os {
     i32    temps;           // files made, for their names
     void  *gui;
     i64    freq;
-    void (*fn)(void *);     // os_thread's, one at a time
-    void  *arg;
 };
 
 enum : i32 { PATH_CAP  = 1<<15 };           // the longest that Windows has,
@@ -387,25 +384,6 @@ static i64 os_ticks(Os *os)
     i64 t = 0;
     QueryPerformanceCounter(&t);
     return t/os->freq*1000000 + t%os->freq*1000000/os->freq;
-}
-
-static u32 __stdcall threadmain(void *arg)
-{
-    Os *os = (Os *)arg;
-    os->fn(os->arg);
-    return 0;
-}
-
-static void os_thread(Os *os, void (*fn)(void *), void *arg)
-{
-    os->fn  = fn;
-    os->arg = arg;
-    uz h = CreateThread(0, 0, threadmain, os, 0, 0);
-    if (h) {
-        CloseHandle(h);
-    } else {
-        fn(arg);
-    }
 }
 
 extern "C" void w32gui_wake(void *);

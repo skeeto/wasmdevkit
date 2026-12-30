@@ -212,7 +212,7 @@ static void stpoint(Plugin *p, DbgPoint point)
 {
     runpoints(&p->run, {&point, 1, 1});
     while (p->run.edited) {
-        hear(&p->changed, -1);
+        waitfor(p->changed, -1);
         runlook(&p->run);
     }
 }

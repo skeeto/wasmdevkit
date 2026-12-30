@@ -14,15 +14,13 @@
 #  include <direct.h>
 #  define mkdir(path, mode) _mkdir(path)
 #  define rmdir _rmdir
-extern "C" __declspec(dllimport) void *__stdcall CreateThread(
-    void *, uz, unsigned long (__stdcall *)(void *), void *, unsigned long, void *) noexcept;
 #else
 #  include <unistd.h>
 #endif
 
 struct Os {
-    Bell bell;
-    Str  folder;
+    Event changed;
+    Str   folder;
 };
 
 #include "platform.cpp"
@@ -118,44 +116,8 @@ static void os_wake(Os *os)
     if (ms) {
         nap(ms);
     }
-    ring(&os->bell);
+    os_signal(&os->changed);
 }
-
-struct Threading {
-    void (*fn)(void *);
-    void  *arg;
-};
-static Threading threading;
-
-#if _WIN32
-static unsigned long __stdcall threadrun(void *p)
-{
-    Threading t = *(Threading *)p;
-    t.fn(t.arg);
-    return 0;
-}
-
-static void os_thread(Os *, void (*fn)(void *), void *arg)
-{
-    threading = {fn, arg};  // one at a time
-    CloseHandle(CreateThread(0, 0, threadrun, &threading, 0, 0));
-}
-#else
-static void *threadrun(void *p)
-{
-    Threading t = *(Threading *)p;
-    t.fn(t.arg);
-    return 0;
-}
-
-static void os_thread(Os *, void (*fn)(void *), void *arg)
-{
-    pthread_t th;
-    threading = {fn, arg};
-    pthread_create(&th, 0, threadrun, &threading);
-    pthread_detach(th);
-}
-#endif
 
 
 // The window's part
@@ -164,7 +126,7 @@ static void os_thread(Os *, void (*fn)(void *), void *arg)
 // nobody would notice if it weren't.
 static void await(Session *s, i32 ms)
 {
-    if (hear(&s->os->bell, ms)) {
+    if (waitfor(&s->os->changed, ms)) {
         sessionpoll(s);
     }
     sessiontick(s, os_ticks(s->os));
@@ -2394,7 +2356,7 @@ static void testthrows(Test *t)  // which stop it, what is told of them, and the
     i32 rung = 0;
     for (i32 i = 0; i < 4; i++) {  // it's told of more, each time that it has looked
         sessionpoll(s);
-        rung += hear(&s->os->bell, 2000);
+        rung += waitfor(&s->os->changed, 2000);
     }
     expect(t, "throws.spins.told", istr(&a, rung), "4");
     sessionpause(s);
@@ -2714,9 +2676,9 @@ int main(int argc, char **argv)
     if (argc < 3) {
         return 2;
     }
-    guests   = argv[1];
-    scratch  = argv[2];
-    os_.bell = newbell();
+    guests  = argv[1];
+    scratch = argv[2];
+    os_eventinit(&os_.changed);
     Test t = {};
     t.perm = newarena(os_reserve((iz)1<<32));
     t.room = newarena(os_reserve((iz)1<<32));

@@ -27,5 +27,4 @@ static Str   os_folder(Os *, Arena *);                  // where this began
 static b32   os_isfolder(Os *, Arena, Str path);        // it's there, and is one
 static Str   os_env(Os *, Arena *, Str name);           // null data if it isn't set
 static i64   os_ticks(Os *);                            // microseconds
-static void  os_thread(Os *, void (*)(void *), void *); // begin one, or call it here
 static void  os_wake(Os *);     // on any thread: have the window's call sessionpoll

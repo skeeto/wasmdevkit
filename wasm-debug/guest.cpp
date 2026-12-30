@@ -21,6 +21,7 @@
 //
 // This is free and unencumbered software released into the public domain.
 #include "swashm.h"
+#include "platform_threads.cpp"
 
 struct Guest;
 
@@ -253,8 +254,8 @@ void guestclose(Guest *, int ms = 1000);
 //
 // The end. Death (kill) gets a guest out of anything: Wasm by a pause, at
 // which the hook aborts; a wait by the wake; and a system call by
-// CancelSynchronousIo, again and again, since it may come between two of
-// them. What's left is a system call that can't be canceled. A guest in
+// os_threadcancel, again and again, since it may come between two of them.
+// What's left is a system call that can't be canceled. A guest in
 // one is given up, never terminated: its thread frees it, if it returns.
 
 // Its entry point becomes a static function that nothing calls, so that
@@ -283,10 +284,39 @@ void guestclose(Guest *, int ms = 1000);
 #  undef  memmove
 #  undef  memset
 #  undef  memcmp
+
+static void hoststart(Os *os)       // what its program does before all else
+{
+    QueryPerformanceFrequency(&os->qpf);
+}
+
+static void hostinterrupt(b32) {}
+
+// A file to read, by any path: a handle for the host, or -1.
+static iz openfile(Arena a, Str path)
+{
+    return (iz)CreateFileW(widepath(&a, path).data, GENERIC_READ, FILE_SHARE_ALL, 0,
+                           OPEN_EXISTING, 0, 0);
+}
+
 #else
 #  define main           hostentry(int, char **); static int hostmain
 #  include "wasi/main_posix.cpp"
 #  undef  main
+
+static void hoststart(Os *) {}
+
+// Whether a system call that a signal ends has failed, as with Ctrl-C there,
+// and isn't made again.
+static void hostinterrupt(b32 on)
+{
+    interrupted = on;
+}
+
+static iz openfile(Arena a, Str path)
+{
+    return open(cstr(&a, path), O_RDONLY|O_CLOEXEC);
+}
 #endif
 
 enum : iz {
@@ -318,23 +348,12 @@ struct Ring {
     iz  end;
 };
 
-#if _WIN32
 struct Sync {
-    uz lock;                        // an SRWLOCK
-    uz event;                       // auto-reset: something changed,
-    uz told;                        //   and for the owner, in guestwait
-    uz timer;
-    uz thread;                      // the guest's, or 0
+    Lock    lock;
+    Event   event;                  // something changed,
+    Event   told;                   //   and for the owner, in guestwait
+    Thread *thread;                 // the guest's, or null
 };
-#else
-struct Sync {
-    pthread_mutex_t lock;
-    pthread_cond_t  cond;
-    pthread_t       thread;
-    b32             some;           // there is one, not joined yet,
-    b32             gone;           //   and it's on its last instructions
-};
-#endif
 
 struct Guest {
     Os            *os;
@@ -414,227 +433,97 @@ static void guestjitter() {}
 #endif
 
 
-// The platform's
+// Threads
 
-#if _WIN32
 static void glock(Guest *g)
 {
     guestjitter();
-    AcquireSRWLockExclusive(&g->sync.lock);
+    os_lock(&g->sync.lock);
 }
 
 static void gunlock(Guest *g)
 {
-    ReleaseSRWLockExclusive(&g->sync.lock);
+    os_unlock(&g->sync.lock);
     guestjitter();
 }
 
 // Have await return, after something changed under the lock.
 static void gwake(Guest *g)
 {
-    SetEvent(g->sync.event);
+    os_signal(&g->sync.event);
 }
 
 static void otell(Guest *g)  // the same for owait
 {
-    SetEvent(g->sync.told);
+    os_signal(&g->sync.told);
 }
 
-// On the owner's thread, wait for that or a deadline, as await.
-static void owait(Guest *g, i64 deadline)
+// Wait for one of them or a deadline (monotonic ns, or -1), without the
+// lock, which is held again on return.
+static void gwait(Guest *g, Event *e, i64 deadline)
 {
-    i64 left = deadline - os_clock(g->os, CLK_MONOTONIC);
+    i64 left = deadline<0 ? -1 : deadline-os_clock(g->os, CLK_MONOTONIC);
+    left = deadline>=0 && left<0 ? 0 : left;
     gunlock(g);
-    WaitForMultipleObjects(1, &g->sync.told, 0, left<0 ? 0 : (u32)(left/1000000) + 1);
+    os_wait(e, left);
     glock(g);
 }
 
-// On the guest's thread, wait for that or a deadline (monotonic ns, or -1),
-// without the lock, which is held again on return.
-static void await(Guest *g, i64 deadline)
+static void owait(Guest *g, i64 deadline)  // on the owner's thread
 {
-    gunlock(g);
-    uz  waits[2] = {g->sync.event, g->sync.timer};
-    u32 n        = 1;
-    u32 ms       = INFINITE_;
-    if (deadline >= 0) {
-        i64 left = deadline - os_clock(g->os, CLK_MONOTONIC);
-        left     = left<0 ? 0 : left;
-        i64 due  = -(left + 99)/100;
-        if (g->sync.timer && SetWaitableTimer(waits[1], &due, 0, 0, 0, 0)) {
-            n = 2;
-        } else {
-            left = left/1000000 + 1;
-            ms   = left<INFINITE_ ? (u32)left : (u32)INFINITE_;
-        }
-    }
-    WaitForMultipleObjects(n, waits, 0, ms);
-    glock(g);
+    gwait(g, &g->sync.told, deadline);
 }
 
-REALIGN static u32 __stdcall guestthread(void *arg)
+static void await(Guest *g, i64 deadline)  // on the guest's
 {
-    guestmain((Guest *)arg);
-    return 0;
+    gwait(g, &g->sync.event, deadline);
+}
+
+static void guestthread(void *g)
+{
+    guestmain((Guest *)g);
 }
 
 static b32 startthread(Guest *g)
 {
-    g->sync.thread = CreateThread(0, 0, guestthread, g, 0, 0);
+    hostinterrupt(0);               // from one that was given up
+    g->sync.thread = os_threadstart(guestthread, g);
     return !!g->sync.thread;
 }
 
-// Wait up to ms, or for good if -1, for the guest's thread, if any, and let
-// go of it.
+// Wait up to ms, or for good if -1, for the guest's thread, if any.
 static b32 jointhread(Guest *g, i32 ms)
 {
-    Sync *s = &g->sync;
-    if (s->thread) {
-        if (WaitForMultipleObjects(1, &s->thread, 0, (u32)ms)) {
-            return 0;
-        }
-        CloseHandle(s->thread);
-        s->thread = 0;
+    if (g->sync.thread && !os_threadwait(g->sync.thread, ms<0 ? -1 : (i64)ms*1000000)) {
+        return 0;
     }
+    g->sync.thread = 0;
+    hostinterrupt(0);
     return 1;
 }
 
 static void cancelthread(Guest *g)  // the system call that it's in
 {
-    CancelSynchronousIo(g->sync.thread);
+    hostinterrupt(1);
+    os_threadcancel(g->sync.thread);
 }
 
 static void newsync(Guest *g)
 {
-    Sync *s = &g->sync;
-    QueryPerformanceFrequency(&g->os->qpf);
-    s->event = CreateEventW(0, 0, 0, 0);
-    s->told  = CreateEventW(0, 0, 0, 0);
-    s->timer = CreateWaitableTimerExW(0, 0, TIMER_HIGH_RESOLUTION,
-                                      TIMER_ALL_ACCESS);
-    if (!s->timer) {                // before Windows 10 1803
-        s->timer = CreateWaitableTimerExW(0, 0, 0, TIMER_ALL_ACCESS);
-    }
+    os_lockinit(&g->sync.lock);
+    os_eventinit(&g->sync.event);
+    os_eventinit(&g->sync.told);
 }
 
 static void freesync(Guest *g)      // on its own thread, if there's one
 {
-    CloseHandle(g->sync.event);
-    CloseHandle(g->sync.told);
-    CloseHandle(g->sync.timer);
     if (g->sync.thread) {
-        CloseHandle(g->sync.thread);
+        os_threadclose(g->sync.thread);
     }
+    os_eventfree(&g->sync.event);
+    os_eventfree(&g->sync.told);
+    os_lockfree(&g->sync.lock);
 }
-
-// A file to read, by any path: a handle for the host, or -1.
-static iz openfile(Arena a, Str path)
-{
-    return (iz)CreateFileW(widepath(&a, path).data, GENERIC_READ, FILE_SHARE_ALL, 0,
-                           OPEN_EXISTING, 0, 0);
-}
-
-#else // POSIX, for the tests, whose system calls don't block
-static void glock(Guest *g)
-{
-    guestjitter();
-    pthread_mutex_lock(&g->sync.lock);
-}
-
-static void gunlock(Guest *g)
-{
-    pthread_mutex_unlock(&g->sync.lock);
-    guestjitter();
-}
-
-static void gwake(Guest *g)
-{
-    pthread_cond_broadcast(&g->sync.cond);
-}
-
-static void otell(Guest *g)
-{
-    pthread_cond_broadcast(&g->sync.cond);
-}
-
-static void await(Guest *g, i64 deadline)
-{
-    Sync *s = &g->sync;
-    if (deadline < 0) {
-        pthread_cond_wait(&s->cond, &s->lock);
-    } else {
-        struct timespec t = {};
-        t.tv_sec  = (time_t)(deadline / 1000000000);
-        t.tv_nsec = (long)(deadline % 1000000000);
-        pthread_cond_timedwait(&s->cond, &s->lock, &t);
-    }
-}
-
-static void owait(Guest *g, i64 deadline)
-{
-    await(g, deadline);
-}
-
-static iz openfile(Arena a, Str path)
-{
-    return open(cstr(&a, path), O_RDONLY|O_CLOEXEC);
-}
-
-static void *guestthread(void *arg)
-{
-    guestmain((Guest *)arg);
-    return 0;
-}
-
-static b32 startthread(Guest *g)
-{
-    g->sync.gone = 0;
-    g->sync.some = !pthread_create(&g->sync.thread, 0, guestthread, g);
-    return g->sync.some;
-}
-
-static b32 jointhread(Guest *g, i32 ms)
-{
-    Sync *s = &g->sync;
-    if (s->some) {
-        i64 end = os_clock(g->os, CLK_MONOTONIC) + (i64)ms*1000000;
-        glock(g);
-        while (!s->gone && (ms<0 || os_clock(g->os, CLK_MONOTONIC)<end)) {
-            await(g, ms<0 ? -1 : end);
-        }
-        b32 gone = s->gone;
-        gunlock(g);
-        if (!gone) {
-            return 0;
-        }
-        pthread_join(s->thread, 0);
-        s->some = 0;
-    }
-    return 1;
-}
-
-static void cancelthread(Guest *) {}
-
-static void newsync(Guest *g)
-{
-    Sync *s = &g->sync;
-    pthread_condattr_t a;
-    pthread_condattr_init(&a);
-    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
-    pthread_mutex_init(&s->lock, 0);
-    pthread_cond_init(&s->cond, &a);
-    pthread_condattr_destroy(&a);
-}
-
-static void freesync(Guest *g)
-{
-    if (g->sync.some) {
-        pthread_detach(g->sync.thread);
-    }
-    pthread_cond_destroy(&g->sync.cond);
-    pthread_mutex_destroy(&g->sync.lock);
-}
-#endif
 
 
 // The debugger's functions, on the guest's thread
@@ -1161,12 +1050,6 @@ static void guestmain(Guest *g)
         return;
     }
     changed(g);
-    #if !_WIN32
-    glock(g);
-    g->sync.gone = 1;               // but for this and what pthread_join
-    gwake(g);                       //   waits for
-    pthread_mutex_unlock(&g->sync.lock);
-    #endif
 }
 
 
@@ -1301,6 +1184,7 @@ GuestOpen guestopen(swashm_Str wasm)
     g->modulemem   = permmem;
     g->modulesize  = permlen;
     g->module      = r.load.module;
+    hoststart(g->os);
     newsync(g);
 
     g->answers = alloc<Answer>(&a, swashm_importcount(g->module));

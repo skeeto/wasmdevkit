@@ -36,18 +36,27 @@ struct Overlapped {
     void *event;
 };
 
+W32(b32, CloseHandle(void *));
+W32(void *, CreateEventA(void *, b32, b32, char const *));
 W32(void *, CreateFileA(char const *, u32, u32, void *, u32, u32, void *));
 W32(b32, DeviceIoControl(void *, u32, void *, u32, void *, u32, u32 *, void *));
 W32(u32, GetLastError());
 W32(b32, GetProcessHandleCount(uz, u32 *));
 W32(b32, K32GetProcessMemoryInfo(uz, MemCounters *, u32));
 W32(uz,  VirtualQuery(void *, MemInfo *, uz));
+#else
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#if __APPLE__
+#  include <mach/mach.h>
+#endif
 #endif
 
 enum { GUEST_GOON = -1 };           // for go: with the step as it was
 
 struct Con {
-    Bell  changed;
+    Event *changed;
     Dbg   dbg;
     Run   run;
     char  out[1<<16];               // what the guest wrote, the start of it
@@ -106,7 +115,7 @@ static b32 onbreak(void *ctx, Dbg *, DbgPoint *)
 
 static void onchange(void *ctx)
 {
-    ring(&((Con *)ctx)->changed);
+    os_signal(((Con *)ctx)->changed);
 }
 
 static void oncall(void *ctx, swashm_Instance *inst)
@@ -155,7 +164,7 @@ static GuestStatus settle(Con *c, Guest *g, i32 waits, i32 ms, b32 read = 1)
         if (s.state!=GUEST_RUNNING || (waits && s.waits==waits) || left<=0) {
             return s;
         }
-        hear(&c->changed, (i32)left + 1);
+        waitfor(c->changed, (i32)left + 1);
     }
 }
 
@@ -181,10 +190,10 @@ static Guest *open(char const *name)
 
 static Con *reset(Con *c)
 {
-    static Bell bell = newbell();
+    static Event *changed = newevent();
     runfree(&c->run);
     *c = Con{};
-    c->changed = bell;
+    c->changed = changed;
     return c;
 }
 
@@ -203,10 +212,11 @@ static GuestConfig config(Con *c, Guest *g)
 }
 
 // With the arguments, the mount, and a variable.
-static void configure(Con *c, Guest *g, char const *a1 = 0, i32 stubs = 0)
+static void configure(Con *c, Guest *g, char const *a1 = 0, i32 stubs = 0,
+                      char const *mount = "mnt")
 {
     static char mnt[1<<10];
-    snprintf(mnt, sizeof(mnt), "%s/mnt", dir);
+    snprintf(mnt, sizeof(mnt), "%s/%s", dir, mount);
     swashm_Str  args[]   = {str("guest.wasm"), str(a1 ? a1 : ""), str("b c")};
     swashm_Str  envs[]   = {str("NAME=x")};
     GuestMount  mounts[] = {{str(mnt), str("mnt"), 0}};
@@ -355,7 +365,39 @@ struct Usage {
 };
 
 #if !_WIN32
-static Usage usage() { return {}; }
+static Usage usage()
+{
+    Usage u = {};
+    #if __has_feature(thread_sanitizer)
+    return u;                       // it's mostly the sanitizer's
+    #endif
+    #if __APPLE__
+    task_vm_info_data_t    vm = {};
+    mach_msg_type_number_t n  = TASK_VM_INFO_COUNT;
+    task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &n);
+    u.priv     = (i64)vm.phys_footprint;
+    u.ws       = (i64)vm.resident_size;
+    u.reserved = (i64)vm.virtual_size;
+    #else
+    long long size = 0, resident = 0, shared = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (f) {
+        if (fscanf(f, "%lld %lld %lld", &size, &resident, &shared) == 3) {
+            i64 page   = sysconf(_SC_PAGESIZE);
+            u.priv     = (resident-shared) * page;
+            u.ws       = resident * page;
+            u.reserved = size * page;
+        }
+        fclose(f);
+    }
+    #endif
+    DIR *d = opendir("/dev/fd");
+    if (d) {
+        for (; readdir(d); u.handles++) {}
+        closedir(d);
+    }
+    return u;
+}
 #else
 static Usage usage()
 {
@@ -927,7 +969,7 @@ static void teststreams(Con *c)
     double beg = msnow();
     c->outtotal = 0;
     check(guestwrite(g, str("b 16384\n"), 0));
-    while (c->outtotal<1<<24 && hear(&c->changed, 5000)) {
+    while (c->outtotal<1<<24 && waitfor(c->changed, 5000)) {
         drain(c, g);
     }
     printf("    16 MiB by one write: %.0f ms\n", msnow()-beg);
@@ -1146,25 +1188,73 @@ static void testimports(Con *c)
     guestclose(g);
 }
 
+// A file "input.txt" that holds up whoever opens it, until it's let go, as
+// one of a slow network's or cloud's would be.
 #if _WIN32
-// System calls that wait for another program: an open held up by an oplock,
-// as one of a slow network's or cloud's file would be.
-static void testblocked(Con *c)
+struct Block {
+    void      *h;
+    Overlapped o;
+};
+
+static char const *hold(Block *b)   // gives its folder
 {
     char path[1<<10];
     snprintf(path, sizeof(path), "%s/mnt/input.txt", dir);
-    for (i32 how = 0; how < 2; how++) {
-        // FSCTL_REQUEST_OPLOCK_LEVEL_1, exclusive, never acknowledged
-        void *h = CreateFileA(path, 0x80000000, 7, 0, 3, 0x40000000, 0);
-        Overlapped o = {};
-        o.event = CreateEventW(0, 1, 0, 0);
-        u32 got = 0;
-        b32 r   = DeviceIoControl(h, 0x90000, 0, 0, 0, 0, &got, &o);
-        u32 err = GetLastError();
-        check(!r && err==997);      // pending: it's granted
+    // FSCTL_REQUEST_OPLOCK_LEVEL_1, exclusive, never acknowledged
+    b->h       = CreateFileA(path, 0x80000000, 7, 0, 3, 0x40000000, 0);
+    b->o.event = CreateEventA(0, 1, 0, 0);
+    u32 got = 0;
+    b32 r   = DeviceIoControl(b->h, 0x90000, 0, 0, 0, 0, &got, &b->o);
+    u32 err = GetLastError();
+    check(!r && err==997);          // pending: it's granted
+    return "mnt";
+}
 
+static void letgo(Block *b)
+{
+    if (b->h) {
+        CloseHandle(b->h);
+        CloseHandle(b->o.event);
+    }
+    *b = {};
+}
+#else
+struct Block {
+    char path[1<<10];
+};
+
+static char const *hold(Block *b)   // a pipe, by name, that nobody writes to
+{
+    snprintf(b->path, sizeof(b->path), "%s/pipe", dir);
+    mkdir(b->path, 0777);
+    snprintf(b->path, sizeof(b->path), "%s/pipe/input.txt", dir);
+    unlink(b->path);
+    check(!mkfifo(b->path, 0666));
+    return "pipe";
+}
+
+static void letgo(Block *b)
+{
+    if (b->path[0]) {
+        i32 fd = ::open(b->path, O_WRONLY|O_NONBLOCK);
+        if (fd >= 0) {              // it's being opened, or has been
+            char text[] = "some text in a file\n";
+            check(write(fd, text, sizeof(text)-1) == sizeof(text)-1);
+            close(fd);
+        }
+        unlink(b->path);
+    }
+    *b = {};
+}
+#endif
+
+static void testblocked(Con *c)
+{
+    for (i32 how = 0; how < 2; how++) {
+        Block       b     = {};
+        char const *mount = hold(&b);
         Guest *g = open("hello.wasm");
-        configure(reset(c), g, "3");
+        configure(reset(c), g, "3", 0, mount);
         check(run(c, g));
         GuestStatus s = settle(c, g, 0, 300);
         check(s.state==GUEST_RUNNING && !s.waits);
@@ -1179,22 +1269,17 @@ static void testblocked(Con *c)
             guestpause(g);
             s = settle(c, g, 0, 300);
             check(s.state == GUEST_RUNNING);
-            CloseHandle(h);         // the oplock's end
-            h = 0;
+            letgo(&b);
             s = settle(c, g, 0, 3000);
             check(s.state==GUEST_STOPPED && s.why==STOP_EVENT);
             go(c, g, SWASHM_STEP_NONE);
             s = settle(c, g, 0, 3000);
             check(s.why==END_EXIT && strstr(c->out, "file: some text"));
         }
-        if (h) {
-            CloseHandle(h);
-        }
-        CloseHandle(o.event);
+        letgo(&b);
         guestclose(g);
     }
 }
-
 
 // A guest that can't be killed in time, given up: its thread frees it.
 static void testorphan(Con *c)
@@ -1229,7 +1314,6 @@ static void testorphan(Con *c)
     show("later", after);
     check(after.priv-before.priv<(4<<20) && after.handles<=before.handles+2);
 }
-#endif
 
 // The owner paused it, and nothing else stopped it at that moment.
 static b32 paused(Con *c, GuestStatus s)
@@ -1361,7 +1445,7 @@ static void testway(Con *c)
         p.at = leaf;
         runpoints(&c->run, {&p, 1, 1});
         for (; c->run.edited; runlook(&c->run)) {
-            hear(&c->changed, 3000);
+            waitfor(c->changed, 3000);
         }
         ms += msnow() - beg;
         GuestStatus s = settle(c, g, 0, 3000);
@@ -1750,10 +1834,8 @@ static Test tests[] = {
     {"command", testcommands},
     {"listing", testlisting},
     {"answers", testanswers},
-    #if _WIN32
     {"blocked", testblocked},
     {"orphan",  testorphan},
-    #endif
     {"way",     testway},
     {"limits",  testlimits},
     {"stress",  teststress},

@@ -48,7 +48,7 @@ struct Flight {                     // a throw on its way
 struct Con {
     Run           run;
     Dbg           dbg;
-    Bell          changed;
+    Event        *changed;
 
     // The guest's thread's
     Arena         perm;
@@ -386,7 +386,7 @@ static int onevent(void *ctx, swashm_DebugEvent *e, int pause)
 static void onchange(void *ctx)
 {
     __atomic_fetch_add(&((Con *)ctx)->changes, 1, __ATOMIC_RELAXED);
-    ring(&((Con *)ctx)->changed);
+    os_signal(((Con *)ctx)->changed);
 }
 
 // Begin to run a guest, 0 if it can't be loaded.
@@ -402,7 +402,7 @@ static b32 begin(Con *c, Arena *perm, char const *name, char const *arg, b32 pla
     }
     *c = {};
     c->rounds  = rounds;
-    c->changed = newbell();
+    c->changed = newevent();
     c->perm    = newarena(mem[0]);
     c->text    = Buf(perm, 1<<20);
     runload(&c->run, o.guest, &c->dbg);
@@ -429,7 +429,7 @@ static GuestStatus settle(Con *c, RunSeen *seen)  // until it stops or ends
         if (s.state != GUEST_RUNNING) {
             return s;
         }
-        hear(&c->changed, 1000);
+        waitfor(c->changed, 1000);
     }
 }
 
@@ -531,7 +531,7 @@ static void testspins(Arena a)
     }
     i32 torn = 0;
     for (f64 end = msnow()+200; msnow() < end;) {
-        hear(&c.changed, 20);
+        waitfor(c.changed, 20);
         runlook(&c.run);
         runthrown(&c.run, &seen, newarena(mem[2]));
         torn += seen.len && (seen.all[0].count!=seen.n || seen.all[0].n!=seen.n);
