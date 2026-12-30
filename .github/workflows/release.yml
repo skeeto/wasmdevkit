@@ -1,0 +1,358 @@
+# On a version tag, build the kit and publish it as a release, with the
+# message of the annotated tag as its notes:
+#
+#   wasmdevkit-x64-VERSION.7z.exe  the kit, every program in it signed, in a
+#                                  self-extracting archive, signed as well
+#   source.tar                     the sources of what it's built from
+#
+# The tests are of the sysroot, and of the same toolchain built for Linux.
+# Nothing here runs the programs for Windows.
+#
+# The tag is v and the VERSION in the Dockerfile, such as v1.2.3. With -rc
+# and a number after that (v1.2.3-rc1) it's a rehearsal: all the same, but the
+# release is a draft, which only the repository's owner sees, and can delete.
+#
+# LLVM is built twice, and for all of it one job would take too long: GitHub
+# stops it after six hours. So a job hands a stage of the Dockerfile to
+# another as a tar file, which there takes the stage's place (a build
+# context).
+#
+# The cache is for running it again, after a failure or with the tag moved.
+# GitHub shows what one tag has cached to no other, so the next version
+# starts from nothing.
+#
+#   trial -+-> native ---> test -+-> release
+#          +-> windows ----------+
+#
+# The signing is Azure's, through aas-sign, with the secrets of the "release"
+# environment. The trial signs a kit of one program, so that a problem there
+# shows in minutes and not after hours.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# With pipefail, which the default shell doesn't have
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  trial:
+    name: Check the tag, try the signing
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write  # for aas-sign
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the version
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          version=${version%-rc*}
+          for want in "Dockerfile:ARG VERSION=$version " \
+                      "wasm-debug/CMakeLists.txt:set(WASM_DEBUG_VERSION $version "; do
+              if ! grep -qF "${want#*:}" "${want%%:*}"; then
+                  echo "::error::${want%%:*} has another version than the tag, $GITHUB_REF_NAME"
+                  exit 1
+              fi
+          done
+
+      # Its message's body, without the subject, "Release X.Y.Z", and the
+      # signature. A lightweight tag would give the commit's message.
+      - name: Take the notes from the tag
+        run: |
+          if [ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" != tag ]; then
+              echo "::error::the tag $GITHUB_REF_NAME is not annotated"
+              exit 1
+          fi
+          git tag -l --format='%(contents:body)' "$GITHUB_REF_NAME" \
+              >"$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+              echo "::error::the tag $GITHUB_REF_NAME has no message body"
+              exit 1
+          fi
+          cat "$RUNNER_TEMP/notes.md"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          path: ${{ runner.temp }}/notes.md
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build a kit of one program
+        run: docker build --target trial -t trial .
+
+      - name: Sign and pack it
+        env:
+          AZURE_CLIENT_ID:   ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID:   ${{ secrets.AZURE_TENANT_ID }}
+          AAS_SIGN_ENDPOINT: ${{ secrets.TRUSTED_SIGNING_ENDPOINT }}
+          AAS_SIGN_ACCOUNT:  ${{ secrets.TRUSTED_SIGNING_ACCOUNT }}
+          AAS_SIGN_PROFILE:  ${{ secrets.CERTIFICATE_PROFILE }}
+        run: |
+          docker run --rm \
+              -e AZURE_CLIENT_ID -e AZURE_TENANT_ID \
+              -e AAS_SIGN_ENDPOINT -e AAS_SIGN_ACCOUNT -e AAS_SIGN_PROFILE \
+              -e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+              trial >"$RUNNER_TEMP/trial.exe"
+          ls -l "$RUNNER_TEMP/trial.exe"
+
+  native:
+    name: Compiler for Linux, sysroot
+    needs: trial
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          df -h /
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      # A build caches nothing if it fails, so LLVM is one by itself
+      - name: Build LLVM
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: native-llvm
+          cache-from: type=gha,scope=native-llvm
+          cache-to: type=gha,scope=native-llvm,mode=max,ignore-error=true
+          provenance: false
+
+      - name: Build the sysroot
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: native
+          outputs: type=tar,dest=${{ runner.temp }}/sysroot.tar
+          cache-from: |
+            type=gha,scope=native-llvm
+            type=gha,scope=native
+          cache-to: type=gha,scope=native,mode=max,ignore-error=true
+          provenance: false
+
+      - name: Compress
+        run: |
+          df -h /
+          zstd -T0 --rm "$RUNNER_TEMP/sysroot.tar"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          path: ${{ runner.temp }}/sysroot.tar.zst
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    name: Test
+    needs: native
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: sysroot.tar.zst
+          path: ${{ runner.temp }}
+
+      - name: Unpack
+        run: |
+          mkdir "$RUNNER_TEMP/sysroot"
+          tar xf "$RUNNER_TEMP/sysroot.tar.zst" -C "$RUNNER_TEMP/sysroot"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      # First what the tests need, so that it's cached if one fails
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: kit
+          build-contexts: sysroot=${{ runner.temp }}/sysroot
+          cache-from: type=gha,scope=test
+          cache-to: type=gha,scope=test,mode=max,ignore-error=true
+          provenance: false
+
+      - name: Test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: test
+          build-contexts: sysroot=${{ runner.temp }}/sysroot
+          provenance: false
+
+  windows:
+    name: Programs for Windows
+    needs: trial
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          df -h /
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      # LLVM by itself here, too. All at once may also take more memory than
+      # there is.
+      - name: Build LLVM
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: build-llvm
+          build-args: TOOLS=native-tools
+          cache-from: type=gha,scope=windows-llvm
+          cache-to: type=gha,scope=windows-llvm,mode=max,ignore-error=true
+          provenance: false
+
+      - name: Build the rest
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: windows
+          build-args: TOOLS=native-tools
+          outputs: type=tar,dest=${{ runner.temp }}/windows.tar
+          cache-from: |
+            type=gha,scope=windows-llvm
+            type=gha,scope=windows
+          cache-to: type=gha,scope=windows,mode=max,ignore-error=true
+          provenance: false
+
+      - name: Compress
+        run: |
+          df -h /
+          zstd -T0 --rm "$RUNNER_TEMP/windows.tar"
+
+      - name: Gather the sources
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: source
+          tags: source
+          load: true
+          provenance: false
+
+      - name: Pack the sources
+        run: |
+          docker run --rm source tar cf - \
+              --sort=name --mtime='1970-01-01' --owner=0 --group=0 --numeric-owner \
+              source/ >"$RUNNER_TEMP/source.tar"
+          tar tvf "$RUNNER_TEMP/source.tar"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          path: ${{ runner.temp }}/windows.tar.zst
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          path: ${{ runner.temp }}/source.tar
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Sign and publish
+    needs: [native, test, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: write  # for gh release create
+      id-token: write  # for aas-sign
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: notes.md
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: sysroot.tar.zst
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: windows.tar.zst
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: source.tar
+          path: ${{ runner.temp }}
+
+      - name: Assemble the kit
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir sysroot windows
+          tar xf sysroot.tar.zst -C sysroot
+          tar xf windows.tar.zst -C windows
+          docker build --target signed -t signed \
+              --build-context sysroot=sysroot \
+              --build-context windows=windows \
+              "$GITHUB_WORKSPACE"
+
+      - name: Sign and pack
+        env:
+          AZURE_CLIENT_ID:   ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID:   ${{ secrets.AZURE_TENANT_ID }}
+          AAS_SIGN_ENDPOINT: ${{ secrets.TRUSTED_SIGNING_ENDPOINT }}
+          AAS_SIGN_ACCOUNT:  ${{ secrets.TRUSTED_SIGNING_ACCOUNT }}
+          AAS_SIGN_PROFILE:  ${{ secrets.CERTIFICATE_PROFILE }}
+        run: |
+          kit=$RUNNER_TEMP/wasmdevkit-x64-${GITHUB_REF_NAME#v}.7z.exe
+          docker run --rm \
+              -e AZURE_CLIENT_ID -e AZURE_TENANT_ID \
+              -e AAS_SIGN_ENDPOINT -e AAS_SIGN_ACCOUNT -e AAS_SIGN_PROFILE \
+              -e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+              signed >"$kit"
+          ls -l "$kit"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          flags=()
+          if [[ $version == *-rc* ]]; then
+              flags+=(--draft --prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "$version" \
+              --notes-file "$RUNNER_TEMP/notes.md" \
+              "${flags[@]}" \
+              "$RUNNER_TEMP/wasmdevkit-x64-$version.7z.exe" \
+              "$RUNNER_TEMP/source.tar"

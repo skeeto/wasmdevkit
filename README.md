@@ -198,6 +198,11 @@ the debugger's own tests:
 
     docker build --target test .
 
+A version tag, `v` and the `VERSION` in the `Dockerfile`, makes a release
+with GitHub Actions (`.github/workflows/release.yml`), with the annotated
+tag's message as its notes. The programs in it are signed, and so is the
+archive. A tag that ends in `-rc1` or the like makes only a draft.
+
 The debugger also builds by itself, with CMake and w64devkit, in
 `wasm-debug/`, or `src/wasm-debug/` in the kit. CMake downloads Swashm and
 Dear ImGui:

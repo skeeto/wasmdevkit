@@ -3,6 +3,11 @@ ARG VERSION=0.1.0 \
     PREFIX=/wasmdevkit \
     LLVM_VERSION=23.1.8
 
+# The stage that build-llvm has its build tools from. It waits for all of
+# native-llvm, as two builds of LLVM at once may take more memory than there
+# is. With native-tools it doesn't, for a machine that builds only that one.
+ARG TOOLS=native-llvm
+
 # Pinned by digest: when the tag moves, every stage misses the build cache,
 # including the native LLVM build.
 FROM debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747 AS base
@@ -89,6 +94,16 @@ ADD --checksum=sha256:$IMGUI_SHA256 \
 RUN mkdir imgui \
  && tar xzf $IMGUI_COMMIT.tar.gz -C imgui --strip-components=1
 
+# Signs releases, and isn't shipped
+FROM base AS dl-aas-sign
+ARG AAS_SIGN_VERSION=1.2.2 \
+    AAS_SIGN_SHA256=d95c02a6ddcb7d707a2f9a6f6b3ca9b23cffcc513b4e9ffa307b1c79d95040b7
+WORKDIR /dl
+ADD --checksum=sha256:$AAS_SIGN_SHA256 \
+    https://github.com/skeeto/aas-sign/releases/download/v$AAS_SIGN_VERSION/aas-sign-$AAS_SIGN_VERSION.tar.gz ./
+RUN mkdir aas-sign \
+ && tar xzf aas-sign-$AAS_SIGN_VERSION.tar.gz -C aas-sign --strip-components=1
+
 FROM base AS dl-7z
 ARG Z7_VERSION=2301 \
     Z7_SHA256=356071007360e5a1824d9904993e8b2480b51b570e8c9faf7c0f58ebe4bf9f74
@@ -108,10 +123,10 @@ RUN QUILT_PATCHES=$PREFIX/src/llvm quilt push -a \
  && rm -rf .pc
 
 # Native (Linux) toolchain from the same patched LLVM. It builds the
-# sysroot, runs the test corpus, and supplies TableGen and other build
-# tools to the Windows build. LTO bitcode in the sysroot is only usable by
-# this exact LLVM version.
-FROM base AS native-llvm
+# sysroot and runs the test corpus. LTO bitcode in the sysroot is only
+# usable by this exact LLVM version. TableGen and the other build tools
+# that the Windows build needs come first, in a stage of their own.
+FROM base AS native-tools
 COPY --from=src-llvm /dl/llvm /dl/llvm
 WORKDIR /x-llvm
 RUN --network=none cmake -G Ninja -S /dl/llvm/llvm -B . \
@@ -133,12 +148,19 @@ RUN --network=none cmake -G Ninja -S /dl/llvm/llvm -B . \
         -DLLVM_PARALLEL_LINK_JOBS=2 \
         -DLLVM_TARGETS_TO_BUILD=WebAssembly \
         -DLLVM_USE_LINKER=lld \
- && ninja install-distribution-stripped \
-        llvm-tblgen llvm-min-tblgen clang-tblgen \
+ && ninja llvm-tblgen llvm-min-tblgen clang-tblgen \
         clang-tidy-confusable-chars-gen \
- && mkdir /native/tools \
+ && mkdir -p /native/tools \
  && cp bin/llvm-tblgen bin/llvm-min-tblgen bin/clang-tblgen \
         bin/clang-tidy-confusable-chars-gen /native/tools/
+
+# The build tree goes in the same step, and so stays out of the build cache,
+# which a release keeps at GitHub.
+FROM native-tools AS native-llvm
+RUN --network=none ninja install-distribution-stripped \
+ && rm -rf /x-llvm/*
+
+FROM $TOOLS AS tools
 
 FROM dl-wasi-libc AS src-wasi-libc
 WORKDIR /dl/wasi-libc
@@ -293,7 +315,9 @@ RUN --network=none cmake -G Ninja -S /dl/wabt -B . \
 # Linux clang reads its target from argv[0], so wasm-cc, whose name has no
 # target, must be a script. It builds for any processor, and on a Mac it's
 # what compiles the programs for wasm-debug's tests.
-FROM sysroot AS kit
+FROM base AS kit
+COPY --from=sysroot /native/ /native/
+ENV PATH=/native/bin:$PATH
 COPY --from=native-binaryen /x-binaryen/bin/wasm-binaryen /native/bin/
 COPY --from=native-wabt /x-wabt/wat2wasm /native/bin/
 COPY src/cfg/ $PREFIX/src/cfg/
@@ -339,7 +363,7 @@ RUN --network=none cmake -G Ninja -S $PREFIX/src/wasm-debug -B /x-wasm-debug \
         -DDEPS=LOCAL \
         -DDEPS_DIR=/dl \
  && ninja -C /x-wasm-debug all guests
-RUN --network=none ctest --test-dir /x-wasm-debug --output-on-failure -j8
+RUN --network=none ctest --test-dir /x-wasm-debug --output-on-failure -j$(nproc)
 
 # Windows cross compiler: Debian's mingw-w64 GCC with POSIX threads, so
 # std::thread and std::mutex work. src/cmake/mingw.cmake links everything
@@ -355,7 +379,7 @@ COPY src/cmake/ $PREFIX/src/cmake/
 # clang-tidy's checks, the largest parts no Wasm build needs.
 FROM cross AS build-llvm
 COPY --from=src-llvm /dl/llvm /dl/llvm
-COPY --from=native-llvm /native/tools/ /native/tools/
+COPY --from=tools /native/tools/ /native/tools/
 WORKDIR /x-llvm
 RUN --network=none cmake -G Ninja -S /dl/llvm/llvm -B . \
         -DCMAKE_BUILD_TYPE=MinSizeRel \
@@ -386,7 +410,8 @@ RUN --network=none cmake -G Ninja -S /dl/llvm/llvm -B . \
  && ninja llvm-driver clangd \
  && mkdir -p /out/bin \
  && cp bin/llvm.exe /out/bin/wasm-llvm.exe \
- && cp bin/clangd.exe /out/bin/wasm-clangd.exe
+ && cp bin/clangd.exe /out/bin/wasm-clangd.exe \
+ && rm -rf /x-llvm/*
 
 # Binaryen, as one multicall wasm-binaryen.exe behind launchers, like
 # wasm-llvm.exe. Statically linked tools would each carry their own 16 MB
@@ -484,20 +509,27 @@ RUN sed -i s/CommCtrl/commctrl/ $(grep -Rl CommCtrl CPP/) \
         CXX=x86_64-w64-mingw32-g++-posix \
         LDFLAGS="-mwindows -static -s -Wl,--gc-sections"
 
+# Every program for Windows, so that a release can build them apart from the
+# sysroot. The 7-Zip module that makes an archive extract itself is beside
+# them, as it isn't part of the kit.
+FROM scratch AS windows
+COPY --from=build-llvm /out/ /out/
+COPY --from=build-binaryen /out/ /out/
+COPY --from=build-wabt /out/ /out/
+COPY --from=build-swashm /out/ /out/
+COPY --from=build-wasm-debug /out/ /out/
+COPY --from=build-launchers /out/ /out/
+COPY --from=build-7z /dl/7z/7z.sfx /7z/
+
 # Assemble the kit. The sysroot and clang's resource directory (headers
 # and compiler-rt) come from the native build: they are target files, the
 # same on every host.
 FROM cross AS final
 ARG VERSION LLVM_VERSION
-COPY --from=build-llvm /out/ $PREFIX/
-COPY --from=build-binaryen /out/ $PREFIX/
-COPY --from=build-wabt /out/ $PREFIX/
-COPY --from=build-swashm /out/ $PREFIX/
-COPY --from=build-wasm-debug /out/ $PREFIX/
-COPY --from=build-launchers /out/ $PREFIX/
+COPY --from=windows /out/ $PREFIX/
 COPY --from=sysroot /native/lib/clang/ $PREFIX/lib/clang/
 COPY --from=sysroot /native/share/wasi-sysroot/ $PREFIX/share/wasi-sysroot/
-COPY --from=build-7z /dl/7z/7z.sfx /7z/
+COPY --from=windows /7z/ /7z/
 COPY --from=src-llvm /dl/llvm/llvm/LICENSE.TXT /licenses/llvm.txt
 COPY --from=dl-wasi-libc /dl/wasi-libc/ /licenses/wasi-libc/
 COPY --from=dl-binaryen /dl/binaryen/LICENSE /licenses/binaryen.txt
@@ -542,6 +574,46 @@ RUN cd bin \
       x86_64-w64-mingw32-objdump -p $f | grep 'DLL Name:' \
         | grep -i -E 'lib(gcc|stdc|winpthread)' && exit 1; \
     done; true
+
+# The rest is for releases, but for the last stage, which is the default.
+# See .github/workflows/release.yml.
+
+# The part of the sysroot stage that others take from it
+FROM scratch AS native
+COPY --from=sysroot /native/ /native/
+
+# The sources of what the kit is built from
+FROM base AS source
+COPY --from=dl-llvm /dl/*.* /source/
+COPY --from=dl-wasi-libc /dl/*.* /source/
+COPY --from=dl-binaryen /dl/*.* /source/
+COPY --from=dl-wabt /dl/*.* /source/
+COPY --from=dl-swashm /dl/*.* /source/
+COPY --from=dl-imgui /dl/*.* /source/
+COPY --from=dl-7z /dl/*.* /source/
+COPY --from=dl-aas-sign /dl/*.* /source/
+
+# Signs at `docker run` time, so no secret is ever in an image. aas-sign
+# reaches GitHub and Azure over HTTPS, and needs the certificates.
+FROM base AS signer
+RUN apt-get install --yes --no-install-recommends ca-certificates
+COPY --from=dl-aas-sign /dl/aas-sign /dl/aas-sign
+RUN --network=none cmake -G Ninja -S /dl/aas-sign -B /x-aas-sign \
+        -DCMAKE_BUILD_TYPE=Release \
+ && ninja -C /x-aas-sign aas-sign \
+ && cp /x-aas-sign/aas-sign /usr/local/bin/
+COPY src/sign-and-pack.sh /
+CMD ["sh", "/sign-and-pack.sh"]
+
+# A kit of one program, to try the signing before hours of building
+FROM signer AS trial
+COPY --from=build-launchers /out/bin/wasm-cc.exe $PREFIX/bin/
+COPY --from=build-7z /dl/7z/7z.sfx /7z/
+
+# The kit, for the same script to sign and pack
+FROM signer AS signed
+COPY --from=final $PREFIX/ $PREFIX/
+COPY --from=final /7z/ /7z/
 
 FROM final AS pack
 RUN 7z a -mx=9 -mtm=- /wasmdevkit.7z $PREFIX
