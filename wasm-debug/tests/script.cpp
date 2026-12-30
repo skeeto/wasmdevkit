@@ -6,7 +6,9 @@
 // where XDG_CONFIG_HOME says. A command a line:
 //
 //   # ...              a remark
-//   key KEY            press and release one: F10, Ctrl+Shift+F5, Enter
+//   key KEY            press and release one: F10, Ctrl+Shift+F5, Enter, as
+//                      Windows has it: on a Mac it's the one for the same.
+//                      EOF is what ends the input
 //   type TEXT          type into the field that has the keyboard
 //   clip TEXT          put it on a clipboard of its own, a | for a line's end
 //   move X Y           the mouse, in pixels
@@ -133,7 +135,7 @@ static ImGuiKeyChord scriptkey(Str s)  // or 0
         {"Left", ImGuiKey_LeftArrow}, {"Right", ImGuiKey_RightArrow}, {"PageUp", ImGuiKey_PageUp},
         {"PageDown", ImGuiKey_PageDown}, {"Pause", ImGuiKey_Pause}, {"=", ImGuiKey_Equal},
         {"-", ImGuiKey_Minus}, {"Space", ImGuiKey_Space}, {"`", ImGuiKey_GraveAccent},
-        {"Num*", ImGuiKey_KeypadMultiply},
+        {"Num*", ImGuiKey_KeypadMultiply}, {"EOF", ENDCHORD},
     };
     i32 r = 0;
     while (s.len) {
@@ -155,16 +157,20 @@ static ImGuiKeyChord scriptkey(Str s)  // or 0
         }
         r |= k;
     }
+    if (MACKEYS && (r==(CTRL|ImGuiKey_G) || r==(CTRL|ImGuiKey_GraveAccent))) {
+        r ^= CTRL | SUPER;
+    }
     return r;
 }
 
 static void scriptpress(ImGuiKeyChord k, b32 down)
 {
-    static i32 const mods[] = {ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiMod_Alt};
+    static i32 const mods[] = {CTRL, SHIFT, ALT, SUPER};
     ImGuiIO &io = ImGui::GetIO();
     for (iz i = 0; i < countof(mods); i++) {
         if (k & mods[i]) {
-            io.AddKeyEvent((ImGuiKey)mods[i], down);
+            b32 other = MACKEYS && (mods[i]==CTRL || mods[i]==SUPER);  // as a Mac's keyboard
+            io.AddKeyEvent((ImGuiKey)(other ? mods[i]^CTRL^SUPER : mods[i]), down);
         }
     }
     io.AddKeyEvent((ImGuiKey)(k & ~ImGuiMod_Mask_), down);
@@ -474,12 +480,14 @@ static void scriptline(Script *x, Str line)
             scriptframe(g);
         }
     } else if (cmd == "menu") {
-        i32 what = scriptmenu(g, arg);
-        if (what < 0) {
+        i32 did  = os_guimenu(g->os, a, arg);
+        i32 what = did<0 ? scriptmenu(g, arg) : -1;
+        if (what >= 0) {
+            gui_choose(g, what);
+        } else if (did <= 0) {
             scriptfail(x, a, "it can't be chosen: ", arg);
             return;
         }
-        gui_choose(g, what);
         scriptframe(g);
         scriptframe(g);
     } else if (cmd == "focus") {

@@ -1,10 +1,11 @@
 // gui_edge.cpp: between the program and a system's own headers
 //
 // The window is in a translation unit of its own, the only one to see those
-// headers and ImGui's backends: gui_win32.cpp. That defines WASM_DEBUG_EDGE,
-// and has the plain C functions declared here. Without it this is the core's
-// side: the os_gui* functions, which fit those to the core's types. For its
-// strings it takes toedge and fromedge from the platform's main file.
+// headers and ImGui's backends: gui_win32.cpp or gui_darwin.mm. Those define
+// WASM_DEBUG_EDGE, and have the plain C functions declared here. Without it
+// this is the core's side: the os_gui* functions, which fit those to the
+// core's types. For its strings it takes toedge and fromedge from the
+// platform's main file.
 //
 // This is free and unencumbered software released into the public domain.
 
@@ -17,6 +18,18 @@ using EdgeChar = char;
 enum { EDGE_MOVE, EDGE_BUTTON, EDGE_WHEEL, EDGE_KEY, EDGE_TEXT, EDGE_FOCUS, EDGE_OTHER };
 enum { EDGE_NONE, EDGE_DRAW, EDGE_SHOW };
 enum { GEOM_X, GEOM_Y, GEOM_W, GEOM_H, GEOM_MAX, GEOM_OK, GEOM_COUNT };
+
+enum { ITEM_CHOICE, ITEM_LINE, ITEM_MENU, ITEM_END };
+enum { CHOICE_ABOUT = -1 };
+
+struct EdgeItem {   // a row of the menus, where one goes from its ITEM_MENU to its ITEM_END
+    int         kind;
+    char const *name;
+    char const *key;    // as "Cmd+Shift+F5", or null
+    int         id;     // for the hook choose
+    int         can;
+    int         on;     // it has a check mark
+};
 
 struct EdgeHooks {
     void *gui;
@@ -31,6 +44,9 @@ struct EdgeHooks {
     void (*systheme)(void *, int dark);
     void (*close)(void *);                     // a request
     void (*drop)(void *, EdgeChar const *path);     // a file, on the window
+    void (*choose)(void *, int id);            // in a menu, or CHOICE_ABOUT
+    void (*end)(void *);                       // save all, as the system ends this now
+    EdgeItem const *(*menus)(void *, int *count);   // until the next call
 };
 
 extern "C" void     *edge_open(EdgeHooks *, int const *geom);
@@ -51,9 +67,11 @@ extern "C" int       edge_opendialog(void *, EdgeChar *path, int cap, EdgeChar *
 extern "C" void      edge_message(void *, EdgeChar const *);        // a box, to be read
 extern "C" void     *edge_font(int id, int *len);                   // our own, or null
 extern "C" char const *edge_adapter(void *);
+extern "C" int       edge_menus(void *);                            // it shows them itself
 #if WASM_DEBUG_SCRIPT
 extern "C" int       edge_shot(void *, EdgeChar const *path);       // the frame, a BMP
 extern "C" void      edge_size(void *, int w, int h);               // of what is in the window
+extern "C" int       edge_menu(void *, EdgeChar const *path);       // os_guimenu
 #endif
 
 #if !WASM_DEBUG_EDGE
@@ -70,6 +88,44 @@ static void hooktick(void *g)                   { gui_tick((Gui *)g); }
 static void hookframe(void *g)                  { gui_frame((Gui *)g); }
 static void hooksystheme(void *g, int dark)     { gui_systheme((Gui *)g, dark); }
 static void hookclose(void *g)                  { gui_close((Gui *)g); }
+
+static void hookend(void *g)                    { gui_end((Gui *)g); }
+
+static void hookchoose(void *g, int id)
+{
+    gui_choose((Gui *)g, id==CHOICE_ABOUT ? (i32)ACT_ABOUT : id);
+}
+
+// All rows of the menus but About and Exit, which a system that shows them has
+// in a menu of its own.
+static EdgeItem const *hookmenus(void *p, int *count)
+{
+    Gui       *g      = (Gui *)p;
+    Arena      a      = newarena(g->menumem);
+    Slice<Str> recent = g->s->recent;
+    EdgeItem  *r      = alloc<EdgeItem>(&a, countof(menus)+recent.len);
+    i32        n      = 0;
+    for (iz i = 0; i < countof(menus)-1; i++) {
+        i32 id = menus[i].id;
+        if (id == MENU_BEGIN) {
+            r[n++] = {ITEM_MENU, menus[i].name, 0, 0, menucan(g, i), 0};
+        } else if (id == MENU_END) {
+            n -= n && r[n-1].kind==ITEM_LINE;
+            r[n++].kind = ITEM_END;
+        } else if (id == MENU_LINE) {
+            r[n++].kind = ITEM_LINE;
+        } else if (id == MENU_RECENT) {
+            for (i32 k = 0; k < recent.len; k++) {
+                r[n++] = {ITEM_CHOICE, cstr(&a, recent[k]), 0, ACT_COUNT+k, 1, 0};
+            }
+        } else if (id!=ACT_ABOUT && id!=ACT_EXIT) {
+            Action k = action(g, id);
+            r[n++] = {ITEM_CHOICE, k.name, k.key, id, k.can, k.on};
+        }
+    }
+    *count = n;
+    return r;
+}
 
 static void hookplaced(void *g, int const *m)
 {
@@ -97,6 +153,9 @@ static b32 os_guiopen(Os *os, Gui *g, Arena, WinGeom at)
     h.systheme  = hooksystheme;
     h.close     = hookclose;
     h.drop      = hookdrop;
+    h.choose    = hookchoose;
+    h.end       = hookend;
+    h.menus     = hookmenus;
     if (!at.ok) {
         f32 s = edge_scale0();
         at.w  = (i32)(1360*s);
@@ -119,6 +178,7 @@ static f32  os_guidoubleclick(Os *)            { return edge_doubleclick(); }
 static void os_guitheme(Os *os, b32 dark)      { if (os->gui) edge_theme(os->gui, dark); }
 static void os_guiclose(Os *os)                { edge_close(os->gui); }
 static char const *os_guiadapter(Os *os)       { return edge_adapter(os->gui); }
+static b32  os_guimenus(Os *os)                { return edge_menus(os->gui); }
 static void os_guikeyrepeat(Os *os, f32 *a, f32 *b) { edge_keyrepeat(os->gui, a, b); }
 static void os_guipresent(Os *os, i32 how, u32 clear)
 {
@@ -158,6 +218,11 @@ static b32 os_guishot(Os *os, Arena scratch, Str path)
 static void os_guisize(Os *os, i32 w, i32 h)
 {
     edge_size(os->gui, w, h);
+}
+
+static i32 os_guimenu(Os *os, Arena scratch, Str path)
+{
+    return edge_menu(os->gui, toedge(&scratch, path));
 }
 #endif
 

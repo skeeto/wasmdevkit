@@ -18,6 +18,16 @@ enum : i32 { WINPATHS = 1 };  // for normpath and pathroot
 enum : i32 { WINPATHS = 0 };
 #endif
 
+// On a Mac, Cmd is what Ctrl is elsewhere. ImGui has them the other way round
+// there: its Ctrl is Cmd, and its Super is Ctrl.
+#if __APPLE__
+enum : i32 { MACKEYS = 1 };
+#  define CTRLKEY "Cmd"
+#else
+enum : i32 { MACKEYS = 0 };
+#  define CTRLKEY "Ctrl"
+#endif
+
 static Stamp os_stamp(Os *, Arena, Str path);
 static Str   os_readfile(Os *, Arena *, Str path, iz most = I64MAX);  // so many bytes of
                                                         //   it, null data if it can't be

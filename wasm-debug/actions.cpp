@@ -54,6 +54,18 @@ enum : i32 {  // in the order that Help lists their keys
 static i32 const CTRL  = ImGuiMod_Ctrl;
 static i32 const SHIFT = ImGuiMod_Shift;
 static i32 const ALT   = ImGuiMod_Alt;
+static i32 const SUPER = ImGuiMod_Super;
+
+static i32 const CTRLALONE = MACKEYS ? SUPER : CTRL;    // it's no Cmd on a Mac either
+
+// For the end of the input, as a terminal has it
+#if __APPLE__
+#  define ENDKEY "Ctrl+D"
+static i32 const ENDCHORD = SUPER | ImGuiKey_D;
+#else
+#  define ENDKEY "Ctrl+Z"
+static i32 const ENDCHORD = CTRL | ImGuiKey_Z;
+#endif
 
 enum : i32 {
     KEY_REPEAT = 1<<0,  // it goes on while it's held
@@ -126,58 +138,66 @@ static Action action(Gui *g, i32 id)
     case ACT_STOP:
         return {"Stop", "Shift+F5", SHIFT|ImGuiKey_F5, runs || held};
     case ACT_RESTART:
-        return {"Restart", "Ctrl+Shift+F5", CTRL|SHIFT|ImGuiKey_F5, some};
+        return {"Restart", CTRLKEY "+Shift+F5", CTRL|SHIFT|ImGuiKey_F5, some};
     case ACT_OVER:
         return {"Step Over", "F10", ImGuiKey_F10, go, 0, KEY_REPEAT};
     case ACT_INTO:
-        return {"Step Into", "F11", ImGuiKey_F11, go, 0, KEY_REPEAT};
+        return {"Step Into", MACKEYS ? "Cmd+;" : "F11",
+                MACKEYS ? CTRL|ImGuiKey_Semicolon : ImGuiKey_F11, go, 0, KEY_REPEAT};
     case ACT_OUT:
-        return {"Step Out", "Shift+F11", SHIFT|ImGuiKey_F11, held, 0, KEY_REPEAT};
+        return {"Step Out", MACKEYS ? "Cmd+Shift+;" : "Shift+F11",
+                MACKEYS ? CTRL|SHIFT|ImGuiKey_Semicolon : SHIFT|ImGuiKey_F11, held, 0,
+                KEY_REPEAT};
     case ACT_RUNTO:
-        return {"Run to Cursor", "Ctrl+F10", CTRL|ImGuiKey_F10, go && code};
+        return {"Run to Cursor", CTRLKEY "+F10", CTRL|ImGuiKey_F10, go && code};
     case ACT_CALL:
-        return {"Call Export...", "Ctrl+E", CTRL|ImGuiKey_E, callable(g), "Call an Export"};
+        return {"Call Export...", CTRLKEY "+E", CTRL|ImGuiKey_E, callable(g), "Call an Export"};
     case ACT_TOGGLE:
         return {"Toggle Breakpoint", "F9", ImGuiKey_F9, code};
     case ACT_FUNCTION:
-        return {"Function Breakpoint...", "Ctrl+B", CTRL|ImGuiKey_B, mod, "New Function Breakpoint"};
+        return {"Function Breakpoint...", CTRLKEY "+B", CTRL|ImGuiKey_B, mod,
+                "New Function Breakpoint"};
     case ACT_ENABLE:
-        return {b && b->off ? "Enable Breakpoint" : "Disable Breakpoint", "Ctrl+F9",
+        return {b && b->off ? "Enable Breakpoint" : "Disable Breakpoint", CTRLKEY "+F9",
                 CTRL|ImGuiKey_F9, b != 0, "Disable, Enable Breakpoint"};
     case ACT_CLEAR:
-        return {"Remove All Breakpoints", "Ctrl+Shift+F9", CTRL|SHIFT|ImGuiKey_F9,
+        return {"Remove All Breakpoints", CTRLKEY "+Shift+F9", CTRL|SHIFT|ImGuiKey_F9,
                 s->breaks.len > 0};
     case ACT_WATCH:
         return {"Add Watch", "Shift+F9", SHIFT|ImGuiKey_F9, 1};
     case ACT_SWITCH:
-        return {indisasm(g) ? "Go to Source" : "Go to Disassembly", "Ctrl+F11",
+        return {indisasm(g) ? "Go to Source" : "Go to Disassembly", CTRLKEY "+F11",
                 CTRL|ImGuiKey_F11, mod, "Go to Disassembly, Source"};
     case ACT_SHOWNEXT:
-        return {"Show Next Statement", "Alt+Num *", ALT|ImGuiKey_KeypadMultiply, held};
+        return {"Show Next Statement", MACKEYS ? "Option+Num *" : "Alt+Num *",
+                ALT|ImGuiKey_KeypadMultiply, held};
     case ACT_FIND:
-        return {"Find...", "Ctrl+F", CTRL|ImGuiKey_F, view, "Find"};
+        return {"Find...", CTRLKEY "+F", CTRL|ImGuiKey_F, view, "Find"};
     case ACT_FINDNEXT:
-        return {"Find Next", "F3", ImGuiKey_F3, find, 0, KEY_REPEAT};
+        return {"Find Next", MACKEYS ? "Cmd+G" : "F3",
+                MACKEYS ? CTRL|ImGuiKey_G : ImGuiKey_F3, find, 0, KEY_REPEAT};
     case ACT_FINDPREV:
-        return {"Find Previous", "Shift+F3", SHIFT|ImGuiKey_F3, find, 0, KEY_REPEAT};
+        return {"Find Previous", MACKEYS ? "Cmd+Shift+G" : "Shift+F3",
+                MACKEYS ? CTRL|SHIFT|ImGuiKey_G : SHIFT|ImGuiKey_F3, find, 0, KEY_REPEAT};
     case ACT_GOTO:
-        return {"Go to Line or Offset...", "Ctrl+G", CTRL|ImGuiKey_G, view, "Go to Line or Offset"};
+        return {"Go to Line or Offset...", "Ctrl+G", CTRLALONE|ImGuiKey_G, view,
+                "Go to Line or Offset"};
     case ACT_OPEN:
-        return {"Open Module...", "Ctrl+O", CTRL|ImGuiKey_O, 1, "Open Module"};
+        return {"Open Module...", CTRLKEY "+O", CTRL|ImGuiKey_O, 1, "Open Module"};
     case ACT_SOURCE:
-        return {"Open Source...", "Ctrl+P", CTRL|ImGuiKey_P, mod, "Open Source"};
+        return {"Open Source...", CTRLKEY "+P", CTRL|ImGuiKey_P, mod, "Open Source"};
     case ACT_COMMAND:
-        return {"Edit Command", "Ctrl+L", CTRL|ImGuiKey_L, 1};
+        return {"Edit Command", CTRLKEY "+L", CTRL|ImGuiKey_L, 1};
     case ACT_INPUT:
-        return {"Standard Input", "Ctrl+`", CTRL|ImGuiKey_GraveAccent, sessiontakes(s)};
+        return {"Standard Input", "Ctrl+`", CTRLALONE|ImGuiKey_GraveAccent, sessiontakes(s)};
     case ACT_COPY:
-        return {"Copy", "Ctrl+C", CTRL|ImGuiKey_C, 1, "Copy Selection or Line", KEY_FIELD};
+        return {"Copy", CTRLKEY "+C", CTRL|ImGuiKey_C, 1, "Copy Selection or Line", KEY_FIELD};
     case ACT_ZOOMIN:
-        return {"Zoom In", "Ctrl+=", CTRL|ImGuiKey_Equal, 1, 0, KEY_REPEAT};
+        return {"Zoom In", CTRLKEY "+=", CTRL|ImGuiKey_Equal, 1, 0, KEY_REPEAT};
     case ACT_ZOOMOUT:
-        return {"Zoom Out", "Ctrl+-", CTRL|ImGuiKey_Minus, 1, 0, KEY_REPEAT};
+        return {"Zoom Out", CTRLKEY "+-", CTRL|ImGuiKey_Minus, 1, 0, KEY_REPEAT};
     case ACT_ZOOMRESET:
-        return {"Reset Zoom", "Ctrl+0", CTRL|ImGuiKey_0, 1};
+        return {"Reset Zoom", CTRLKEY "+0", CTRL|ImGuiKey_0, 1};
     case ACT_KEYS:
         return {"Keys", "F1", ImGuiKey_F1, 1};
     case ACT_BYINSTR: return {"Step by Instruction", 0, 0, 1, 0, 0, g->byinstr};
@@ -191,7 +211,7 @@ static Action action(Gui *g, i32 id)
     case ACT_DARK:    return {"Dark",   0, 0, 1, 0, 0, g->theme==THEME_DARK};
     case ACT_LIGHT:   return {"Light",  0, 0, 1, 0, 0, g->theme==THEME_LIGHT};
     case ACT_ABOUT:   return {"About", 0, 0, 1};
-    case ACT_EXIT:    return {"Exit", "Alt+F4", 0, 1};
+    case ACT_EXIT:    return {"Exit", MACKEYS ? "Cmd+Q" : "Alt+F4", 0, 1};
     }
     return {};
 }
@@ -449,29 +469,42 @@ static void act(Gui *g, Arena a, i32 id)
 }
 
 static struct { i32 id; i32 chord; char const *key; } const morekeys[] = {
+    #if __APPLE__   // where F11 shows the desktop, unless that is turned off
+    {ACT_INTO,      ImGuiKey_F11,                 "F11"},
+    {ACT_OUT,       SHIFT|ImGuiKey_F11,           "Shift+F11"},
+    {ACT_FINDNEXT,  ImGuiKey_F3,                  "F3"},
+    {ACT_FINDPREV,  SHIFT|ImGuiKey_F3,            "Shift+F3"},
+    #else
     {ACT_BREAK,     CTRL|ImGuiKey_Pause,          "Ctrl+Break"},  // that is Pause with Ctrl
     {ACT_BREAK,     CTRL|ALT|ImGuiKey_Pause,      "Ctrl+Alt+Break"},
-    {ACT_ZOOMIN,    CTRL|ImGuiKey_KeypadAdd,      "Ctrl+Num +"},
-    {ACT_ZOOMOUT,   CTRL|ImGuiKey_KeypadSubtract, "Ctrl+Num -"},
-    {ACT_ZOOMRESET, CTRL|ImGuiKey_Keypad0,        "Ctrl+Num 0"},
+    #endif
+    {ACT_ZOOMIN,    CTRL|ImGuiKey_KeypadAdd,      CTRLKEY "+Num +"},
+    {ACT_ZOOMOUT,   CTRL|ImGuiKey_KeypadSubtract, CTRLKEY "+Num -"},
+    {ACT_ZOOMRESET, CTRL|ImGuiKey_Keypad0,        CTRLKEY "+Num 0"},
 };
+
+static void dokey(Gui *g, Arena a, i32 id, i32 chord, i32 how)
+{
+    ImGuiInputFlags flags = ImGuiInputFlags_RouteGlobal;
+    flags |= how&KEY_FIELD  ? 0 : ImGuiInputFlags_RouteOverActive;
+    if (chord & SUPER) {  // ImGui takes it for typing, and a field would keep it
+        flags = ImGuiInputFlags_RouteAlways;
+    }
+    flags |= how&KEY_REPEAT ? ImGuiInputFlags_Repeat : 0;
+    if (chord && ImGui::Shortcut(chord, flags)) {
+        act(g, a, id);
+    }
+}
 
 static void dokeys(Gui *g, Arena a)
 {
     for (i32 id = 0; id < ACT_COUNT; id++) {
-        Action          k     = action(g, id);
-        ImGuiInputFlags flags = ImGuiInputFlags_RouteGlobal;
-        flags |= k.how&KEY_FIELD  ? 0 : ImGuiInputFlags_RouteOverActive;
-        flags |= k.how&KEY_REPEAT ? ImGuiInputFlags_Repeat : 0;
-        if (k.chord && ImGui::Shortcut(k.chord, flags)) {
-            act(g, a, id);
-        }
+        Action k = action(g, id);
+        dokey(g, a, id, k.chord, k.how);
     }
     for (iz i = 0; i < countof(morekeys); i++) {
-        ImGuiInputFlags flags = ImGuiInputFlags_RouteGlobal | ImGuiInputFlags_RouteOverActive;
-        if (ImGui::Shortcut(morekeys[i].chord, flags)) {
-            act(g, a, morekeys[i].id);
-        }
+        i32 id = morekeys[i].id;
+        dokey(g, a, id, morekeys[i].chord, action(g, id).how);
     }
     ImGuiIO &io = ImGui::GetIO();
     g->pinch = io.KeyCtrl ? g->pinch+io.MouseWheel : 0;  // a touchpad's steps are small

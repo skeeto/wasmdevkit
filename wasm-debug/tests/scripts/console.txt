@@ -89,7 +89,7 @@ type q
 key Enter
 wait ready
 expect state Exited with 0
-# As in a terminal, Ctrl+Z ends it, if there's nothing to undo
+# A key ends it as in a terminal, if there's nothing to undo
 key F5
 wait input
 key Ctrl+L
@@ -97,7 +97,7 @@ key Ctrl+`
 type m 2
 key Enter
 wait input
-key Ctrl+Z
+key EOF
 wait ready
 expect state Exited with 2
 # What was copied from is gone by the time of the key

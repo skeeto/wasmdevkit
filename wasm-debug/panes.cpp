@@ -210,6 +210,9 @@ static iz drawmenu(Gui *g, Arena a, iz i, b32 open)
 
 static void drawmenus(Gui *g, Arena a)
 {
+    if (os_guimenus(g->os)) {
+        return;
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, v2(u(g, 7), u(g, 5)));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
     b32 on = ImGui::BeginMainMenuBar();
@@ -226,7 +229,7 @@ static void drawmenus(Gui *g, Arena a)
 static void gui_choose(Gui *g, i32 what)
 {
     g->chosen = what + 1;
-    scheddirty(&g->sched);
+    schedinput(&g->sched);
 }
 
 static void dochosen(Gui *g, Arena a)
@@ -711,11 +714,11 @@ static void findbar(Gui *g, Arena scratch, Listing *l, b32 on)  // a row above a
         setfield(g->find, countof(g->find), strof(was));  // as typed, for F3
     }
     ImGui::SameLine(0, u(g, 2));
-    if (iconbutton(g, ICON_UP, "Previous (Shift+F3)")) {
+    if (iconbutton(g, ICON_UP, MACKEYS ? Str("Previous (Cmd+Shift+G)") : "Previous (Shift+F3)")) {
         findnext(g, scratch, -1);
     }
     ImGui::SameLine(0, u(g, 2));
-    if (iconbutton(g, ICON_DOWN, "Next (F3)")) {
+    if (iconbutton(g, ICON_DOWN, MACKEYS ? Str("Next (Cmd+G)") : "Next (F3)")) {
         findnext(g, scratch, +1);
     }
     ImGui::SameLine(0, u(g, 2));
@@ -1111,7 +1114,7 @@ static void varmenu(Gui *g, Arena a, i32 kind, DwRow *r)  // the context menu of
         return;
     }
     Session *s = g->s;
-    if (ImGui::MenuItem("Copy Value", "Ctrl+C", false, rowvalue(r).len>0)) {
+    if (ImGui::MenuItem("Copy Value", CTRLKEY "+C", false, rowvalue(r).len>0)) {
         copystr(g, a, rowvalue(r));
     }
     if (ImGui::MenuItem("Copy Name")) {
@@ -1353,7 +1356,7 @@ static void drawframe(Gui *g, Arena a, i32 i, b32 old)
         ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
     }
     if (beginrowmenu(g)) {
-        if (ImGui::MenuItem("Copy Call Stack", "Ctrl+C")) {
+        if (ImGui::MenuItem("Copy Call Stack", CTRLKEY "+C")) {
             copystack(g, a);
         }
         endrowmenu();
@@ -1548,7 +1551,8 @@ static void drawbreaks(Gui *g, Arena a)
         return;
     }
     if (!s->breaks.len && !s->answers.len) {
-        emptytext(g, "F9, or a click beside a line, sets a breakpoint, and Ctrl+B one on a function");
+        emptytext(g, "F9, or a click beside a line, sets a breakpoint, and "
+                     CTRLKEY "+B one on a function");
     } else if (ImGui::BeginTable("##breaks", 3, tableflags)) {
         i32 fixed = ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize;
         ImGui::TableSetupScrollFreeze(0, 1);
@@ -1673,7 +1677,7 @@ static void drawthrow(Gui *g, Arena a, RunThrown *e, i64 id, b32 keys)
             jumpspot(g, a, &t->to);
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Copy", "Ctrl+C")) {
+        if (ImGui::MenuItem("Copy", CTRLKEY "+C")) {
             copythrows(g, a, e);
         }
         if (ImGui::MenuItem("Copy All")) {
@@ -1860,14 +1864,14 @@ static void coninput(Gui *g, Arena a)  // the row below the text
         g->input[0] = 0;
     }
     b32 end = g->infocus && !g->input[0] && !was.len &&  // else it undid that
-              ImGui::IsKeyChordPressed(ImGuiMod_Ctrl|ImGuiKey_Z);
+              ImGui::IsKeyChordPressed(ENDCHORD);
     ImGui::SameLine(0, u(g, 4));
     if (ImGui::Button("EOF", v2(w, 0)) || end) {
         sessioninput(s, strof(g->input));  // without a line's end, as it is
         g->input[0] = 0;
         sessioneof(s);
     }
-    tooltip("End its standard input (Ctrl+Z)");
+    tooltip("End its standard input (" ENDKEY ")");
     ImGui::EndDisabled();
     ImGui::SameLine(0, u(g, 2));
     if (ImGui::Button("Clear", v2(w, 0))) {
@@ -1930,10 +1934,10 @@ static void drawconsole(Gui *g, Arena a)
         ImGui::OpenPopup("##conmenu");
     }
     if (ImGui::BeginPopup("##conmenu")) {
-        if (ImGui::MenuItem("Copy", "Ctrl+C")) {
+        if (ImGui::MenuItem("Copy", CTRLKEY "+C")) {
             copylines(g, a, l);
         }
-        if (ImGui::MenuItem("Select All", "Ctrl+A")) {
+        if (ImGui::MenuItem("Select All", CTRLKEY "+A")) {
             listall(l, a);
         }
         if (ImGui::MenuItem("Clear")) {
@@ -2289,25 +2293,31 @@ static void keyrow(Gui *g, Str key, Str what)
     textcol(g->pal->dim, what);
 }
 
-static void popkeys(Gui *g)
+static void popkeys(Gui *g, Arena scratch)
 {
     if (!beginpopup(g, "##keys", POP_KEYS, 520, 0)) {
         return;
     }
     if (ImGui::BeginTable("##keys", 2, ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("##key",  0, 0.35f);
-        ImGui::TableSetupColumn("##what", 0, 0.65f);
+        ImGui::TableSetupColumn("##key",  0, 0.45f);
+        ImGui::TableSetupColumn("##what", 0, 0.55f);
         for (i32 id = 0; id < ACT_COUNT; id++) {
-            Action a = action(g, id);
-            if (a.key) {
-                keyrow(g, strof(a.key), strof(a.help ? a.help : a.name));
+            Action k = action(g, id);
+            if (!k.key) {
+                continue;
             }
+            Arena a    = scratch;
+            Str   keys = strof(k.key);
+            for (iz i = 0; i < countof(morekeys); i++) {
+                if (morekeys[i].id == id) {
+                    keys = concat(&a, keys, ", ");
+                    keys = concat(&a, keys, strof(morekeys[i].key));
+                }
+            }
+            keyrow(g, keys, strof(k.help ? k.help : k.name));
         }
-        for (iz i = 0; i < countof(morekeys); i++) {
-            keyrow(g, strof(morekeys[i].key), strof(action(g, morekeys[i].id).name));
-        }
-        keyrow(g, "Ctrl+Wheel", "Zoom");
-        keyrow(g, "Ctrl+Z",     "End Standard Input, in its field");
+        keyrow(g, CTRLKEY "+Wheel", "Zoom");
+        keyrow(g, ENDKEY, "End Standard Input, in its field");
         ImGui::EndTable();
     }
     ImGui::EndPopup();
@@ -2361,9 +2371,9 @@ static void drawnothing(Gui *g, Arena a, ImGuiDockNode *mid)
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoBackground |
                      ImGuiWindowFlags_NoNavFocus)) {
-        Str say = "Open a module (Ctrl+O), drop one here, or type its command above.";
+        Str say = "Open a module (" CTRLKEY "+O), drop one here, or type its command above.";
         if (s->mod && s->mod->dbg.src.rows.len) {
-            say = "Ctrl+P opens one of the module's sources, if they are here.";
+            say = CTRLKEY "+P opens one of the module's sources, if they are here.";
         } else if (s->mod) {
             say = concat(&a, "This module's source can't be shown: ", s->mod->nolines);
         }
@@ -2419,6 +2429,6 @@ static void drawui(Gui *g, Arena a)
     popgoto(g, a);
     popfunction(g, a);
     popcall(g, a);
-    popkeys(g);
+    popkeys(g, a);
     popabout(g);
 }

@@ -113,6 +113,9 @@ static void frame(Gui *g)
     io.MouseSingleClickDelay   = io.MouseDoubleClickTime + 0.1f;  // as ImGui asks for
     io.MouseDoubleClickMaxDist = 6*g->scale;
     ImGui::NewFrame();
+    if (MACKEYS && io.KeySuper) {
+        io.InputQueueCharacters.resize(0);  // Ctrl types nothing, but Ctrl+` has a character
+    }
     drawui(g, g->frame);
     ImGui::Render();
     if (io.WantSaveIniSettings) {
@@ -249,6 +252,14 @@ static void gui_force(Gui *g)              { schedforce(&g->sched); }
 static void gui_minimized(Gui *g, b32 on)  { schedminimize(&g->sched, on); }
 static void gui_close(Gui *g)              { g->quit = 1; }
 
+enum : i32 { CLOSE_MS = 300 };  // for the guest to end, at the end
+
+static void gui_end(Gui *g)  // at once, as there's no way back to the loop
+{
+    savelayout(g);
+    sessionclose(g->s, CLOSE_MS);
+}
+
 static Str titleof(Gui *g, Arena *a)
 {
     static Str const what[] = {"", " (loading)", "", " (running)", " (paused)", " (stopping)"};
@@ -376,7 +387,6 @@ static void placepanes(Gui *g, Arena a)
 // Run it all, with a command to begin with, or null. Returns an exit status.
 static i32 wasmdebug(Os *os, Str command)
 {
-    enum : i32 { CLOSE_MS = 300 };  // for the guest to end, at the end
     Arena perm = newarena(os_reserve((iz)1<<34));  // address space, as in newsession
     Gui  *g    = alloc<Gui>(&perm);
     g->perm     = perm;
@@ -397,6 +407,7 @@ static i32 wasmdebug(Os *os, Str command)
     g->pastemem = os_reserve((iz)1<<32);
     g->dropmem  = os_reserve((iz)1<<30);
     g->hovermem = os_reserve((iz)1<<30);
+    g->menumem  = os_reserve((iz)1<<30);
     g->scale    = 1;
     g->zoom     = 100;
     g->follow   = 1;

@@ -544,7 +544,17 @@ extern "C" char const *edge_adapter(void *p)
     return ((W32Gui *)p)->adapter;
 }
 
+extern "C" int edge_menus(void *)
+{
+    return 0;
+}
+
 #if WASM_DEBUG_SCRIPT
+extern "C" int edge_menu(void *, EdgeChar const *)
+{
+    return -1;
+}
+
 extern "C" void edge_size(void *p, int width, int height)
 {
     W32Gui *w = (W32Gui *)p;

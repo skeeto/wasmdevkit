@@ -1,4 +1,5 @@
-# wasm-debug: a source-level debugger for WebAssembly modules, x64 Windows
+# wasm-debug: a source-level debugger for WebAssembly modules, for x64 Windows
+# and for macOS
 #
 #   $ cmake -G Ninja -B build && cmake --build build
 #
@@ -11,10 +12,13 @@
 #   LOCAL  stop: never the network, as the kit's Dockerfile builds it
 #
 # On other systems it builds only the tests: the engine is portable, the
-# program is not.
+# window is not.
 #
 # This is free and unencumbered software released into the public domain.
 cmake_minimum_required(VERSION 3.25)
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET 13.0 CACHE STRING "The oldest macOS to run it" FORCE)
+endif()
 set(WASM_DEBUG_VERSION 0.1.0 CACHE STRING "Version: wasmdevkit's")
 project(wasm-debug VERSION ${WASM_DEBUG_VERSION} LANGUAGES CXX)
 if(WIN32)
@@ -89,7 +93,7 @@ endmacro()
 dep(swashm ${SWASHM_VERSION} ${SWASHM_SHA256}
     https://github.com/skeeto/swashm/releases/download/v${SWASHM_VERSION}
     swashm-${SWASHM_VERSION}.tar.gz swashm.h SWASHM_VERSION)
-if(WIN32)
+if(WIN32 OR APPLE)
   dep(imgui ${IMGUI_VERSION} ${IMGUI_SHA256}
       https://github.com/ocornut/imgui/archive
       ${IMGUI_COMMIT}.tar.gz imgui.h IMGUI_VERSION)
@@ -141,14 +145,12 @@ target_link_libraries(threads PRIVATE coreflags)
 
 # The program
 
-if(WIN32)
+if(WIN32 OR APPLE)
   add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp
-    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp)
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp)
   target_include_directories(imgui SYSTEM PUBLIC
     ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
   target_compile_definitions(imgui PUBLIC
@@ -156,6 +158,13 @@ if(WIN32)
   target_compile_options(imgui PRIVATE
     -fno-exceptions -fno-rtti -fno-threadsafe-statics
     "$<$<CONFIG:Release>:-O2>")
+  guestobject(guest)
+endif()
+
+if(WIN32)
+  target_sources(imgui PRIVATE
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp)
   target_link_libraries(imgui PUBLIC
     d3d11 d3dcompiler dwmapi gdi32 imm32 shell32 user32)
 
@@ -168,7 +177,6 @@ if(WIN32)
   # Alone, without include directories: windres fails if one has a space
   add_library(resources OBJECT "${rc}")
 
-  guestobject(guest)
   function(windowprogram name)
     add_library(${name}-edge OBJECT gui_win32.cpp)
     target_link_libraries(${name}-edge PRIVATE imgui)
@@ -185,6 +193,40 @@ if(WIN32)
       WASM_DEBUG_VERSION="${PROJECT_VERSION}" ${ARGN})
     # No runtime DLLs, and a zero timestamp: the same sources, the same program
     target_link_options(${name} PRIVATE -static -Wl,--no-insert-timestamp)
+  endfunction()
+  windowprogram(wasm-debug)
+  install(TARGETS wasm-debug)
+elseif(APPLE)
+  target_sources(imgui PRIVATE
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_metal.mm
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_osx.mm)
+  target_compile_options(imgui PRIVATE -fobjc-arc)
+  target_link_libraries(imgui PUBLIC "-framework Cocoa" "-framework GameController"
+                        "-framework Metal" "-framework QuartzCore")
+
+  # The fonts, by the numbers that gui.cpp has for them
+  set(assets "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+  set(fonts "${assets}/Roboto-Medium.ttf" "${assets}/JetBrainsMono-Regular.ttf"
+            "${assets}/codicon.ttf")
+  function(windowprogram name)
+    add_library(${name}-edge OBJECT gui_darwin.mm)
+    target_link_libraries(${name}-edge PRIVATE imgui)
+    target_compile_definitions(${name}-edge PRIVATE WASM_DEBUG_EDGE ${ARGN})
+    target_compile_options(${name}-edge PRIVATE -fobjc-arc
+      -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter
+      "$<$<CONFIG:Release>:-O2>")
+    add_executable(${name} main_darwin.cpp $<TARGET_OBJECTS:${name}-edge>
+                   $<TARGET_OBJECTS:guest> $<TARGET_OBJECTS:threads>)
+    target_link_libraries(${name} PRIVATE coreflags imgui)
+    target_compile_definitions(${name} PRIVATE
+      WASM_DEBUG_VERSION="${PROJECT_VERSION}" ${ARGN})
+    set(n 0)
+    foreach(font ${fonts})
+      math(EXPR n "${n}+1")
+      target_link_options(${name} PRIVATE
+                          "SHELL:-sectcreate __TEXT __font${n} \"${font}\"")
+    endforeach()
+    set_property(TARGET ${name} PROPERTY LINK_DEPENDS "${fonts}")
   endfunction()
   windowprogram(wasm-debug)
   install(TARGETS wasm-debug)
@@ -233,7 +275,7 @@ testprogram(values_test tests/values_test.cpp)
 testprogram(thrown_test tests/thrown_test.cpp)
 testprogram(fuzz_test main_fuzz.cpp)
 file(GLOB found CONFIGURE_DEPENDS "${TESTS}/fuzz/*")  # what fuzzers have
-if(WIN32)
+if(WIN32 OR APPLE)
   # The program, driven by a script (tests/script.cpp), in a hidden window
   windowprogram(window_test
     WASM_DEBUG_SCRIPT PROSPERO_ARENACHECK=1 TESTS="${TESTS}")
@@ -281,7 +323,7 @@ else()
   guesttest(joint-same    joint_test "${GUESTS}" same)
   guesttest(joint-jitter  joint_test "${GUESTS}" jitter)
   guesttest(guest-block   guest_test "${GUESTS}" blocked orphan)
-  if(WIN32)
+  if(TARGET window_test)
     # Layouts that were saved, good ones and damaged
     add_test(NAME layouts COMMAND "${CMAKE_COMMAND}" -E copy_directory
              "${GUESTS}/layouts" "${GUESTS}/cfg")  # as each window saves its own over it
@@ -299,6 +341,8 @@ else()
         FIXTURES_REQUIRED "guests;layouts" ENVIRONMENT
         "WASM_DEBUG_SCRIPT=${TESTS}/layouts/${script}.txt;XDG_CONFIG_HOME=${GUESTS}/cfg/${name}")
     endforeach()
+  endif()
+  if(WIN32)
     # A folder whose name is longer in UTF-8 than in UTF-16. It's there only
     # for its test, as w64devkit's rm can't remove it. The COST has ctest -j
     # remove it soon, not among the last.
@@ -311,6 +355,8 @@ else()
     set_tests_properties(folder-wide PROPERTIES WORKING_DIRECTORY "${GUESTS}/${wide}"
       FIXTURES_REQUIRED "guests;wide" ENVIRONMENT
       "WASM_DEBUG_SCRIPT=${TESTS}/scripts/begin.txt;XDG_CONFIG_HOME=")
+  endif()
+  if(TARGET window_test)
     # Scripts for the window, each with the command that it begins with
     file(GLOB scripts CONFIGURE_DEPENDS "${TESTS}/scripts/*.txt")
     foreach(script ${scripts})
@@ -333,6 +379,8 @@ else()
         "WASM_DEBUG_SCRIPT=${TESTS}/scripts/saved/${script}.txt;XDG_CONFIG_HOME=${saved}")
     endforeach()
     set_tests_properties(saved-then PROPERTIES DEPENDS saved-first)
+  endif()
+  if(WIN32)
     # It holds up whoever opens the file that these read
     set_tests_properties(guest-block guest-run guest-call guest-stress session
                          PROPERTIES RESOURCE_LOCK input.txt)

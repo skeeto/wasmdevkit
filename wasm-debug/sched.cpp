@@ -107,11 +107,12 @@ struct Sched {
     i64 deadline;   // earliest requested wake, I64MAX if none
     i32 duewhy;     // DUE_* source of deadline
     i32 owed;       // settle frames owed
+    i32 unseen;     // of those, the ones to run though it's minimized
     i32 changing;   // frames in a row whose hash differed from the last
     u32 busy;       // BUSY_* reasons from the last frame
     b32 force;      // must present: resize, expose, DPI, device change
     b32 inframe;    // a frame is running (WM_SIZE can arrive inside one)
-    b32 minimized;  // nothing to draw on: wait for restore or a wake
+    b32 minimized;  // or covered: wait for restore, a wake or input
     b32 probing;    // staleness probe enabled
     b32 aggressive; // probe every PROBE_REPEAT while idle
     b32 probe;      // the running frame is a probe
@@ -148,10 +149,13 @@ static i32 maxi32(i32 a, i32 b)
     return a>b ? a : b;
 }
 
-// OS input of any kind arrived (and went to ImGui).
+// OS input of any kind arrived (and went to ImGui). It's acted on in a
+// frame, even with nothing to see: a Mac has its menus still when the
+// window is minimized.
 static void schedinput(Sched *s)
 {
     s->owed     = maxi32(s->owed, SETTLE_INPUT);
+    s->unseen   = SETTLE_INPUT;
     s->shadowat = 0;
 }
 
@@ -197,7 +201,7 @@ static void schedminimize(Sched *s, b32 minimized)
 // How long the loop may wait, in µs, or -1 to wait for an event.
 static i64 schedtimeout(Sched *s)
 {
-    if (s->minimized) {
+    if (s->minimized && !s->unseen) {
         return -1;  // still woken to drain the mailbox
     }
     if (s->owed || s->busy || s->force) {
@@ -235,7 +239,7 @@ static b32 scheddue(Sched *s)
             s->owed  = 1;
         }
     }
-    return !s->minimized && (s->owed || s->busy || s->force) &&
+    return (!s->minimized || s->unseen) && (s->owed || s->busy || s->force) &&
            s->now >= s->lastframe + s->pace;
 }
 
@@ -276,6 +280,7 @@ static Frame schedend(Sched *s, u64 hash, u32 busy)
     s->changing = hash!=s->prevhash ? s->changing+1 : 0;
     s->prevhash = hash;
     s->owed     = maxi32(s->owed-1, 0);
+    s->unseen   = maxi32(s->unseen-1, 0);
     if (s->changing) {
         s->owed = maxi32(s->owed, 1);  // until two frames match
     }

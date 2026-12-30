@@ -5,7 +5,11 @@
 // This is free and unencumbered software released into the public domain.
 struct Gui;
 
-#define DRAWN_WITH "Direct3D 11"
+#if __APPLE__
+#  define DRAWN_WITH "Metal"
+#else
+#  define DRAWN_WITH "Direct3D 11"
+#endif
 
 struct WinGeom {  // a window's place, in pixels
     i32 x, y, w, h;
@@ -41,6 +45,7 @@ static void    os_guitheme(Os *, b32 dark);
 static void    os_guititle(Os *, Arena, Str);
 static Str     os_guiopenfile(Os *, Arena *, Str folder);  // asks the user for one, or null
 static char const *os_guiadapter(Os *);
+static b32     os_guimenus(Os *);           // it shows the menus itself
 static void    os_guiclose(Os *);
 static void    os_guitell(Os *, Arena, Str);    // in a box of its own, to be read
 static Str     os_font(Os *, i32 id);       // FONT_*
@@ -48,5 +53,7 @@ static Slice<Str> os_morefonts(Os *, Arena *);  // the system's, for what those 
 #if WASM_DEBUG_SCRIPT
 static b32     os_guishot(Os *, Arena, Str path);   // the frame as it is, a BMP
 static void    os_guisize(Os *, i32 w, i32 h);      // of what is in the window
+static i32     os_guimenu(Os *, Arena, Str path);   // choose in those: 1, or 0 if it can't
+                                                    //   be, or -1 if it has none
 static void    os_print(Os *, Str);                 // to standard output
 #endif

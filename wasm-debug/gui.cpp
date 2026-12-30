@@ -112,6 +112,7 @@ struct Gui {
     i32            linkfile;   // what the other view's cursor is on
     i32            linkline;
     Region        *linkmem;
+    Region        *menumem;    // the menus' rows, as a system that shows them has them
     Slice<CodeRange> links;
     Hover          hover;
     i32            varsel[VARS_COUNT];  // the row that the user is at, from 1, or 0

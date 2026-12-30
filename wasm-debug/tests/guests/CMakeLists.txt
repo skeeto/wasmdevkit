@@ -186,5 +186,9 @@ file(CONFIGURE OUTPUT "${GUESTS}/mnt/in put.txt" NEWLINE_STYLE LF
 set(all)
 if(PROJECT_NAME STREQUAL "guests")
   set(all ALL)
+  # The library's source that a test looks at, which may only be here. The
+  # debugger finds it beside the program.
+  file(COPY "${kit}/../share/wasi-sysroot/include/wasm32-wasip1/c++/v1/__algorithm/sort.h"
+       DESTINATION "${GUESTS}/c++/v1/__algorithm")
 endif()
 add_custom_target(guests ${all} DEPENDS ${guests})
