@@ -291,21 +291,11 @@ RUN --network=none cmake -G Ninja -S /dl/wabt -B . \
 # Linux mirror of the Windows kit: the same configuration files beside the
 # native clang, plus the command names the Windows launchers provide. On
 # Linux clang reads its target from argv[0], so wasm-cc, whose name has no
-# target, must be a script.
-FROM sysroot AS test
-COPY --from=dl-wasmtime /dl/wasmtime/wasmtime /usr/local/bin/
+# target, must be a script. It builds for any processor, and on a Mac it's
+# what compiles the programs for wasm-debug's tests.
+FROM sysroot AS kit
 COPY --from=native-binaryen /x-binaryen/bin/wasm-binaryen /native/bin/
 COPY --from=native-wabt /x-wabt/wat2wasm /native/bin/
-COPY --from=dl-swashm /dl/swashm /dl/swashm
-RUN --network=none cmake -G Ninja -S /dl/swashm -B /x-swashm \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_CXX_COMPILER=g++ \
-        -DSWASHM_TESTS=OFF \
-        -DSWASHM_TOOLS=OFF \
-        -DSWASHM_WASI=ON \
- && ninja -C /x-swashm swashm-wasi \
- && cp /x-swashm/wasi/swashm-wasi /native/bin/wasm32-wasip1-run \
- && ln -s wasm32-wasip1-run /native/bin/wasm-run
 COPY src/cfg/ $PREFIX/src/cfg/
 WORKDIR /native/bin
 RUN sh $PREFIX/src/cfg/generate.sh . $(clang -dumpversion | cut -d. -f1) \
@@ -321,6 +311,20 @@ RUN sh $PREFIX/src/cfg/generate.sh . $(clang -dumpversion | cut -d. -f1) \
  && chmod +x wasm-cc wasm-c++ \
  && ln -s wasm-binaryen wasm-opt \
  && ln -s wasm-binaryen wasm-as
+
+# The tests of the toolchain. This Wasmtime is for x86-64.
+FROM kit AS test
+COPY --from=dl-wasmtime /dl/wasmtime/wasmtime /usr/local/bin/
+COPY --from=dl-swashm /dl/swashm /dl/swashm
+RUN --network=none cmake -G Ninja -S /dl/swashm -B /x-swashm \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_CXX_COMPILER=g++ \
+        -DSWASHM_TESTS=OFF \
+        -DSWASHM_TOOLS=OFF \
+        -DSWASHM_WASI=ON \
+ && ninja -C /x-swashm swashm-wasi \
+ && cp /x-swashm/wasi/swashm-wasi /native/bin/wasm32-wasip1-run \
+ && ln -s wasm32-wasip1-run /native/bin/wasm-run
 COPY share/cmake/ /native/share/cmake/
 COPY tests/ /tests/
 RUN --network=none sh /tests/run.sh

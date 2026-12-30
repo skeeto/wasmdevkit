@@ -128,7 +128,6 @@ function(guestobject name)
     -fno-stack-protector -ffp-contract=off -fno-math-errno)
 endfunction()
 
-
 # The platform's threads, which guest.cpp needs too
 if(WIN32)
   add_library(threads OBJECT threads_win32.cpp)
@@ -194,11 +193,22 @@ endif()
 
 # Tests, on any system. The guests are made by the kit's compilers, if they
 # are in PATH, so that a change of the toolchain that breaks the debugger
-# shows. Without them there are only Prospero's own modules to try.
+# shows. Without them, and no GUESTS, there are only Prospero's own modules
+# to try.
 
 enable_testing()
 set(TESTS  "${CMAKE_CURRENT_SOURCE_DIR}/tests")
-set(GUESTS "${CMAKE_CURRENT_BINARY_DIR}/guests")
+set(GUESTS "" CACHE PATH "The guests, if built elsewhere (tests/guests/)")
+if(GUESTS)
+  file(GLOB guests CONFIGURE_DEPENDS "${GUESTS}/*.wasm"
+       "${GUESTS}/edit?/*.wasm" "${GUESTS}/again?/*.wasm")
+  if(NOT guests)
+    message(FATAL_ERROR "No guests in GUESTS, ${GUESTS}")
+  endif()
+else()
+  set(GUESTS "${CMAKE_CURRENT_BINARY_DIR}/guests")
+  include(tests/guests/CMakeLists.txt)
+endif()
 
 guestobject(guesttest GUESTTEST)
 function(testprogram name source)
@@ -229,174 +239,16 @@ if(WIN32)
     WASM_DEBUG_SCRIPT PROSPERO_ARENACHECK=1 TESTS="${TESTS}")
 endif()
 
-# All of them from one kit, as another program of a name may come first
-find_program(KIT_wasm_cc wasm-cc)
-get_filename_component(kit "${KIT_wasm_cc}" DIRECTORY)
-set(missing)
-foreach(tool wasm-cc wasm-c++ wasm32-cc wasm32-c++ wasm64-cc wasm64-c++
-             wat2wasm wasm-as wasm-opt)
-  string(MAKE_C_IDENTIFIER "KIT_${tool}" var)
-  find_program(${var} ${tool} PATHS "${kit}" NO_DEFAULT_PATH)
-  if(NOT ${var})
-    list(APPEND missing ${tool})
-  endif()
-endforeach()
-
-if(missing)
+if(NOT guests)
   message(STATUS "Few tests, as the kit is not in PATH: ${missing}")
   add_test(NAME engine COMMAND main_test)
   add_test(NAME fuzz COMMAND fuzz_test ${found})
 else()
-  set(guests)
-  set(headers "${TESTS}/guests/checked.h" "${TESTS}/guests/exprs.h"
-              "${TESTS}/guests/other.c" "${TESTS}/guests/kind.cpp"
-              "${TESTS}/guests/unit.c"
-              "${TESTS}/guests/two.h" "${TESTS}/guests/more/two.h"
-              "${TESTS}/guests/include/c++/shelf.h")
-  # OUTPUT.wasm of a source by one of the kit's commands, with flags
-  function(guest output source tool)
-    string(MAKE_C_IDENTIFIER "KIT_${tool}" var)
-    add_custom_command(OUTPUT "${GUESTS}/${output}.wasm"
-      COMMAND "${${var}}" ${ARGN} -o "${GUESTS}/${output}.wasm"
-              "${TESTS}/guests/${source}"
-      DEPENDS "${TESTS}/guests/${source}" ${headers} VERBATIM)
-    set(guests ${guests} "${GUESTS}/${output}.wasm" PARENT_SCOPE)
-  endfunction()
-  foreach(name asker asks blocks bulk clock echo fileio files flood hello loop
-               marks poller same sleeper talk trap two)
-    guest(${name} ${name}.c wasm-cc -g -O0)
-  endforeach()
-  guest(thrower thrower.cpp wasm-c++ -g -O0)
-  guest(reactor reactor.c   wasm-cc  -g -O0 -mexec-model=reactor)
-  guest(nest    nest.c      wasm32-cc -g -O0)
-  guest(simd    simd.c      wasm32-cc -g -O0)
-  guest(free32  free.c      wasm32-cc -g -O0)
-  guest(free64  free.c      wasm64-cc -g -O0)
-  guest(imports free.c      wasm32-cc -g -O0 -Wl,--import-memory,--import-table)
-  guest(shared  free.c      wasm32-cc -g -O0 -matomics
-                            -Wl,--shared-memory,--max-memory=1048576)
-  guest(exports32 exports.c wasm32-cc -g -O0 -Wl,--export-all)
-  guest(exports64 exports.c wasm64-cc -g -O0 -Wl,--export-all)
-  guest(bytes32 bytes.c     wasm32-cc -g -O0)
-  guest(bytes64 bytes.c     wasm64-cc -g -O0)
-  guest(bump32  bump.c      wasm32-cc -g -O0)
-  guest(bump64  bump.c      wasm64-cc -g -O0)
-  guest(ctor    ctor.cpp    wasm32-c++ -g -O0)
-  guest(signs   signs.cpp   wasm32-c++ -g -O0)
-  guest(units   units.c     wasm-cc -g -O0 "${TESTS}/guests/unit.c")
-  guest(bare    hello.c     wasm-cc -O2 -Wl,--strip-debug)
-  guest(bare32  free.c      wasm32-cc -O1 -Wl,--strip-debug)
-  guest(object  bytes.c     wasm32-cc -c)
-  guest(style   style.cpp   wasm32-c++ -g -O0 -std=c++20)
-  guest(traps   traps.c     wasm32-cc -g -O2 -fsanitize=undefined -fsanitize-trap)
-  guest(mute    exports.c   wasm32-cc -g -O0)
-  guest(legacy  thrower.cpp wasm-c++ -mllvm -wasm-use-legacy-eh=true
-                            -Wl,-mllvm,-wasm-use-legacy-eh=true)
-  guest(mine32  mine.cpp    wasm32-c++ -g -O0)
-  guest(mine64  mine.cpp    wasm64-c++ -g -O0)
-  guest(odd32   odd.cpp     wasm32-c++ -g -O0)
-  guest(odd64   odd.cpp     wasm64-c++ -g -O0)
-  guest(args32  args.cpp    wasm32-c++ -g -O0 -std=c++20)
-  guest(args64  args.cpp    wasm64-c++ -g -O0 -std=c++20)
-  guest(gone    gone.cpp    wasm32-c++ -g -O2)
-  foreach(bits 32 64)
-    set(other "${TESTS}/guests/other.c")  # with types of the same names
-    guest(exprs-c${bits}   exprs.c   wasm${bits}-cc  -g -O0 -std=c23 -w "${other}")
-    guest(exprs-cpp${bits} exprs.cpp wasm${bits}-c++ -g -O0 -std=c++23 -w "${other}")
-    guest(names${bits}     names.cpp wasm${bits}-c++ -g -O0 -std=c++23 -w)
-    guest(wide-c${bits}    wide.c    wasm${bits}-cc  -g -O0 -std=c23 -w)
-    guest(wide-cpp${bits}  wide.c    wasm${bits}-c++ -x c++ -g -O0 -std=c++23 -w)
-  endforeach()
-  guest(refs    refs.wat    wat2wasm --debug-names)
-  guest(raw     raw.wat     wat2wasm --debug-names)
-  guest(empty   empty.wat   wat2wasm)
-  foreach(level O0 O2 Og)
-    foreach(name app loops session throws calls spin long first lines)
-      guest(${name}-${level} ${name}.cpp wasm-c++ -g -${level})
-    endforeach()
-  endforeach()
-  guest(tags     tags.wat    wat2wasm --debug-names)
-  guest(spins    spins.wat   wat2wasm --debug-names)
-  guest(nonnull  nonnull.wat wasm-as  -g -all --disable-custom-descriptors
-        --disable-compact-imports)
-  guest(pads     pads.wat    wat2wasm --debug-names)
-  guest(nameless pads.wat    wat2wasm)
-  guest(type64   type64.wat  wat2wasm --debug-names)
-  guest(badseg   badseg.wat  wat2wasm)
-  guest(ownbase  ownbase.cpp wasm-c++ -g -O0)
-  guest(plain    throws.cpp  wasm-c++ -O0)
-  guest(onetry   onetry.cpp  wasm-c++ -O2)  # which has wasm-opt go over it
-  guest(onelto   onetry.cpp  wasm-c++ -O2 -flto)
-  guest(deep64   deep64.c    wasm64-cc -g -O0)
-  guest(eh64     eh64.cpp    wasm64-c++ -g -O0 -std=c++20 -fexceptions -fwasm-exceptions
-        -frtti -mllvm -wasm-enable-eh -mllvm -wasm-use-legacy-eh=false)
-  guest(ways     ways.cpp    wasm-c++ -g -O0)
-  guest(nodebug  nodebug.cpp wasm-c++ -c -O0)
-  guest(foreign  foreign.cpp wasm-c++ -g -O0 "${GUESTS}/nodebug.wasm")
-  add_custom_command(OUTPUT "${GUESTS}/foreign.wasm" APPEND
-    DEPENDS "${GUESTS}/nodebug.wasm")
-  foreach(level O0 Og O1 O2 O3 Os)
-    guest(funcs-${level} funcs.cpp wasm-c++ -g -${level})
-  endforeach()
-  guest(funcs-lto funcs.cpp wasm-c++ -g -O2 -flto)
-  foreach(level O0 O2 Os)
-    guest(whats-${level} whats.cpp wasm-c++ -g -${level} -std=c++20)
-  endforeach()
-  foreach(level O0 O1 O2 O3 Og Os Oz lto)
-    set(flags -g -${level})
-    if(level STREQUAL lto)
-      set(flags -g -O2 -flto)
-    endif()
-    guest(catches-${level} catches.cpp wasm-c++ ${flags})
-    if(level MATCHES "O0|O2|Os|lto")
-      guest(resumes-${level} resumes.cpp wasm-c++ ${flags} -std=c++20)
-      guest(jumps-${level}   jumps.c     wasm-cc  ${flags})
-      guest(jumpers-${level} jumpers.cpp wasm-c++ ${flags})
-      guest(kinds-${level}   kinds.cpp   wasm-c++ ${flags} "${TESTS}/guests/kind.cpp")
-    endif()
-  endforeach()
-  # The pads made anew, with the C++ runtime's functions inline in them
-  add_custom_command(OUTPUT "${GUESTS}/inlined.wasm"
-    COMMAND "${KIT_wasm_opt}" --strip-dwarf -g -O2 --always-inline-max-function-size=100
-            "${GUESTS}/catches-O2.wasm" -o "${GUESTS}/inlined.wasm"
-    DEPENDS "${GUESTS}/catches-O2.wasm" VERBATIM)
-  list(APPEND guests "${GUESTS}/inlined.wasm")
-  foreach(level O0 O2)
-    guest(faults-${level} faults.cpp wasm-c++ -g -${level} -Wno-everything
-          -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST)
-    guest(checks-${level} checks.cpp wasm-c++ -g -${level} -Wno-everything
-          -fsanitize=undefined -fsanitize-trap -fno-sanitize-merge)
-  endforeach()
-  guest(holds   holds.cpp   wasm-c++ -g -O0 -std=c++26 -w -mexec-model=reactor)
-  foreach(level O0 Og O2)
-    guest(types-${level} types.cpp wasm-c++ -g -${level} -std=c++26)
-    set(flags -g -${level} "-I${TESTS}/guests/include")
-    guest(visits-${level}   visits.cpp wasm-c++ ${flags})
-    guest(visits-${level}ub visits.cpp wasm-c++ ${flags} -fsanitize=undefined
-          -fsanitize-trap -fno-sanitize-merge)
-  endforeach()
-  # Two builds of one program, by a relative path, so that it may be moved
-  foreach(build edit1 edit2 again1 again2)
-    string(REGEX REPLACE "[0-9]" "" name ${build})
-    configure_file("${TESTS}/guests/${build}/${name}.c"
-                   "${GUESTS}/${build}/${name}.c" COPYONLY)
-    add_custom_command(OUTPUT "${GUESTS}/${build}/${name}.wasm"
-      COMMAND "${KIT_wasm_cc}" -g -O0 -ffile-compilation-dir=. -o ${name}.wasm
-              ${name}.c
-      WORKING_DIRECTORY "${GUESTS}/${build}"
-      DEPENDS "${GUESTS}/${build}/${name}.c" VERBATIM)
-    list(APPEND guests "${GUESTS}/${build}/${name}.wasm")
-  endforeach()
-  file(MAKE_DIRECTORY "${GUESTS}/mnt")
-  file(CONFIGURE OUTPUT "${GUESTS}/mnt/input.txt" NEWLINE_STYLE LF
-       CONTENT "some text in a file\n")
-  file(CONFIGURE OUTPUT "${GUESTS}/mnt/in put.txt" NEWLINE_STYLE LF
-       CONTENT "some text in a file\n")
-  add_custom_target(guests DEPENDS ${guests})
-
-  add_test(NAME guests COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}"
-           --target guests)
-  set_tests_properties(guests PROPERTIES FIXTURES_SETUP guests)
+  if(TARGET guests)
+    add_test(NAME guests COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}"
+             --target guests)
+    set_tests_properties(guests PROPERTIES FIXTURES_SETUP guests)
+  endif()
   # In parts of a minute at most, to run beside each other
   function(guesttest name program)
     add_test(NAME ${name} COMMAND ${program} ${ARGN})
