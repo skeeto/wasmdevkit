@@ -368,7 +368,7 @@ static void drawcommand(Gui *g)  // its field
     }
     if (enter) {
         i32 at    = sessionstate(s);
-        b32 other = !s->mod || !equalfold(s->mod->path, s->cmd.path);
+        b32 other = !s->mod || !samepath(s->mod->path, s->cmd.path);
         if (other && (at==AT_READY || at==AT_NOTHING || at==AT_LOADING)) {
             sessionopen(s);  // while what runs goes on, until the user starts another
         }
@@ -900,7 +900,7 @@ static Str tabname(Gui *g, Arena *a, View *v)
     Str name = basename(v->path);
     for (iz i = 0; i < g->views.len; i++) {
         View *w = g->views[i];
-        if (w!=v && w->open && equalfold(basename(w->path), name)) {
+        if (w!=v && w->open && samepath(basename(w->path), name)) {
             return join(a, basename(parentof(v->path)), name);
         }
     }

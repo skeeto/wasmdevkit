@@ -18,6 +18,18 @@ enum : i32 { WINPATHS = 1 };  // for normpath and pathroot
 enum : i32 { WINPATHS = 0 };
 #endif
 
+#if _WIN32 || __APPLE__
+enum : i32 { FOLDPATHS = 1 };  // a.wasm and A.wasm are one file, unless set otherwise
+#else
+enum : i32 { FOLDPATHS = 0 };
+#endif
+
+// Whether two files on this machine are the same, by their paths.
+static b32 samepath(Str a, Str b)
+{
+    return FOLDPATHS ? equalfold(a, b) : a==b;
+}
+
 // On a Mac, Cmd is what Ctrl is elsewhere. ImGui has them the other way round
 // there: its Ctrl is Cmd, and its Super is Ctrl.
 #if __APPLE__

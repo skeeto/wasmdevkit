@@ -1,10 +1,10 @@
 // gui_edge.cpp: between the program and a system's own headers
 //
 // The window is in a translation unit of its own, the only one to see those
-// headers and ImGui's backends: gui_win32.cpp or gui_darwin.mm. Those define
-// WASM_DEBUG_EDGE, and have the plain C functions declared here. Without it
-// this is the core's side: the os_gui* functions, which fit those to the
-// core's types. For its strings it takes toedge and fromedge from the
+// headers and ImGui's backends: gui_win32.cpp, gui_darwin.mm or gui_sdl.cpp.
+// Those define WASM_DEBUG_EDGE, and have the plain C functions declared here.
+// Without it this is the core's side: the os_gui* functions, which fit those
+// to the core's types. For its strings it takes toedge and fromedge from the
 // platform's main file.
 //
 // This is free and unencumbered software released into the public domain.
@@ -44,6 +44,7 @@ struct EdgeHooks {
     void (*systheme)(void *, int dark);
     void (*close)(void *);                     // a request
     void (*drop)(void *, EdgeChar const *path);     // a file, on the window
+    void (*tell)(void *, EdgeChar const *text);     // a notice in the window
     void (*choose)(void *, int id);            // in a menu, or CHOICE_ABOUT
     void (*end)(void *);                       // save all, as the system ends this now
     EdgeItem const *(*menus)(void *, int *count);   // until the next call
@@ -138,6 +139,12 @@ static void hookdrop(void *g, EdgeChar const *path)
     gui_open((Gui *)g, fromedge(&a, (EdgeChar *)path));
 }
 
+static void hooktell(void *g, EdgeChar const *text)
+{
+    Arena a = newarena(((Gui *)g)->dropmem);
+    gui_tell((Gui *)g, fromedge(&a, (EdgeChar *)text));
+}
+
 static b32 os_guiopen(Os *os, Gui *g, Arena, WinGeom at)
 {
     EdgeHooks h = {};
@@ -153,6 +160,7 @@ static b32 os_guiopen(Os *os, Gui *g, Arena, WinGeom at)
     h.systheme  = hooksystheme;
     h.close     = hookclose;
     h.drop      = hookdrop;
+    h.tell      = hooktell;
     h.choose    = hookchoose;
     h.end       = hookend;
     h.menus     = hookmenus;

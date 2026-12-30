@@ -1142,6 +1142,40 @@ static void testfolders(Test *t)
     sessionclose(s, 1000);
 }
 
+// Two modules whose folders' names differ only in case, where that makes two.
+static void testcases(Test *t)
+{
+    Arena    a   = t->perm;
+    Str      one = concat(&a, strof(scratch), "/case/edit.wasm");
+    Str      two = concat(&a, strof(scratch), "/CASE/edit.wasm");
+    Session *s   = start("hello.wasm");
+    b32      its = settingsfile(s, &a, one) == settingsfile(s, &a, two);
+    expect(t, "cases.path", istr(&a, samepath(one, two)), istr(&a, FOLDPATHS));
+    expect(t, "cases.settings", istr(&a, its), istr(&a, FOLDPATHS));
+    if (!FOLDPATHS) {
+        copyfile(t->room, "edit1", "case", "edit.c");
+        copyfile(t->room, "edit1", "case", "edit.wasm");
+        copyfile(t->room, "edit2", "CASE", "edit.c");
+        copyfile(t->room, "edit2", "CASE", "edit.wasm");
+        sessionchoose(s, one);
+        settle(s);
+        breaksclear(s);  // of an earlier run
+        toggle(s, "edit.c", "main");
+        sessionchoose(s, two);
+        settle(s);
+        expect(t, "cases.other", s->mod->path, two);
+        expect(t, "cases.other.breaks", istr(&a, s->breaks.len), "0");
+        expect(t, "cases.recent", s->recent.len>1 ? s->recent[1] : Str{}, one);
+        sessiongo(s, GO_ON);
+        settle(s);
+        expect(t, "cases.other.run", output(&a, s), "second|total 12|");
+        sessionchoose(s, one);
+        settle(s);
+        expect(t, "cases.breaks", istr(&a, s->breaks.len), "1");
+    }
+    sessionclose(s, 1000);
+}
+
 // What runs is the command as it was when the user said so, whatever they
 // make of it meanwhile.
 static void testedited(Test *t)
@@ -2647,6 +2681,7 @@ int main(int argc, char **argv)
         {"errors",    testerrors},
         {"edits",     testedits},
         {"folders",   testfolders},
+        {"cases",     testcases},
         {"edited",    testedited},
         {"first",     testfirst},
         {"floods",    testfloods},

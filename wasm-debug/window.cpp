@@ -204,10 +204,13 @@ static void gui_wake(Gui *g)
     }
 }
 
-static void gui_scale(Gui *g, f32 scale)
+static void gui_scale(Gui *g, f32 scale)  // it may be on another display
 {
     g->scale = scale;
     applytheme(g);
+    if (g->opened) {
+        g->sched.pace = os_guirefresh(g->os);
+    }
 }
 
 static void gui_systheme(Gui *g, b32 dark)
@@ -230,7 +233,7 @@ static i32 sourceat(Gui *g, Arena a, Str path)  // the module's source that a fi
 {
     for (i32 i = 0; module(g) && i<module(g)->dbg.src.files.len; i++) {
         Str name = basename(module(g)->dbg.src.files[i].path);
-        if (equalfold(name, basename(path)) && equalfold(sourceof(g, a, i)->path, path)) {
+        if (samepath(name, basename(path)) && samepath(sourceof(g, a, i)->path, path)) {
             return i;
         }
     }
@@ -245,6 +248,12 @@ static void gui_open(Gui *g, Str path)  // a file, dropped on the window
     } else {
         sessionchoose(g->s, path);
     }
+    scheddirty(&g->sched);
+}
+
+static void gui_tell(Gui *g, Str text)
+{
+    sessiontell(g->s, text);
     scheddirty(&g->sched);
 }
 

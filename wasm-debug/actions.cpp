@@ -59,12 +59,12 @@ static i32 const SUPER = ImGuiMod_Super;
 static i32 const CTRLALONE = MACKEYS ? SUPER : CTRL;    // it's no Cmd on a Mac either
 
 // For the end of the input, as a terminal has it
-#if __APPLE__
-#  define ENDKEY "Ctrl+D"
-static i32 const ENDCHORD = SUPER | ImGuiKey_D;
-#else
+#if _WIN32
 #  define ENDKEY "Ctrl+Z"
 static i32 const ENDCHORD = CTRL | ImGuiKey_Z;
+#else
+#  define ENDKEY "Ctrl+D"
+static i32 const ENDCHORD = CTRLALONE | ImGuiKey_D;
 #endif
 
 enum : i32 {
@@ -113,7 +113,7 @@ static b32 callable(Gui *g)  // whether the command may have an export to call, 
 {
     Session *s = g->s;
     return sessionstate(s)==AT_READY && !s->cmd.err.len &&
-           equalfold(s->cmd.path, module(g)->path) && sessioncalls(s);
+           samepath(s->cmd.path, module(g)->path) && sessioncalls(s);
 }
 
 static Action action(Gui *g, i32 id)
@@ -211,7 +211,8 @@ static Action action(Gui *g, i32 id)
     case ACT_DARK:    return {"Dark",   0, 0, 1, 0, 0, g->theme==THEME_DARK};
     case ACT_LIGHT:   return {"Light",  0, 0, 1, 0, 0, g->theme==THEME_LIGHT};
     case ACT_ABOUT:   return {"About", 0, 0, 1};
-    case ACT_EXIT:    return {"Exit", MACKEYS ? "Cmd+Q" : "Alt+F4", 0, 1};
+    case ACT_EXIT:  // by the system, but some of Linux's leave the key to the program
+        return {"Exit", MACKEYS ? "Cmd+Q" : "Alt+F4", MACKEYS ? 0 : ALT|ImGuiKey_F4, 1};
     }
     return {};
 }

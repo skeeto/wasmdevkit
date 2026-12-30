@@ -214,14 +214,27 @@ or later. `build/wasm-debug.app` is for Finder and the Dock, and
 `build/wasm-debug` for a shell. For signing with an identity from the
 keychain, there's `-DSIGN_IDENTITY=NAME`.
 
+On Linux, for Wayland and X11, it also needs SDL 3.2 or later. Debian 13,
+Ubuntu 26.04, Fedora and Arch have it, in this order:
+
+    apt install cmake g++ libsdl3-dev ninja-build
+    dnf install cmake gcc-c++ ninja-build SDL3-devel
+    pacman -S cmake gcc ninja sdl3
+
+Without SDL, `-DWINDOW=OFF` builds only the tests of the debugger's engine.
+To show text in Chinese, Japanese or Korean, it needs the font of
+`fonts-noto-cjk`, `google-noto-sans-cjk-fonts` or `noto-fonts-cjk`. The one
+that Fedora installs by itself is of a kind that it can't read.
+
 Its tests debug programs that the kit's compilers make. Without the kit in
 `PATH`, the `kit` target has them for Linux, and `GUESTS` says where the
-programs are. In `wasm-debug/`:
+programs are. On Linux the window's tests also need Mesa (`libegl-mesa0` and
+`libgl1-mesa-dri`, or `mesa-dri-drivers`), but no display. In `wasm-debug/`:
 
     docker build --target kit -t wasmdevkit-kit ..
-    docker run --rm -v "${PWD}:${PWD}" -w "${PWD}" wasmdevkit-kit \
-        sh -c 'cmake -G Ninja -S tests/guests -B build/guests &&
-               cmake --build build/guests'
+    docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:${PWD}" -w "${PWD}" \
+        wasmdevkit-kit sh -c 'cmake -G Ninja -S tests/guests -B build/guests &&
+                              cmake --build build/guests'
     cmake -G Ninja -B build -DGUESTS="${PWD}/build/guests"
     cmake --build build && ctest --test-dir build
 

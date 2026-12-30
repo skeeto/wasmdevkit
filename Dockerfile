@@ -354,8 +354,12 @@ COPY tests/ /tests/
 RUN --network=none sh /tests/run.sh
 
 # wasm-debug's tests, on programs that this clang compiles, so that a change
-# of the toolchain that breaks debug info, or the debugger, shows. All of it
-# is portable but the window.
+# of the toolchain that breaks debug info, or the debugger, shows. The window
+# is the one for Linux, which Mesa draws here without a display.
+RUN apt-get update \
+ && apt-get install --yes --no-install-recommends \
+      libegl-mesa0 libgl1-mesa-dri libsdl3-dev
+COPY --from=dl-imgui /dl/imgui /dl/imgui
 COPY wasm-debug/ $PREFIX/src/wasm-debug/
 RUN --network=none cmake -G Ninja -S $PREFIX/src/wasm-debug -B /x-wasm-debug \
         -DCMAKE_BUILD_TYPE=Release \

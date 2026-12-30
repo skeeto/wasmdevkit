@@ -261,16 +261,16 @@ static i32 sessionstate(Session *s)
 
 static Str settingsfile(Session *s, Arena *a, Str module)
 {
-    Str low = clone(a, module);
-    for (iz i = 0; i < low.len; i++) {
-        low[i] = lowercase(low[i]);
+    Str key = clone(a, module);
+    for (iz i = 0; FOLDPATHS && i < key.len; i++) {
+        key[i] = lowercase(key[i]);
     }
     Buf b(a, s->settings.len + module.len + 64);
     print(&b, s->settings);
     print(&b, "/modules/");
     print(&b, basename(module));
     print(&b, "-");
-    printhex(&b, hash(low), 16);
+    printhex(&b, hash(key), 16);
     print(&b, ".ini");
     return finish(&b);
 }
@@ -1590,7 +1590,7 @@ static void watchesclear(Session *s)
 
 static void sessionkeep(Session *s)  // the user's command, if it's this module's
 {
-    if (s->mod && !s->cmd.err.len && equalfold(s->cmd.path, s->mod->path)) {
+    if (s->mod && !s->cmd.err.len && samepath(s->cmd.path, s->mod->path)) {
         s->lastfolder = clone(&s->perm, s->cmd.folder);
         s->lasttext   = clone(&s->perm, s->cmd.text);
         sessionsave(s);
@@ -1918,7 +1918,7 @@ static void sessionremember(Session *s, Str path)  // the first of the recent on
 {
     Slice<Str> r = push(&s->perm, Slice<Str>{}, clone(&s->perm, path));
     for (iz i = 0; i<s->recent.len && r.len<RECENT; i++) {
-        if (!equalfold(s->recent[i], path)) {
+        if (!samepath(s->recent[i], path)) {
             r = push(&s->perm, r, s->recent[i]);
         }
     }
@@ -1928,7 +1928,7 @@ static void sessionremember(Session *s, Str path)  // the first of the recent on
 static void sessionrecent(Session *s, Str path)  // the last of those, unless it's there
 {
     for (iz i = 0; i < s->recent.len; i++) {
-        if (equalfold(s->recent[i], path)) {
+        if (samepath(s->recent[i], path)) {
             return;
         }
     }
@@ -1942,7 +1942,7 @@ static void sessionrecent(Session *s, Str path)  // the last of those, unless it
 static b32 usable(Session *s, Arena scratch, Saved *was, Str module)
 {
     Command c = commandparse(&scratch, was->folder, was->command);
-    return was->folder.len && !c.err.len && equalfold(c.path, module) &&
+    return was->folder.len && !c.err.len && samepath(c.path, module) &&
            os_isfolder(s->os, scratch, was->folder);
 }
 
@@ -2077,7 +2077,7 @@ static void sessionloaded(Session *s, Module *m)
         sessiontell(s, "A function of this module is too large for all of its lines to be found, "
                        "for breakpoints and steps.");
     }
-    b32 other  = !old || !equalfold(old->path, m->path);
+    b32 other  = !old || !samepath(old->path, m->path);
     b32 edited = other || old->hash!=m->hash;
     if (other) {
         s->breaks     = {};
@@ -2110,7 +2110,7 @@ static void sessionloaded(Session *s, Module *m)
 static void sessionload(Session *s, b32 again)
 {
     Arena a = newarena(s->work);
-    if (s->mod && equalfold(s->mod->path, s->job.path) && !again) {
+    if (s->mod && samepath(s->mod->path, s->job.path) && !again) {
         Stamp now = os_stamp(s->os, a, s->job.path);
         Stamp was = s->mod->stamp;
         if (now.time==was.time && now.size==was.size && now.size>=0) {
@@ -2239,7 +2239,7 @@ static void sessionchoose(Session *s, Str path)
         sessioncommand(s, was.folder, was.command);
     } else {
         Str dir  = parentof(full);
-        Str name = basename(full);
+        Str name = cuthead(full, dir.len+1);
         dir  = dir.len<=2 ? concat(&a, dir, "/") : dir;                // C: is another than C:/
         name = startswith(name, "-") ? concat(&a, "./", name) : name;  // it's no option
         Buf b(&a);

@@ -556,7 +556,7 @@ static void showmodule(Gui *g, Arena scratch)
 {
     Module *m    = module(g);
     b32     some = 0;
-    b32     same = m && equalfold(m->path, g->modpath);
+    b32     same = m && samepath(m->path, g->modpath);
     g->modpath = m ? clone(&g->perm, m->path) : Str{};
     for (iz i = 0; i < g->views.len; i++) {
         View *v = g->views[i];

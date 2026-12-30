@@ -5,13 +5,15 @@
 // This is free and unencumbered software released into the public domain.
 struct Gui;
 
-#if __APPLE__
+#if _WIN32
+#  define DRAWN_WITH "Direct3D 11"
+#elif __APPLE__
 #  define DRAWN_WITH "Metal"
 #else
-#  define DRAWN_WITH "Direct3D 11"
+#  define DRAWN_WITH "OpenGL"
 #endif
 
-struct WinGeom {  // a window's place, in pixels
+struct WinGeom {  // a window's place, in the system's units
     i32 x, y, w, h;
     b32 max;
     b32 ok;       // else it has none yet
@@ -30,7 +32,7 @@ enum : i32 {  // gui_input's kinds
 enum : i32 {  // what os_guipresent does with a frame
     PRESENT_NONE,  // take in what is new of its fonts, no more
     PRESENT_DRAW,
-    PRESENT_SHOW,  // and wait for the display
+    PRESENT_SHOW,  // and wait for the display, except on Linux
 };
 
 static b32     os_guiopen(Os *, Gui *, Arena, WinGeom);     // hidden
@@ -43,7 +45,8 @@ static void    os_guikeyrepeat(Os *, f32 *delay, f32 *interval);
 static f32     os_guidoubleclick(Os *);     // seconds from one click to the next, at most
 static void    os_guitheme(Os *, b32 dark);
 static void    os_guititle(Os *, Arena, Str);
-static Str     os_guiopenfile(Os *, Arena *, Str folder);  // asks the user for one, or null
+static Str     os_guiopenfile(Os *, Arena *, Str folder);  // asks the user for one, or null:
+                                            //   it may come later, by gui_open
 static char const *os_guiadapter(Os *);
 static b32     os_guimenus(Os *);           // it shows the menus itself
 static void    os_guiclose(Os *);

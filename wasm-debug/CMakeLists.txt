@@ -1,5 +1,5 @@
-# wasm-debug: a source-level debugger for WebAssembly modules, for x64 Windows
-# and for macOS
+# wasm-debug: a source-level debugger for WebAssembly modules, for x64 Windows,
+# macOS and Linux
 #
 #   $ cmake -G Ninja -B build && cmake --build build
 #
@@ -11,8 +11,8 @@
 #   FETCH  download it
 #   LOCAL  stop: never the network, as the kit's Dockerfile builds it
 #
-# On other systems it builds only the tests: the engine is portable, the
-# window is not.
+# On Linux it also needs SDL, which is the system's. With WINDOW=OFF it builds
+# only the tests of the engine, which need neither SDL nor ImGui.
 #
 # This is free and unencumbered software released into the public domain.
 cmake_minimum_required(VERSION 3.25)
@@ -49,6 +49,17 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 
 # Dependencies
+
+option(WINDOW "Build wasm-debug, and not only the tests of its engine" ON)
+if(WINDOW AND NOT WIN32 AND NOT APPLE)
+  find_package(SDL3 3.2 CONFIG QUIET)
+  if(NOT SDL3_FOUND)
+    message(FATAL_ERROR "wasm-debug: SDL 3.2 or later isn't installed. Its package is "
+      "libsdl3-dev on Debian and Ubuntu, SDL3-devel on Fedora, and sdl3 on Arch. "
+      "Without it, -DWINDOW=OFF builds only the tests of the engine.")
+  endif()
+  message(STATUS "sdl3 ${SDL3_VERSION}: ${SDL3_DIR}")
+endif()
 
 set(DEPS FETCH CACHE STRING "Dependencies not in DEPS_DIR: FETCH or LOCAL")
 set_property(CACHE DEPS PROPERTY STRINGS FETCH LOCAL)
@@ -93,7 +104,7 @@ endmacro()
 dep(swashm ${SWASHM_VERSION} ${SWASHM_SHA256}
     https://github.com/skeeto/swashm/releases/download/v${SWASHM_VERSION}
     swashm-${SWASHM_VERSION}.tar.gz swashm.h SWASHM_VERSION)
-if(WIN32 OR APPLE)
+if(WINDOW)
   dep(imgui ${IMGUI_VERSION} ${IMGUI_SHA256}
       https://github.com/ocornut/imgui/archive
       ${IMGUI_COMMIT}.tar.gz imgui.h IMGUI_VERSION)
@@ -145,7 +156,7 @@ target_link_libraries(threads PRIVATE coreflags)
 
 # The program
 
-if(WIN32 OR APPLE)
+if(WINDOW)
   add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
@@ -161,7 +172,9 @@ if(WIN32 OR APPLE)
   guestobject(guest)
 endif()
 
-if(WIN32)
+if(NOT WINDOW)
+  message(STATUS "Only the tests of the engine, by WINDOW")
+elseif(WIN32)
   target_sources(imgui PRIVATE
     ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp)
@@ -263,6 +276,31 @@ elseif(APPLE)
     COMMENT "Putting together wasm-debug.app" VERBATIM)
   add_custom_target(app ALL DEPENDS "${app}/Contents/MacOS/wasm-debug")
   install(DIRECTORY "${app}" DESTINATION . USE_SOURCE_PERMISSIONS)
+else()
+  target_sources(imgui PRIVATE
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp)
+  target_link_libraries(imgui PUBLIC SDL3::SDL3 ${CMAKE_DL_LIBS})
+
+  find_package(Threads REQUIRED)
+  set(assets "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+  file(GLOB fonts CONFIGURE_DEPENDS "${assets}/*.ttf")
+  set_property(SOURCE gui_sdl.cpp PROPERTY OBJECT_DEPENDS "${fonts}")  # by .incbin
+  function(windowprogram name)
+    add_library(${name}-edge OBJECT gui_sdl.cpp)
+    target_link_libraries(${name}-edge PRIVATE imgui)
+    target_compile_definitions(${name}-edge PRIVATE WASM_DEBUG_EDGE ASSETS="${assets}" ${ARGN})
+    target_compile_options(${name}-edge PRIVATE
+      -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter
+      -Wno-missing-field-initializers "$<$<CONFIG:Release>:-O2>")
+    add_executable(${name} main_linux.cpp $<TARGET_OBJECTS:${name}-edge>
+                   $<TARGET_OBJECTS:guest> $<TARGET_OBJECTS:threads>)
+    target_link_libraries(${name} PRIVATE coreflags imgui Threads::Threads)
+    target_compile_definitions(${name} PRIVATE
+      WASM_DEBUG_VERSION="${PROJECT_VERSION}" ${ARGN})
+  endfunction()
+  windowprogram(wasm-debug)
+  install(TARGETS wasm-debug)
 endif()
 
 
@@ -308,7 +346,7 @@ testprogram(values_test tests/values_test.cpp)
 testprogram(thrown_test tests/thrown_test.cpp)
 testprogram(fuzz_test main_fuzz.cpp)
 file(GLOB found CONFIGURE_DEPENDS "${TESTS}/fuzz/*")  # what fuzzers have
-if(WIN32 OR APPLE)
+if(WINDOW)
   # The program, driven by a script (tests/script.cpp), in a hidden window
   windowprogram(window_test
     WASM_DEBUG_SCRIPT PROSPERO_ARENACHECK=1 TESTS="${TESTS}")
@@ -375,7 +413,7 @@ else()
         "WASM_DEBUG_SCRIPT=${TESTS}/layouts/${script}.txt;XDG_CONFIG_HOME=${GUESTS}/cfg/${name}")
     endforeach()
   endif()
-  if(WIN32)
+  if(WIN32 AND TARGET window_test)
     # A folder whose name is longer in UTF-8 than in UTF-16. It's there only
     # for its test, as w64devkit's rm can't remove it. The COST has ctest -j
     # remove it soon, not among the last.
@@ -412,6 +450,13 @@ else()
         "WASM_DEBUG_SCRIPT=${TESTS}/scripts/saved/${script}.txt;XDG_CONFIG_HOME=${saved}")
     endforeach()
     set_tests_properties(saved-then PROPERTIES DEPENDS saved-first)
+    if(NOT WIN32 AND NOT APPLE)
+      # Drawn by OpenGL ES, for which few machines have need
+      guesttest(window-gles window_test app-O0.wasm)
+      set_tests_properties(window-gles PROPERTIES WORKING_DIRECTORY "${GUESTS}" ENVIRONMENT
+        "WASM_DEBUG_SCRIPT=${TESTS}/scripts/picture.txt;XDG_CONFIG_HOME=;WASM_DEBUG_GLES=1")
+      set_tests_properties(window-picture window-gles PROPERTIES RESOURCE_LOCK picture.bmp)
+    endif()
   endif()
   if(WIN32)
     # It holds up whoever opens the file that these read
