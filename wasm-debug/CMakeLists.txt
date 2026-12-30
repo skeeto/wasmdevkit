@@ -29,7 +29,7 @@ set(IMGUI_VERSION  1.93.0)                                    # docking branch
 set(IMGUI_COMMIT   b916186e66aa3c02b72c6ca17455516512ed8049)  # v1.93.0-docking
 set(IMGUI_SHA256   a8e9ed7adb544e2d528722e96a229272716fb9e220a4b9e2ceee5469d548f562)
 
-if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
   message(FATAL_ERROR "wasm-debug: GCC or Clang required")
 endif()
 if(WIN32 AND NOT CMAKE_SIZEOF_VOID_P EQUAL 8)

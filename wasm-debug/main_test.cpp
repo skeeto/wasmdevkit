@@ -21,6 +21,7 @@
 #include "tests/steps_test.cpp"
 #include "tests/arenacheck_test.cpp"
 #include "tests/demangle_test.cpp"
+#include "tests/quad_test.cpp"
 #include "tests/threads_test.cpp"
 
 static void test_debug(Test *t)
@@ -71,6 +72,7 @@ int main(int argc, char **argv)
         {"debug",      test_debug},
         {"demangle",   test_demangle},
         {"dwarfvars",  test_dwarfvars},
+        {"quad",       test_quad},
         {"steps",      test_steps},
         {"threads",    test_threads},
     };

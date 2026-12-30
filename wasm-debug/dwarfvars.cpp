@@ -21,9 +21,6 @@
 //
 // This is free and unencumbered software released into the public domain.
 
-typedef __int128          i128;
-typedef unsigned __int128 u128;
-
 enum : i64 {
     DW_WORK = (i64)1 << 25,  // attributes read for the index, at most,
     DW_LOOK = (i64)1 << 20,  // and for a listing

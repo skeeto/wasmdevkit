@@ -1581,7 +1581,8 @@ static void testviews(Test *t)  // the user's rules for values, which they edit
     expect(t, "views.unmarked", istr(&a, find(marks(&a, s), "ring={items=")>=0), "1");
 
     // As some editors write it, and while one has it
-    os_writefile(s->os, a, strof(views), concat(&a, "\xef\xbb\xbf", cuthead(rule, 7)));
+    Str marked = concat(&a, "\xef\xbb\xbf", cuthead(rule, 7));
+    os_writefile(s->os, a, strof(views), marked);
     held = strof(views);
     sessionviews(s);
     expect(t, "views.held", istr(&a, find(s->notice, "can't be read")>0), "1");

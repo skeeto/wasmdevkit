@@ -15,6 +15,7 @@ static void    os_release(Region *);
 
 #include "guest.cpp"
 #include "support.cpp"
+#include "quad.cpp"
 #include "lineinfo.cpp"
 #include "dwarfvars.cpp"
 #include "wasmvars.cpp"

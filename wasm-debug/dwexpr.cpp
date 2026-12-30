@@ -70,8 +70,6 @@ struct DwType {
     Str   why;
 };
 
-typedef __float128        f128;  // as Wasm's long double is
-
 enum : i32 { NUM_INT = 1, NUM_UINT, NUM_FLOAT, NUM_POINTER };
 
 struct DwNum {

@@ -95,6 +95,13 @@ static void os_decommit(Region *r, iz keep)
 
 #else // POSIX
 #include <sys/mman.h>
+#include <unistd.h>
+
+static iz pagesize()
+{
+    static iz n = sysconf(_SC_PAGESIZE);
+    return n;
+}
 
 [[noreturn]] static void os_oom()
 {
@@ -103,12 +110,13 @@ static void os_decommit(Region *r, iz keep)
 
 static Region *os_reserve(iz cap)
 {
-    void *p = mmap(0, (uz)cap+4096, PROT_NONE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE, -1, 0);
-    if (p==MAP_FAILED || mprotect(p, 4096, PROT_READ|PROT_WRITE)) {
+    iz    n = pagesize();
+    void *p = mmap(0, (uz)(cap+n), PROT_NONE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE, -1, 0);
+    if (p==MAP_FAILED || mprotect(p, (uz)n, PROT_READ|PROT_WRITE)) {
         os_oom();
     }
     Region *r = (Region *)p;
-    r->base = (byte *)p + 4096;
+    r->base = (byte *)p + n;
     r->cap  = cap;
     return r;
 }
@@ -118,13 +126,14 @@ static void os_release(Region *r)
     #if PROSPERO_ARENACHECK
     arenaforget(r, r->base+r->cap);
     #endif
-    munmap(r, (uz)r->cap+4096);
+    munmap(r, (uz)(r->cap + pagesize()));
 }
 
 static b32 os_commit(Region *r, iz upto)
 {
     if (upto > r->committed) {
-        uz len = ((uz)upto + 4095) & -(uz)4096;
+        uz n   = (uz)pagesize();
+        uz len = ((uz)upto + n-1) & -n;
         if (mprotect(r->base, len, PROT_READ|PROT_WRITE)) {
             return 0;
         }
@@ -135,7 +144,8 @@ static b32 os_commit(Region *r, iz upto)
 
 static void os_decommit(Region *r, iz keep)
 {
-    byte *lo = (byte *)((uz)(r->base + keep + 4095) & -(uz)4096);
+    uz    n  = (uz)pagesize();
+    byte *lo = (byte *)(((uz)(r->base+keep) + n-1) & -n);
     byte *hi = r->base + r->committed;
     if (lo < hi) {
         #if PROSPERO_ARENACHECK
@@ -203,7 +213,6 @@ static void nap(i32 ms) { Sleep((unsigned long)ms); }
 
 #else
 #include <time.h>
-#include <unistd.h>
 
 static f64 msnow()
 {
