@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=wasm-debug
+GenericName=Debugger
+Comment=Debug WebAssembly programs by their C and C++ sources
+Exec=wasm-debug %f
+Icon=com.nullprogram.wasm-debug
+Terminal=false
+Categories=Development;Debugger;
+MimeType=application/wasm;
+StartupWMClass=com.nullprogram.wasm-debug

@@ -1,8 +1,8 @@
-# Draw wasm-debug.ico and wasm-debug.icns: WebAssembly's square with its
-# notch, and a breakpoint with the arrow of the current line. On a Mac it's a
-# tile in the shape of the others there. Only Python's library.
+# Draw wasm-debug.ico, wasm-debug.icns and wasm-debug.svg: WebAssembly's
+# square with its notch, and a breakpoint with the arrow of the current line.
+# On a Mac it's a tile in the shape of the others there. Only Python's library.
 #
-#   $ python -I icon.py wasm-debug.ico wasm-debug.icns
+#   $ python -I icon.py wasm-debug.ico wasm-debug.icns wasm-debug.svg
 #
 # This is free and unencumbered software released into the public domain.
 import struct, sys, zlib
@@ -29,6 +29,14 @@ def sample(x, y):               # in a square of side 1; the color or None
     if 0.04 <= dx < 0.19 and abs(dy) < (0.19-dx)*0.93: return YELLOW
     if dx*dx + dy*dy < 0.29**2: return RED
     return PURPLE
+
+SVG = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<path fill="#%02x%02x%02x" d="M6 0H37A13 13 0 0 0 63 0H94A6 6 0 0 1 100 6V94\
+A6 6 0 0 1 94 100H6A6 6 0 0 1 0 94V6A6 6 0 0 1 6 0Z"/>
+<circle fill="#%02x%02x%02x" cx="50" cy="58" r="29"/>
+<path fill="#%02x%02x%02x" d="M33 52.5H54V44.05L69 58 54 71.95V63.5H33Z"/>
+</svg>
+''' % (PURPLE + RED + YELLOW)  # the same as sample()
 
 def mactile(x, y):
     x, y = (x*1024-100)/824, (y*1024-100)/824
@@ -84,6 +92,8 @@ out = b''.join(kind + struct.pack('>I', 8+len(images[n])) + images[n]
                for kind, n in MACSIZES)
 with open(sys.argv[2], 'wb') as f:
     f.write(b'icns' + struct.pack('>I', 8+len(out)) + out)
-if len(sys.argv) > 3:
-    with open(sys.argv[3], 'wb') as f:
+with open(sys.argv[3], 'w') as f:
+    f.write(SVG)
+if len(sys.argv) > 4:
+    with open(sys.argv[4], 'wb') as f:
         f.write(png(draw(256)))

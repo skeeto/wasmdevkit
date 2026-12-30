@@ -134,18 +134,18 @@ takes it, except `-f`:
 
 The keys are Visual Studio's, and F1 lists them. On a Mac, Cmd takes the
 place of Ctrl, and Cmd+; also steps into a call, as macOS may keep F11 for
-itself. F9 sets a breakpoint at the
-cursor, F5 runs to it, and F10 steps, from the start of `main` if the
-program isn't running. Ctrl+B sets one on a function by its name, for all
-its overloads, and stops at each call, even where that was inlined. The
-command can be edited in the window, too, where `<FILE` makes a file the
-program's standard input. Otherwise, type its input in the console.
-Restarting loads the module again if it was rebuilt, and breakpoints follow
-their lines through edits. Each module's command, breakpoints, watches and
-choice of exceptions to stop at are saved in `wasm-debug/` under
-`$XDG_CONFIG_HOME`, `$HOME/.config` or `%APPDATA%`, the first of these that
-is set. Naming only the module, as above, brings back its last command,
-arguments and all.
+itself. KDE keeps Ctrl+F9 and Ctrl+F10, and Xfce Ctrl+F11 as well, but what
+they do is also in the menus. F9 sets a breakpoint at the cursor, F5 runs to
+it, and F10 steps, from the start of `main` if the program isn't running.
+Ctrl+B sets one on a function by its name, for all its overloads, and stops
+at each call, even where that was inlined. The command can be edited in the
+window, too, where `<FILE` makes a file the program's standard input.
+Otherwise, type its input in the console. Restarting loads the module again
+if it was rebuilt, and breakpoints follow their lines through edits. Each
+module's command, breakpoints, watches and choice of exceptions to stop at
+are saved in `wasm-debug/` under `$XDG_CONFIG_HOME`, `$HOME/.config` or
+`%APPDATA%`, the first of these that is set. Naming only the module, as
+above, brings back its last command, arguments and all.
 
 A freestanding module or a reactor has no `_start`, so name one of its
 exports, followed by the arguments:
@@ -233,6 +233,14 @@ Without any SDL, `-DWINDOW=OFF` builds only the tests of the debugger's
 engine. For text in Chinese, Japanese or Korean, the debugger needs the font of
 `fonts-noto-cjk`, `google-noto-sans-cjk-fonts` or `noto-fonts-cjk`. The one
 that Fedora installs by itself is of a kind that it can't read.
+
+To install it for yourself, with a desktop entry and an icon:
+
+    cmake --install build --prefix ~/.local
+    update-desktop-database ~/.local/share/applications
+
+Then file managers open `.wasm` files with it, if `~/.local/bin` was in
+`PATH` as you logged in. The icon may take until the next login.
 
 Its tests debug programs that the kit's compilers make. Without the kit in
 `PATH`, the `kit` target has them for Linux, and `GUESTS` says where the

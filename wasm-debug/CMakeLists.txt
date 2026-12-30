@@ -337,7 +337,15 @@ else()
       WASM_DEBUG_VERSION="${PROJECT_VERSION}" ${ARGN})
   endfunction()
   windowprogram(wasm-debug)
+
+  # With a desktop entry and an icon, by the ID that gui_sdl.cpp has, too
+  include(GNUInstallDirs)
+  set(id com.nullprogram.wasm-debug)
   install(TARGETS wasm-debug)
+  install(FILES "${assets}/wasm-debug.desktop" RENAME ${id}.desktop
+          DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+  install(FILES "${assets}/wasm-debug.svg" RENAME ${id}.svg
+          DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps")
 endif()
 
 
