@@ -447,10 +447,10 @@ RUN --network=none cmake -G Ninja -S /dl/wabt -B . \
         -DBUILD_LIBWASM=OFF \
         -DBUILD_TESTS=OFF \
         -DUSE_INTERNAL_SHA256=ON \
- && ninja spectest-interp wasm-interp wasm-objdump wasm-stats wasm-strip \
+ && ninja wasm-interp wasm-objdump wasm-stats wasm-strip \
         wasm-validate wasm2c wasm2wat wast2json wat-desugar wat2wasm \
  && mkdir -p /out/bin /out/share/wabt/wasm2c \
- && cp spectest-interp.exe wasm-interp.exe wasm-objdump.exe wasm-stats.exe \
+ && cp wasm-interp.exe wasm-objdump.exe wasm-stats.exe \
         wasm-strip.exe wasm-validate.exe wasm2c.exe wasm2wat.exe \
         wast2json.exe wat-desugar.exe wat2wasm.exe /out/bin/ \
  && cp /dl/wabt/wasm2c/wasm-rt*.h /dl/wabt/wasm2c/wasm-rt*.c \
@@ -566,7 +566,6 @@ RUN cd bin \
  && for f in *; do \
       case $f in \
         wasm*|wat2wasm.exe|wat-desugar.exe|wast2json.exe) ;; \
-        spectest-interp.exe) ;; \
         *) echo "bin/$f: name is not Wasm-specific"; exit 1 ;; \
       esac; \
     done \
