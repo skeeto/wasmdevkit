@@ -1,7 +1,8 @@
-# Draw wasm-debug.ico: WebAssembly's square with its notch, and a
-# breakpoint with the arrow of the current line. Only Python's library.
+# Draw wasm-debug.ico and wasm-debug.icns: WebAssembly's square with its
+# notch, and a breakpoint with the arrow of the current line. On a Mac it's a
+# tile in the shape of the others there. Only Python's library.
 #
-#   $ python -I icon.py wasm-debug.ico
+#   $ python -I icon.py wasm-debug.ico wasm-debug.icns
 #
 # This is free and unencumbered software released into the public domain.
 import struct, sys, zlib
@@ -9,7 +10,12 @@ import struct, sys, zlib
 SIZES = 16, 20, 24, 32, 40, 48, 64, 256
 SS    = 8                       # samples per pixel and axis
 
+MACSIZES = (b'icp4', 16), (b'icp5', 32), (b'ic11', 32), (b'ic12', 64), \
+           (b'ic07', 128), (b'ic13', 256), (b'ic08', 256), (b'ic14', 512), \
+           (b'ic09', 512), (b'ic10', 1024)
+
 PURPLE = 0x65, 0x4f, 0xf0
+DARK   = 0x3c, 0x2b, 0xa8
 RED    = 0xe5, 0x1a, 0x2b
 YELLOW = 0xff, 0xd8, 0x33
 
@@ -24,7 +30,15 @@ def sample(x, y):               # in a square of side 1; the color or None
     if dx*dx + dy*dy < 0.29**2: return RED
     return PURPLE
 
-def draw(n):                    # rows of RGBA bytes, top first
+def mactile(x, y):
+    x, y = (x*1024-100)/824, (y*1024-100)/824
+    r = 0.225
+    cx, cy = min(max(x, r), 1-r), min(max(y, r), 1-r)
+    if (x-cx)**2 + (y-cy)**2 > r*r: return None
+    if (x-0.5)**2 + y*y < 0.13**2: return DARK
+    return sample(min(max(x, 0.1), 0.9), min(max(y, 0.1), 0.9)) or PURPLE
+
+def draw(n, sample=sample, SS=SS):      # rows of RGBA bytes, top first
     rows = []
     for j in range(n):
         row = bytearray()
@@ -64,6 +78,12 @@ for n, data in zip(SIZES, images):
     off += len(data)
 with open(sys.argv[1], 'wb') as f:
     f.write(out + b''.join(images))
-if len(sys.argv) > 2:
-    with open(sys.argv[2], 'wb') as f:
+
+images = {n: png(draw(n, mactile, 4 if n > 256 else SS)) for _, n in MACSIZES}
+out = b''.join(kind + struct.pack('>I', 8+len(images[n])) + images[n]
+               for kind, n in MACSIZES)
+with open(sys.argv[2], 'wb') as f:
+    f.write(b'icns' + struct.pack('>I', 8+len(out)) + out)
+if len(sys.argv) > 3:
+    with open(sys.argv[3], 'wb') as f:
         f.write(png(draw(256)))

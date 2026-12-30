@@ -132,7 +132,9 @@ takes it, except `-f`:
     wasm-cc -g -o hello.wasm hello.c
     wasm-debug hello.wasm
 
-The keys are Visual Studio's, and F1 lists them. F9 sets a breakpoint at the
+The keys are Visual Studio's, and F1 lists them. On a Mac, Cmd takes the
+place of Ctrl, and Cmd+; also steps into a call, as macOS may keep F11 for
+itself. F9 sets a breakpoint at the
 cursor, F5 runs to it, and F10 steps, from the start of `main` if the
 program isn't running. Ctrl+B sets one on a function by its name, for all
 its overloads, and stops at each call, even where that was inlined. The
@@ -201,6 +203,22 @@ The debugger also builds by itself, with CMake and w64devkit, in
 Dear ImGui:
 
     cmake -G Ninja -B build && cmake --build build
+
+The same builds it on a Mac, with Xcode's command line tools, for macOS 13
+or later. `build/wasm-debug.app` is for Finder and the Dock, and
+`build/wasm-debug` for a shell. For signing with an identity from the
+keychain, there's `-DSIGN_IDENTITY=NAME`.
+
+Its tests debug programs that the kit's compilers make. Without the kit in
+`PATH`, the `kit` target has them for Linux, and `GUESTS` says where the
+programs are. In `wasm-debug/`:
+
+    docker build --target kit -t wasmdevkit-kit ..
+    docker run --rm -v "${PWD}:${PWD}" -w "${PWD}" wasmdevkit-kit \
+        sh -c 'cmake -G Ninja -S tests/guests -B build/guests &&
+               cmake --build build/guests'
+    cmake -G Ninja -B build -DGUESTS="${PWD}/build/guests"
+    cmake --build build && ctest --test-dir build
 
 Patches are quilt queues in `src/`. The LLVM queue includes wasi-sdk's
 patches for LLVM 23 and five of our own: `-fno-exceptions` selects the

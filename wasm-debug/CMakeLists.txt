@@ -229,7 +229,40 @@ elseif(APPLE)
     set_property(TARGET ${name} PROPERTY LINK_DEPENDS "${fonts}")
   endfunction()
   windowprogram(wasm-debug)
-  install(TARGETS wasm-debug)
+
+  # The application, for Finder and the Dock. An ad hoc signature changes with
+  # each build, so such a build has a name of its own to the system. The build
+  # number is the time, as the system takes the highest of the copies it knows.
+  set(SIGN_IDENTITY "" CACHE STRING "Signs the application (empty: ad hoc)")
+  set(BUNDLE_ID com.nullprogram.wasm-debug)
+  set(sign "${SIGN_IDENTITY}")
+  if(NOT SIGN_IDENTITY)
+    string(APPEND BUNDLE_ID .dev)
+    set(sign -)
+  endif()
+  set(signopts --timestamp=none)
+  if(SIGN_IDENTITY MATCHES "^Developer ID Application")
+    set(signopts --options runtime --timestamp)
+  endif()
+  set(app "${CMAKE_CURRENT_BINARY_DIR}/wasm-debug.app")
+  configure_file("${assets}/Info.plist.in" Info.plist @ONLY)
+  add_custom_command(OUTPUT "${app}/Contents/MacOS/wasm-debug"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory
+            "${app}/Contents/MacOS" "${app}/Contents/Resources"
+    COMMAND "${CMAKE_COMMAND}" -E copy
+            "${CMAKE_CURRENT_BINARY_DIR}/Info.plist" "${app}/Contents/Info.plist"
+    COMMAND sh -c "plutil -replace CFBundleVersion -string $(date +%s) \"$1\"" sh
+            "${app}/Contents/Info.plist"
+    COMMAND "${CMAKE_COMMAND}" -E copy
+            "${assets}/wasm-debug.icns" "${app}/Contents/Resources/wasm-debug.icns"
+    COMMAND "${CMAKE_COMMAND}" -E copy
+            $<TARGET_FILE:wasm-debug> "${app}/Contents/MacOS/wasm-debug"
+    COMMAND codesign --force ${signopts} --sign "${sign}" "${app}"
+    DEPENDS wasm-debug "${CMAKE_CURRENT_BINARY_DIR}/Info.plist"
+            "${assets}/wasm-debug.icns"
+    COMMENT "Putting together wasm-debug.app" VERBATIM)
+  add_custom_target(app ALL DEPENDS "${app}/Contents/MacOS/wasm-debug")
+  install(DIRECTORY "${app}" DESTINATION . USE_SOURCE_PERMISSIONS)
 endif()
 
 
